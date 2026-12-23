@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { highlight } from "../lib/highlight";
 import { byId } from "../lib/list";
 import { codeQuote, revisionLabel } from "../lib/source";
 import { insertText } from "../state/attachments";
@@ -14,7 +15,13 @@ import { Button, Icon, IconButton } from "./ui";
 type Source = Exclude<Viewing, { kind: "terminal" }>;
 type Side = "before" | "after";
 type Fragments = Map<string, { source: string; from: number; to: number }>;
-interface Quotation { location: string; text: string; path?: string; ranges: Range[] | Fragments }
+interface Quotation {
+  location: string;
+  text: string;
+  path?: string;
+  patch?: Element;
+  ranges: Range[] | Fragments;
+}
 
 const MAX = 32_768;
 const elementOf = (node: Node) => node instanceof Element ? node : node.parentElement;
@@ -51,19 +58,6 @@ function patchRanges(page: Element, path: string, fragments: Fragments) {
   return ranges;
 }
 
-// Visible readers share one CSS highlight. Remove only this reader's ranges.
-function highlight(ranges: Range[]) {
-  if (!ranges.length) return;
-  const name = "weft-review";
-  const mark = CSS.highlights.get(name) ?? new Highlight();
-  for (const range of ranges) mark.add(range);
-  CSS.highlights.set(name, mark);
-  return () => {
-    for (const range of ranges) mark.delete(range);
-    if (!mark.size) CSS.highlights.delete(name);
-  };
-}
-
 /** Preserve the selected source, omitting gutters and the other side of a split diff. */
 function quotation(view: Element, source: Source): Quotation | undefined {
   const selection = window.getSelection();
@@ -91,9 +85,9 @@ function quotation(view: Element, source: Source): Quotation | undefined {
   if (!start || !end || !file?.contains(end) || !file.dataset.path) return;
   const side = splitSide(start);
   const lines: string[] = [];
-  // A Git draft outlives the rows. Keep UTF-16 offsets and the entire
+  // A review outlives the rows. Keep UTF-16 offsets and the entire
   // source line so a changed line cannot match on the selected text alone.
-  const ranges: Range[] | Fragments = source.kind === "git" ? new Map() : [];
+  const ranges: Fragments = new Map();
   let size = 0;
   let line = "";
   let lastLine = "";
@@ -120,8 +114,7 @@ function quotation(view: Element, source: Source): Quotation | undefined {
     }
     lastLine = (old ? row.dataset.before : row.dataset.after) ?? lastLine;
     lines.push(text);
-    if (Array.isArray(ranges)) ranges.push(part);
-    else if (selected) {
+    if (selected) {
       const from = part.startContainer === cell.firstChild ? part.startOffset : 0;
       const key = lineKey(row, side ?? (row.dataset.line === "del" ? "before" : "after"));
       ranges.set(key, { source: cell.textContent, from, to: from + selected.length });
@@ -135,7 +128,10 @@ function quotation(view: Element, source: Source): Quotation | undefined {
   const position = line && ":" + line + (lastLine && lastLine !== line ? "-" + lastLine : "");
   const path = file.dataset.path;
   const display = /[\r\n]/.test(path) ? JSON.stringify(path) : path;
-  return { path, location: display + position + commit + " · " + label, text: lines.join("\n"), ranges };
+  // A turn can include several patches for the same path. Their individual
+  // wrappers persist even when their line windows move.
+  const patch = source.kind === "diff" ? file.parentElement ?? undefined : undefined;
+  return { path, patch, location: display + position + commit + " · " + label, text: lines.join("\n"), ranges };
 }
 
 export function Review(props: { source: Source; active: boolean; path?: string; returnTo?: (path: string) => void }): JSX.Element {
@@ -183,12 +179,12 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
   // Keep the exact quoted text visible when focus moves to the comment.
   // Highlight ranges never change the code DOM or the copied source.
   createEffect(() => props.active && !away() && quote(), (part) => {
-    if (!part || !CSS.highlights || typeof Highlight === "undefined") return;
+    if (!part) return;
     const { ranges, path } = part;
     if (Array.isArray(ranges)) return highlight(ranges);
-    // The page survives file loads, layout switches and paging. Its rows
+    // The page survives file loads, layout switches and scrolling. Its rows
     // do not, so keep live ranges only while their cells are mounted.
-    const page = root.parentElement?.querySelector(".patch-page");
+    const page = part.patch ?? root.parentElement?.querySelector(".patch-page");
     if (!page || !path || !ranges.size) return;
     const restore = () => highlight(patchRanges(page, path, ranges));
     let clear = restore();
@@ -200,9 +196,9 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
     if (!active) return;
     if (!untrack(comment)) {
       locked = false;
-      if (tab.kind !== "git" || untrack(quote)?.path !== active[0]) setQuote(undefined);
+      if (tab.kind === "file" || tab.kind === "git" && untrack(quote)?.path !== active[0]) setQuote(undefined);
     }
-    // Switching sides or pages can remove the browser's selection. Keep
+    // Switching sides or scrolling can remove the browser's selection. Keep
     // the original quotation until the reader picks code again or cancels.
     let choosing = false;
     const begin = (event: PointerEvent) => {
@@ -210,7 +206,7 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
         event.target instanceof Element && !!event.target.closest(".diff-text");
     };
     const area = root.parentElement;
-    if (tab.kind === "git") area?.addEventListener("pointerdown", begin);
+    if (tab.kind !== "file") area?.addEventListener("pointerdown", begin);
     let frame = 0;
     const changed = () => {
       if (locked || frame) return;
@@ -218,7 +214,7 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
         frame = 0;
         if (locked || !root.parentElement) return;
         const chosen = quotation(root.parentElement, props.source);
-        if (tab.kind === "git" && !chosen && !choosing) return;
+        if (tab.kind !== "file" && !chosen && !choosing) return;
         choosing = false;
         setQuote(chosen);
         if (chosen) setStatus("");

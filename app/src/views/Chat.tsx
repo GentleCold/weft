@@ -758,7 +758,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                 <Icon name="tabs" /><span>{opened().length}</span>
               </button>
             </Show>
-            <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
+            <IconButton icon="search" label={t.search.thread} onClick={() => setDialog({ kind: "search", sessionId: id })} />
             <IconButton icon="folder" label={t.panel.groups.tree} onClick={() => showPanel(panelTarget("tree"))} />
             <Switcher label={t.panel.title} trigger={<Icon name="tiles" />}>
               {(dismiss) => <WorkspaceBar dismiss={dismiss} />}

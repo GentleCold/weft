@@ -17,6 +17,7 @@ import { t } from "../strings";
 import { RangeBar } from "./BranchReview";
 import { ChangeTree } from "./ChangeTree";
 import { Diff } from "./Diff";
+import { findState } from "./FindBar";
 import { FileIcon, FolderIcon } from "./fileicon";
 import { Review } from "./Review";
 import { Trail } from "./Tree";
@@ -192,7 +193,7 @@ export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => vo
           <Show when={!wide()}><button class="patch-away" type="button" aria-label={t.common.close} onClick={dismiss} /></Show>
           <ChangeTree drawer tree={directoryTree()} select={choose} path={path()} reviewed={checked()} truncated={list.data()?.truncated} />
         </Show>
-        <div class="patch-page">
+        <div class="patch-page" data-patch-path={path()}>
           <Show when={list.problem()}>{(error) => <p class="hint problem">{error()} <button class="link" type="button"
             onClick={list.reload}>{t.attach.retry}</button></p>}</Show>
           <Show when={list.data()?.message}>{(message) => (
@@ -201,7 +202,9 @@ export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => vo
               <pre class="commit-message">{message()}</pre>
             </details>
           )}</Show>
-          <Show when={path()} keyed fallback={<p class="hint">{list.busy() ? t.chat.loading : t.viewer.noChanges}</p>}>
+          <Show when={path()} keyed fallback={
+            <p class="hint" data-no-find={!list.busy() || undefined}>{list.busy() ? t.chat.loading : t.viewer.noChanges}</p>
+          }>
             {(file) => <FilePatch sessionId={sessionId} path={file} commit={commit} read={patch(file)} split={split()}
               active={props.active && !tree()} pan={props.pan} open={open} stamp={checked().get(file)}
               expected={!list.busy() && !list.problem() ? revisions().get(file) : undefined} mark={(stamp) => mark(file, stamp)} />}
@@ -221,6 +224,8 @@ function FilePatch(props: {
   const { sessionId, path, commit, read } = untrack(() => ({
     sessionId: props.sessionId, path: props.path, commit: props.commit, read: props.read,
   }));
+  const find = findState();
+  const viewport = {};
   const load = createLoad(read.load, { initial: read.data, active: commit ? () => props.active : undefined });
   // A reviewed file can outlive the patch cache. Keep just the digest of
   // what was reviewed, and verify it whenever the patch is read again.
@@ -254,6 +259,45 @@ function FilePatch(props: {
       next.revision === previous.revision && next.root === previous.root && next.deleted === previous.deleted &&
       next.truncated === previous.truncated ? previous : next;
   });
+  // A refreshed block above the viewport can lose its measured height.
+  // Remember the visible source line relative to the reader, with the
+  // pixel offset as a fallback if that line leaves the patch.
+  let room!: HTMLDivElement;
+  let top = 0;
+  let anchor: { selector: string; offset: number } | undefined;
+  const remember = () => {
+    if (!room.clientHeight) return;
+    top = room.scrollTop;
+    anchor = undefined;
+    const lines = room.querySelector(".diff-lines")?.children;
+    if (!top || !lines?.length) return;
+    const edge = room.getBoundingClientRect().top;
+    const header = room.querySelector("figcaption")?.getBoundingClientRect().bottom ?? edge;
+    let lo = 0, hi = lines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (lines[mid].getBoundingClientRect().bottom <= header) lo = mid + 1;
+      else hi = mid;
+    }
+    const row = lines[lo];
+    const cell = row?.matches(".diff-line") ? row : row?.querySelector("[data-after], [data-before]");
+    if (!cell) return;
+    const side = cell.hasAttribute("data-after") ? "after" : "before";
+    const number = cell.getAttribute("data-" + side);
+    if (number) anchor = {
+      selector: `.diff-line[data-${side}="${number}"]`,
+      offset: cell.getBoundingClientRect().top - edge,
+    };
+  };
+  createEffect(() => props.active && snapshot(), (diff) => {
+    if (diff && top) queueMicrotask(() => {
+      if (!room.clientHeight) return;
+      const line = anchor && room.querySelector(anchor.selector);
+      if (anchor && line) {
+        room.scrollTop += line.getBoundingClientRect().top - room.getBoundingClientRect().top - anchor.offset;
+      } else room.scrollTop = top;
+    });
+  });
   const open = (line?: number, before = false) => {
     const diff = snapshot();
     if (!diff || before && !diff.parent) return;
@@ -261,14 +305,17 @@ function FilePatch(props: {
     props.open(revision ? path : joinPath(diff.root, path), line, revision);
   };
   return (
-    <div class="dock-scroll viewer-diffs" onPointerDown={props.pan} tabindex="0" aria-label={t.viewer.pan}>
-      <Show when={load.problem()}>{(error) => <p class="hint problem">{error()} <button class="link" type="button"
-        onClick={load.reload}>{t.attach.retry}</button></p>}</Show>
+    <div class="dock-scroll viewer-diffs" ref={room} onScroll={remember}
+      onPointerDown={props.pan} tabindex="0" aria-label={t.viewer.pan}>
+      <Show when={load.problem()}>{(error) => <p class="hint problem" data-no-find>{error()}
+        <button class="link" type="button" onClick={load.reload}>{t.attach.retry}</button>
+      </p>}</Show>
       <Show when={snapshot()} keyed fallback={!load.problem() && <p class="hint"><BusyDots /> {path}</p>}>
         {(diff) => <>
           <Show when={diff.truncated}><p class="hint">{t.git.clipped}</p></Show>
-          <Show when={diff.patch || diff.truncated} fallback={<p class="hint">{t.git.changedOnly}</p>}>
-            <Diff diff={{ path, patch: diff.patch }} split={props.split} onOpen={() => open(undefined, diff.deleted)}
+          <Show when={diff.patch || diff.truncated} fallback={<p class="hint" data-no-find>{t.git.changedOnly}</p>}>
+            <Diff find={find} viewport={viewport} diff={{ path, patch: diff.patch }} split={props.split}
+              onOpen={() => open(undefined, diff.deleted)}
               git={{ sessionId, path, commit, diff, open: props.open }} active={props.active}
               onLine={open} reviewed={valid()}
               mark={diff.truncated || !diff.patch || !current() ? undefined
@@ -285,9 +332,19 @@ function Snapshot(props: { active: boolean; sessionId: string; commit: string; o
   const dir = createLoad((_, signal) =>
     query(props.sessionId, { kind: "git_tree", commit: props.commit, path }, "dir", signal),
     { active: () => props.active });
-  const browse = (next: string) => { path = next; dir.reload(); };
+  const [filter, setFilter] = createSignal("");
+  const entries = createMemo(() => {
+    const needle = filter().trim().toLowerCase();
+    return dir.data()?.entries.filter((entry) => entry.name.toLowerCase().includes(needle));
+  });
+  const browse = (next: string) => { path = next; setFilter(""); dir.reload(); };
   return (
     <div class="dock-scroll snapshot">
+      <label class="tree-filter">
+        <Icon name="search" />
+        <input type="search" aria-label={t.panel.filterDir} placeholder={t.panel.filterDir} value={filter()}
+          onInput={(event) => setFilter(event.currentTarget.value)} />
+      </label>
       <Show when={dir.busy()}><p class="hint"><BusyDots /></p></Show>
       <Show when={dir.problem()}><p class="hint problem">{dir.problem()}</p></Show>
       <Show when={dir.data()}>{(current) => (
@@ -298,7 +355,8 @@ function Snapshot(props: { active: boolean; sessionId: string; commit: string; o
             <Trail path={"/" + current().path} navigate={(next) => browse(next.slice(1))} />
           </header>
           <Show when={current().truncated}><p class="hint">{t.panel.dirLimit}</p></Show>
-          <For each={current().entries} keyed={(file) => file.name} fallback={<p class="hint">{t.git.emptyTree}</p>}>
+          <For each={entries()} keyed={(file) => file.name}
+            fallback={<p class="hint">{filter().trim() ? t.git.noMatches : t.git.emptyTree}</p>}>
             {(file) => (
               <button type="button" class="row-line" onClick={() => {
                 const next = joinPath(current().path, file().name);

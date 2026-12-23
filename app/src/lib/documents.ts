@@ -17,6 +17,15 @@ export interface Reader {
   close?: () => void;
 }
 
+// Keep CSS dimensions below browser layout limits even at high zoom.
+// Rebase far from the current viewport so normal scrolling stays 1:1.
+export const SCROLL_LIMIT = 8_000_000;
+export function documentWindow(total: number, offset: number) {
+  const height = Math.min(total, SCROLL_LIMIT);
+  const origin = Math.max(0, Math.min(total - height, Math.round(offset - height / 2)));
+  return { height, origin };
+}
+
 export async function openDocument(blob: Blob, suffix: string, signal: AbortSignal): Promise<Reader> {
   const format = formatOf(suffix);
   if (format === "html") {

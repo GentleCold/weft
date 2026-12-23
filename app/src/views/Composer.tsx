@@ -9,7 +9,6 @@ import { goalAction } from "../lib/commands";
 import { phone, touch } from "../lib/device";
 import { createEditor, type Editor } from "../lib/editor";
 import { pastPrompts } from "../lib/history";
-import { createLoad } from "../lib/load";
 import { allowed } from "../lib/notify";
 import {
   EFFORTS, type Attachment, type Preset, type Cli, type Extension, type Queued, type SendMode, type Session,
@@ -44,7 +43,7 @@ import {
 } from "../state/sessions";
 import { reserve } from "../state/pairing";
 import { deleteStash, restoreStash, saveStash } from "../state/stashes";
-import { flushStashes, syncStash, tray, type TrayEntry } from "../state/stashSync";
+import { createTray, flushStashes, syncStash, type TrayEntry } from "../state/stashSync";
 import { savedCopies } from "../state/edits";
 import { messageCopy, messagePreview, outbox, withdraw } from "../state/outbox";
 import { t } from "../strings";
@@ -359,7 +358,7 @@ export function Composer(props: {
   };
   const stashBlocked = () => !!history() || !!editing() || blocked() || !!props.session.archived;
   const stashFailed = () => setUnsent(t.chat.stashFailed);
-  const saved = createLoad((_, signal) => tray(sessionId, signal));
+  const saved = createTray(sessionId);
   const toggleStashes = () => {
     if (!stashes()) saved.reload();
     showStashes(!stashes());
@@ -426,12 +425,12 @@ export function Composer(props: {
         return;
       }
       const source = draft();
-      const saved = snapshot(savedFiles());
-      const ready = orderedFiles(sessionId, source, saved);
-      if (!fitsMessage(sessionId, source, ready ?? saved)) return;
-      const files = await stashFiles(sessionId, owner, source, saved, reads.signal);
+      const attached = snapshot(savedFiles());
+      const ready = orderedFiles(sessionId, source, attached);
+      if (!fitsMessage(sessionId, source, ready ?? attached)) return;
+      const files = await stashFiles(sessionId, owner, source, attached, reads.signal);
       const row = await saveStash(sessionId, owner, source, files);
-      void syncStash(sessionId, row, ready).catch(() => {
+      void syncStash(sessionId, row, ready).then(() => saved.refresh(owner), () => {
         if (holder.isConnected && !editor?.text()) notice(t.chat.stashPending);
       });
       showStashes(false);
@@ -446,7 +445,7 @@ export function Composer(props: {
     } catch {
       stashFailed();
     } finally {
-      if (holder.isConnected) saved.reload();
+      saved.refresh(owner);
       setStashing(false);
     }
   };

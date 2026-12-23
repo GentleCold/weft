@@ -24,7 +24,7 @@ import { isPinned, showPicture, togglePicture } from "../state/pictures";
 import { query, reachable } from "../state/sessions";
 import {
   narrow,
-  historySize, jumpBack, jumpForward, requested,
+  currentVisit, historySize, jumpBack, jumpForward, requested,
   modal,
   panelOver,
   focusedViewer,
@@ -99,6 +99,92 @@ function FileTools(props: { file: FileTab }) {
 }
 
 const hasJumps = () => viewing()?.kind !== "terminal" && (historySize().back > 0 || historySize().forward > 0);
+
+/** Pin the request to the visible patch, including its loading placeholder.
+ * Never open a different file just because its data arrived earlier. */
+export function findInReader(reader: HTMLElement) {
+  const current = currentVisit();
+  const list = reader.querySelector<HTMLElement>(".turn-patches");
+  const target = list ? visiblePatch(list) : reader;
+  if (!target) return;
+  const page = reader.querySelector<HTMLElement>(".patch-page");
+  let path = page?.dataset.patchPath;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const pending = reader.querySelector<HTMLInputElement>(".pending-find")!;
+  let switched = false;
+  let composing = false;
+  const attempt = () => {
+    if (pending.hidden ? !current() : document.activeElement !== pending) return true;
+    if (modal() || !reader.matches(".focused") || !target.isConnected) return true;
+    if (composing) return false;
+    if (list && visiblePatch(list) !== target) return true;
+    path ??= page?.dataset.patchPath;
+    if (path !== page?.dataset.patchPath) return true;
+    const tree = target.querySelector<HTMLInputElement>(
+      ".snapshot input[type=search], .patch-browser:not([hidden]) :is(.patch-files:focus-within, " +
+      ".patch-away ~ .patch-files) input[type=search]",
+    );
+    if (tree) {
+      tree.focus();
+      tree.select();
+      return true;
+    }
+    const button = target.querySelector<HTMLButtonElement>(".code-find");
+    if (button?.getClientRects().length) {
+      button.click();
+      return true;
+    }
+    const source = target.querySelector<HTMLButtonElement>(".viewer-file .show-source");
+    if (source && !switched) {
+      switched = true;
+      source.click();
+    }
+    if (source) return false;
+    const unavailable = target.querySelector(
+      ".viewer-file:not([data-kind=text]), .file-transfer[role=alert], [data-no-find]",
+    );
+    if (!unavailable) return false;
+    const hint = reader.querySelector<HTMLElement>(".find-unavailable")!;
+    hint.hidden = false;
+    window.setTimeout(() => { hint.hidden = true; }, 3000);
+    return true;
+  };
+  const stop = () => {
+    observer.disconnect();
+    list?.removeEventListener("wheel", stop);
+    controller.abort();
+    pending.hidden = true;
+    pending.value = "";
+  };
+  const resume = () => { if (!signal.aborted && attempt()) stop(); };
+  const observer = new MutationObserver(resume);
+  list?.addEventListener("wheel", stop, { passive: true });
+  observer.observe(target, { childList: true, subtree: true, attributeFilter: ["data-patch-path", "data-no-find"] });
+  if (attempt()) return stop();
+  // Keep the observer and its cancellation local to the reader. Focus
+  // leaves the pending field on handoff, tab changes or a new search.
+  pending.hidden = false;
+  pending.focus({ preventScroll: true });
+  if (document.activeElement !== pending) return stop();
+  pending.addEventListener("blur", stop, { signal });
+  pending.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
+    stop();
+  }, { signal });
+  pending.addEventListener("compositionstart", () => { composing = true; }, { signal });
+  pending.addEventListener("compositionend", () => { composing = false; queueMicrotask(resume); }, { signal });
+}
+
+function visiblePatch(list: HTMLElement) {
+  const scope = list.getBoundingClientRect();
+  const visible = Array.from(list.children).filter((patch) => {
+    const box = patch.getBoundingClientRect();
+    return box.bottom > scope.top && box.top < scope.bottom;
+  });
+  return visible.find((patch) => patch.contains(document.activeElement)) ?? visible[0];
+}
 
 export function Viewer(props: { covered: boolean }): JSX.Element {
   let body!: HTMLDivElement;
@@ -176,6 +262,8 @@ export function Viewer(props: { covered: boolean }): JSX.Element {
               <section class={{ "dock-view": true, focused: one === viewing() }} hidden={!visible()}
                 id={"reader-" + at()} data-slot={slot()} aria-label={nameOf(one).name} role="tabpanel"
                 onPointerDown={() => focusView(one)} onFocusIn={() => focusView(one)}>
+                <input class="pending-find" hidden type="text" maxlength={256} placeholder={t.git.find}
+                  aria-label={t.git.find} />
                 <Switch>
                   <Match when={one.kind === "file" && one} keyed>
                     {(file) => (
@@ -212,6 +300,7 @@ export function Viewer(props: { covered: boolean }): JSX.Element {
                     )}
                   </Match>
                 </Switch>
+                <span class="find-unavailable" role="status" hidden>{t.git.findUnavailable}</span>
                 <Show when={one.kind !== "terminal" && one.kind !== "git" && one} keyed>
                   {(source) => <Review source={source} active={visible()} />}
                 </Show>
@@ -260,9 +349,9 @@ function pan(event: PointerEvent): void {
 
 function DiffList(props: { active: boolean; sessionId: string; diffs: FileDiff[] }): JSX.Element {
   return (
-    <div class="dock-scroll viewer-diffs" onPointerDown={pan} aria-label={t.viewer.pan}>
+    <div class="dock-scroll viewer-diffs turn-patches" onPointerDown={pan} aria-label={t.viewer.pan}>
       <For each={props.diffs} fallback={<p class="hint">{t.viewer.noChanges}</p>}>
-        {(diff) => <Diff active={props.active} diff={diff} sessionId={props.sessionId} />}
+        {(diff) => <div><Diff active={props.active} diff={diff} sessionId={props.sessionId} /></div>}
       </For>
     </div>
   );
@@ -280,7 +369,9 @@ function HistoricalFile(props: FileTab & { active: boolean; commit: string; targ
     query(props.sessionId, { kind: "git_blob", path: props.path, commit: props.commit }, "source", signal),
     { active: () => props.active });
   return (
-    <Show when={source.data()} fallback={<p class="hint">{source.problem() || t.chat.loading}</p>}>
+    <Show when={source.data()} fallback={
+      <p class="hint" data-no-find={!!source.problem() || undefined}>{source.problem() || t.chat.loading}</p>
+    }>
       {(loaded) => (
         <>
           <div class="dock-scroll viewer-file" data-kind="text" onPointerDown={pan} aria-label={t.viewer.pan}>
@@ -338,8 +429,10 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
             </button>
           </div>}
         </Match>
-        <Match when={file()} keyed>
-          {(loaded) => <FileBody {...props} file={loaded} running={running()} run={run}
+        {/* Keep the source reader and its find field through cache revalidation.
+            Preview resources below still belong to one immutable blob. */}
+        <Match when={file()}>
+          {(loaded) => <FileBody {...props} file={loaded()} running={running()} run={run}
             enlarge={(image) => showPicture(props.sessionId, picture(), image, props.siblings)} />}
         </Match>
       </Switch>
@@ -385,7 +478,7 @@ function FileBody(props: FileTab & {
     return "binary";
   });
   createEffect(kind, value => { if (value !== "document") props.run(false); });
-  const [text, setText] = createSignal("");
+  const [text, setText] = createSignal<string>();
   const limit = () => kind() === "markdown" ? PROSE_LIMIT : TEXT_LIMIT;
   createEffect(
     () => kind() === "text" || kind() === "markdown" ? props.file.blob?.slice(0, limit()) : null,
@@ -398,17 +491,18 @@ function FileBody(props: FileTab & {
   return (
     <div class="dock-scroll viewer-file" data-kind={kind()} onPointerDown={pan} aria-label={t.viewer.pan}>
       <Show when={canReadSource() && props.file.blob}>
-        <button class="git-toggle" type="button" onClick={() => { props.run(false); setSource(!source()); }}>
+        <button class={{ "git-toggle": true, "show-source": !source() }} type="button"
+          onClick={() => { props.run(false); setSource(!source()); }}>
           <Icon name={source() ? "file" : "terminal"} />{source() ? t.viewer.preview : t.viewer.source}
         </button>
       </Show>
       <Switch>
-        <Match when={kind() === "document"}>
-          <DocumentView active={props.active} blob={props.file.blob!} suffix={suffix()}
-            running={props.running} run={props.run} />
+        <Match when={kind() === "document" && props.file.blob} keyed>
+          {(blob) => <DocumentView active={props.active} blob={blob} suffix={suffix()}
+            running={props.running} run={props.run} />}
         </Match>
-        <Match when={kind() === "video"}>
-          <LocalVideo active={props.active} url={props.file.url!} name={props.name} />
+        <Match when={kind() === "video" && props.file.url} keyed>
+          {(url) => <LocalVideo active={props.active} url={url} name={props.name} />}
         </Match>
         <Match when={kind() === "image"}>
           <div class="viewer-image">
@@ -421,7 +515,7 @@ function FileBody(props: FileTab & {
         </Match>
         <Match when={kind() === "markdown"}>
           <div class="viewer-prose">
-            <Markdown text={fileProse(text())} final sessionId={props.sessionId} />
+            <Markdown text={fileProse(text() ?? "")} final sessionId={props.sessionId} />
             <Show when={props.file.size > PROSE_LIMIT}><p class="hint">{t.viewer.cut}</p></Show>
           </div>
         </Match>

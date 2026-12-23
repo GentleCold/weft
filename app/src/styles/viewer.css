@@ -616,3 +616,23 @@ button.diff-no { color: var(--link); padding-block: 0; }
   font-size: 13px;
   pointer-events: none;
 }
+
+.symbol-miss {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 4px;
+  color: var(--muted);
+  font: 13px var(--sans);
+}
+.symbol-miss span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.symbol-miss button { min-height: 32px; color: var(--link); }
+.viewer-diffs .diff figcaption { flex-wrap: wrap; }
+.diff .code-controls { position: static; background: transparent; border: 0; }
+.diff .code-controls.finding { flex: 1 0 100%; }
+.diff .code-controls input { flex: 1; background: var(--paper); }
+.diff-text::highlight(weft-match) { background: var(--yellow); color: var(--ink); }
+.diff-text::highlight(weft-current) { background: var(--orange); color: var(--ink); }
+.diff-text[data-match] { background: var(--yellow); }
+.dock-view input.pending-find { margin: 5px 8px; width: auto; min-width: 0; font: 13px var(--mono); }
+.find-unavailable { flex: none; padding: 6px 12px; color: var(--muted); text-align: center; font-size: 13px; }

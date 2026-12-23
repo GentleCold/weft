@@ -59,6 +59,19 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
     });
   };
   return (
+    <>
+    <label class="search-field panel-filter">
+      <Icon name="search" />
+      <input
+        type="search"
+        value={sought()}
+        placeholder={t.panel.filterExtensions}
+        aria-label={t.panel.filterExtensions}
+        spellcheck={false}
+        autocomplete="off"
+        onInput={(event) => setSought(event.currentTarget.value)}
+      />
+    </label>
     <Show when={list()} fallback={
       <>
         <p class={{ hint: true, problem: !!problem() }}>{problem() || t.chat.loading}</p>
@@ -67,18 +80,6 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
         </Show>
       </>
     }>
-      <label class="search-field panel-filter">
-        <Icon name="search" />
-        <input
-          type="search"
-          value={sought()}
-          placeholder={t.panel.filterExtensions}
-          aria-label={t.panel.filterExtensions}
-          spellcheck={false}
-          autocomplete="off"
-          onInput={(event) => setSought(event.currentTarget.value)}
-        />
-      </label>
       <Show when={partial()}>
         <p class="hint" role="status">
           {t.panel.partialExtensions}{" "}
@@ -165,6 +166,7 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
         )}
       </For>
     </Show>
+    </>
   );
 }
 

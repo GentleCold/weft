@@ -9,7 +9,7 @@ import type { JSX } from "@solidjs/web";
 import { followStashes } from "../state/stashSync";
 import { createInbox } from "../state/inbox";
 import { followBack } from "../state/back";
-import { hub, hubError, setHubError, targetOf, sessionOf } from "../state/hub";
+import { followDraftMarks, hub, hubError, setHubError, targetOf, sessionOf } from "../state/hub";
 import { content } from "../state/sessions";
 import { showTerminals } from "../state/terminals";
 import {
@@ -27,6 +27,7 @@ import {
   showPanel,
   opened,
   focusedViewer,
+  findArea,
   pane,
   panel,
   selected,
@@ -59,7 +60,7 @@ import { TerminalDialog } from "./Terminal";
 import { UsageDialog } from "./Usage";
 import { RecoveryDialog } from "./RecoveryDialog";
 import { WorkspaceBar } from "./WorkspaceBar";
-import { Viewer } from "./Viewer";
+import { findInReader, Viewer } from "./Viewer";
 import { SaveStatus } from "./Download";
 import { Zoom } from "./Zoom";
 
@@ -86,6 +87,7 @@ function PaneLine(props: { cut: number }): JSX.Element {
 export function Workbench(): JSX.Element {
   followBack();
   followStashes();
+  followDraftMarks();
   const inbox = createInbox();
   const close = () => setDialog(null);
   // A delayed save must never dismiss a form opened in the meantime.
@@ -136,7 +138,10 @@ export function Workbench(): JSX.Element {
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented) return;
       if (modal()) {
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") event.preventDefault();
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+          event.preventDefault();
+          if (dialog()?.kind === "search") root.querySelector<HTMLInputElement>(".search input")?.select();
+        }
         return;
       }
       const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
@@ -158,12 +163,37 @@ export function Workbench(): JSX.Element {
         return;
       }
       if (event.key.toLowerCase() !== "f") return;
+      const area = narrow() ? (covered() ? "viewer" : pane()) : findArea();
+      if (event.target instanceof Element && event.target.closest(".term")) return;
       event.preventDefault();
-      if ((event.target as Element)?.closest?.(".dock")) {
-        const find = document.querySelector<HTMLButtonElement>(".dock:not([hidden]) .dock-view.focused .code-find");
-        if (find?.getClientRects().length && !panelOver()) return find.click();
+      const focusFilter = (selector: string) => {
+        const field = root.querySelector<HTMLInputElement>(selector);
+        field?.focus();
+        field?.select();
+        return !!field;
+      };
+      if (event.target instanceof HTMLInputElement && event.target.classList.contains("pending-find")) {
+        event.target.select();
+        return;
       }
-      setDialog({ kind: "search" });
+      // On desktop an expanded reader covers the chats, but the directory
+      // and a docked panel can still be used beside it.
+      if (area === "list") {
+        if (!focusFilter(".archive-filter input")) setDialog({ kind: "search" });
+        return;
+      }
+      if (panelLayer() || (area === "panel" && panel())) {
+        if (!focusFilter(".panel input[type=search]") && session) {
+          setDialog({ kind: "search", sessionId: session });
+        }
+        return;
+      }
+      if (viewerLayer() || (area === "viewer" && viewing())) {
+        const reader = root.querySelector<HTMLElement>(".dock-view.focused:not([hidden])");
+        if (reader && viewing()?.kind !== "terminal") findInReader(reader);
+        return;
+      }
+      setDialog({ kind: "search", sessionId: session ?? undefined });
     };
     // Escape belongs to a focused picker or filter before its drawer.
     const dismiss = (event: KeyboardEvent) => {
@@ -245,8 +275,8 @@ export function Workbench(): JSX.Element {
         <Match when={dialog()?.kind === "local" && dialog()} keyed>
           {(open) => open.kind === "local" && <CliSessions choice={open.choice} preset={open.preset} project={open.project} onClose={dismiss(open)} />}
         </Match>
-        <Match when={dialog()?.kind === "search"}>
-          <Search onClose={close} />
+        <Match when={dialog()?.kind === "search" && dialog()} keyed>
+          {(open) => open.kind === "search" && <Search sessionId={open.sessionId} onClose={close} />}
         </Match>
         <Match when={dialog()?.kind === "project" && dialog()} keyed>
           {(open) => open.kind === "project" &&

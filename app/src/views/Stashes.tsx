@@ -1,12 +1,11 @@
 import { For, onSettled, Show } from "solid-js";
 
 import { clockTime } from "../lib/format";
-import type { Load } from "../lib/load";
 import { menuLayer } from "../state/back";
 import { label, references } from "../state/references";
 import { sessionOf, targetOf } from "../state/hub";
 import { editStash, reachable } from "../state/sessions";
-import { STASH_LIMIT, type TrayEntry } from "../state/stashSync";
+import { STASH_LIMIT, type createTray, type TrayEntry } from "../state/stashSync";
 import { deleteStash } from "../state/stashes";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
@@ -22,7 +21,7 @@ function preview(id: string, stash: TrayEntry) {
 export function Stashes(props: {
   id: string;
   trigger: HTMLButtonElement;
-  rows: Load<TrayEntry[]>;
+  rows: ReturnType<typeof createTray>;
   hasDraft: boolean;
   disabled: boolean;
   pending: boolean;
@@ -74,7 +73,7 @@ export function Stashes(props: {
     } catch {
       props.failed();
     } finally {
-      if (props.trigger.isConnected) rows.reload();
+      rows.refresh(entry.owner);
     }
   };
   return <section class="stashes" tabindex={-1} ref={panel} aria-label={t.chat.stashes}>

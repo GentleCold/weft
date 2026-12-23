@@ -18,7 +18,10 @@ const vite = await createServer({
       if (id.endsWith("/lib/link.ts")) return "export const createLink = events => events.meeting.open(events)";
       if (id.endsWith("/state/hub.ts")) return "export const targetOf = () => undefined";
       if (id.endsWith("/state/pairing.ts")) return "export const profileKey = key => key";
-      if (id.endsWith("/state/edits.ts")) return "export const saveEdit = async () => {}, removeEdit = saveEdit";
+      if (id.endsWith("/state/edits.ts")) return `
+        export const saveEdit = async () => {}, removeEdit = saveEdit;
+        export const readEdits = async (restore, read) => restore(await read());
+      `;
       if (id.endsWith("/lib/cache.ts")) return `
         export const onClearDownloads = () => {}, readSession = async () => {}, writeSession = async () => "saved";
         export const acceptHistory = readSession, rejectHistory = readSession;
@@ -33,6 +36,7 @@ globalThis.BroadcastChannel = undefined;
 globalThis.document = new EventTarget();
 globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({}), setInterval: () => {} });
 const {
+  discardLocalDraft, draftMarks, markComposer, restoreDraftMarks, restoreEdits, resolveDraft,
   content, watch, unwatch, setDraft, resumeDraft, preloadRecent, rewind, prompt, closeAll, respond, liveIndex, interrupt,
 } = await vite.ssrLoadModule("/src/state/sessions.ts");
 const { pastPrompts } = await vite.ssrLoadModule("/src/lib/history.ts");
@@ -80,6 +84,88 @@ async function fixture(t, start = 0, drain = () => undefined) {
   }
   return { sent, link, visit, stream, receive, target, view: content.views.a };
 }
+
+test("draft hints track real input, merged stashes and offline clears without retaining text", async (t) => {
+  const { receive } = await fixture(t);
+  const mark = () => draftMarks().a;
+  setDraft("a", "/plan  ");
+  flush();
+  assert.equal(mark(), undefined);
+  setDraft("a", "draft");
+  markComposer("a", "machine", { synced: ["r1", "r2"], pending: ["l1"] });
+  flush();
+  assert.deepEqual(mark(), { owner: "machine", draft: true, stashes: 3, pending: ["l1"], synced: ["r1", "r2"] });
+  setDraft("a", "");
+  markComposer("a", "machine", { pending: [] });
+  flush();
+  assert.deepEqual(mark(), { owner: "machine", draft: false, stashes: 2, pending: [], synced: ["r1", "r2"] });
+  markComposer("a", "machine", { synced: [], pending: [] });
+  flush();
+  assert.equal(mark(), undefined);
+  receive({ type: "draft", origin: "remote", text: "shared", attachments: [] }, "b");
+  assert.equal(draftMarks().b.draft, true);
+  receive({ type: "draft", origin: "sent", text: "", attachments: [] }, "b");
+  setDraft("b", "local edit on a known revision");
+  markComposer("offline", "machine", { pending: ["l1"] });
+  markComposer("empty", "machine", { pending: [] });
+  markComposer("retry", "machine", { pending: ["saved", "new"] });
+  restoreDraftMarks({
+    retry: { owner: "machine", draft: false, stashes: 1, pending: ["saved"], synced: ["saved"] },
+    offline: { owner: "machine", draft: false, stashes: 2, pending: [], synced: ["r1", "r2"] },
+    empty: { owner: "machine", draft: false, stashes: 1, pending: ["gone"], synced: [] },
+    a: { owner: "machine", draft: true, stashes: 2, pending: [], synced: ["r1", "r2"] },
+    b: { owner: "machine", draft: false, stashes: 2, pending: [], synced: ["r1", "r2"] },
+  });
+  flush();
+  assert.equal(draftMarks().retry.stashes, 2);
+  markComposer("retry", "machine", { pending: ["new"], synced: ["new"] });
+  flush();
+  markComposer("retry", "machine", { pending: ["new"] });
+  flush();
+  assert.equal(draftMarks().retry.stashes, 1);
+  assert.equal(draftMarks().offline.stashes, 3);
+  markComposer("offline", "machine", { receipt: { key: "l1", saved: true } });
+  markComposer("offline", "machine", { pending: [] });
+  flush();
+  assert.equal(draftMarks().offline.stashes, 3);
+  markComposer("offline", "machine", { receipt: { key: "l1", saved: false } });
+  flush();
+  assert.equal(draftMarks().offline.stashes, 2);
+  assert.equal(draftMarks().empty, undefined);
+  assert.equal(draftMarks().a, undefined);
+  assert.deepEqual(draftMarks().b, { owner: "machine", draft: true, stashes: 2, pending: [], synced: ["r1", "r2"] });
+});
+
+test("discarding a restored draft without a live machine keeps only its stash count", async (t) => {
+  await fixture(t);
+  const id = "detached";
+  await restoreEdits(async () => ({ id, owner: "away", text: "pending", files: [], waiting: [] }));
+  markComposer(id, "away", { synced: ["stash"] });
+  flush();
+  assert.equal(draftMarks()[id].draft, true);
+  discardLocalDraft(id);
+  flush();
+  assert.deepEqual(draftMarks()[id], { owner: "away", draft: false, stashes: 1, pending: [], synced: ["stash"] });
+});
+
+test("an approved move rebinds the local draft without moving the previous machine's tray", async (t) => {
+  const { target, receive } = await fixture(t);
+  setDraft("a", "pending");
+  markComposer("a", "machine", { synced: ["stash"] });
+  flush();
+  let next;
+  watch("a", { ...target, machineId: "new", meeting: {
+    open(events) { next = events; return target.meeting.open(events); },
+  } }, false);
+  next.onStatus("online");
+  await tick();
+  receive({ type: "draft", origin: "new", text: "remote", attachments: [] });
+  assert.equal(draftMarks().a.owner, "machine");
+  assert.equal(content.views.a.conflict.moved, true);
+  resolveDraft("a", true);
+  flush();
+  assert.deepEqual(draftMarks().a, { owner: "new", draft: true, stashes: 0, pending: [], synced: [] });
+});
 
 for (const next of ["", "newer"]) {
   test(`a lost final part receipt preserves a local ${next ? "edit" : "clear"} after reconnect`, async (t) => {

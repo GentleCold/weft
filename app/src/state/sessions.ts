@@ -13,6 +13,7 @@ import {
 } from "../lib/cache";
 import type { DeviceReader } from "../lib/credentials";
 import { activeAgent, needsReply, startsTurn, StepIndex } from "../lib/steps";
+import { planTask } from "../lib/slash";
 import { lowerBound } from "../lib/list";
 import type { FileBlocks } from "../lib/fileBlocks";
 import { forkItems, itemSize, messageSize, queueSize, streamOf } from "../lib/history";
@@ -155,6 +156,70 @@ interface ContentState {
 export const [content, setContent] = createStore<ContentState>({
   wakes: {}, views: {}, daemons: {}, rejections: {}, delays: {}, terminals: {},
 });
+
+// Store only the presence of a draft and opaque stash keys in the
+// encrypted directory. A save can be local and synchronized at once.
+interface DraftMark { owner: string; draft: boolean; stashes: number; pending: string[]; synced: string[] }
+export type DraftMarks = Record<string, DraftMark>;
+const [draftMarks, setDraftMarks] = createSignal<DraftMarks>({});
+export { draftMarks };
+
+type MarkChange = Partial<Pick<DraftMark, "draft" | "pending" | "synced">> & {
+  receipt?: { key: string; saved: boolean };
+};
+
+function updatedMark(owner: string, old: DraftMark | undefined, change: MarkChange): DraftMark {
+  if (old?.owner !== owner) old = undefined;
+  const draft = change.draft ?? old?.draft ?? false;
+  let pending = change.pending ?? old?.pending ?? [];
+  let synced = change.synced ?? old?.synced ?? [];
+  if (change.receipt) {
+    const { key, saved } = change.receipt;
+    pending = pending.filter((item) => item !== key);
+    if (!saved) synced = synced.filter((item) => item !== key);
+    else if (!synced.includes(key)) synced = [...synced, key];
+  }
+  return { owner, draft, pending, synced, stashes: new Set([...pending, ...synced]).size };
+}
+
+// A local tray can load offline before the encrypted directory opens.
+// Replay the initial reads and receipts over the cached counts in order.
+let openingMarks: Map<string, { owner: string; changes: MarkChange[] }> | undefined = new Map();
+export function restoreDraftMarks(saved: DraftMarks) {
+  const opening = openingMarks;
+  openingMarks = undefined;
+  setDraftMarks((current) => {
+    const next = { ...current };
+    for (const [id, mark] of Object.entries(saved)) {
+      const early = opening?.get(id);
+      const owner = early?.owner ?? draftMachine(id) ?? mark.owner;
+      if (owner !== mark.owner) continue;
+      const merged = early?.changes.reduce((old, change) => updatedMark(owner, old, change), mark) ?? mark;
+      if (merged.draft || merged.stashes) next[id] = merged;
+      else delete next[id];
+    }
+    return next;
+  });
+}
+
+export function markComposer(id: string, owner: string, change: MarkChange) {
+  if (openingMarks) {
+    const earlier = openingMarks.get(id);
+    if (earlier?.owner === owner) earlier.changes.push(change);
+    else openingMarks.set(id, { owner, changes: [change] });
+  }
+  setDraftMarks((marks) => {
+    const old = marks[id];
+    const next = updatedMark(owner, old, change);
+    if (old?.owner === owner && old.draft === next.draft && old.pending.join() === next.pending.join() &&
+        old.synced.join() === next.synced.join()) return marks;
+    if (next.draft || next.stashes) return { ...marks, [id]: next };
+    if (!old) return marks;
+    const copy = { ...marks };
+    delete copy[id];
+    return copy;
+  });
+}
 
 /** Follow structural changes to the live tail without tracking every row.
  *  A panel that needs earlier material uses related() alongside this. */
@@ -1740,8 +1805,12 @@ async function edit(sessionId: string, change:
 }
 
 export async function editStash(id: string, run: string, key: string, change: StashEdit) {
+  const owner = locate?.(id, "view")?.machineId;
   const reply = await edit(id, { type: "request", query: { kind: "stash", key, run_id: run, edit: change } });
   expected(reply, "stash_changed");
+  if (owner && locate?.(id, "view")?.machineId === owner) {
+    markComposer(id, owner, { receipt: { key, saved: change.kind === "save" } });
+  }
 }
 
 export async function takeStash(id: string, run: string, key: string) {
@@ -1863,6 +1932,7 @@ export function reachable(sessionId: string): boolean {
  * text and uploads that have never reached that machine. */
 export function forget(sessionId: string): void {
   previews.delete(sessionId);
+  markComposer(sessionId, "", { draft: false, synced: [], pending: [] });
   keepAnswers(sessionId);
   const held = tracks.get(sessionId);
   if (held) resetHistory(sessionId, held);
@@ -1908,6 +1978,8 @@ export function closeAll(): void {
   tracks.clear();
   clearAnswers();
   setDraftIds([]);
+  openingMarks?.clear();
+  setDraftMarks({});
   setContent((draft) => {
     draft.wakes = {};
     draft.views = {};
@@ -2174,10 +2246,10 @@ export function discardLocalDraft(id: string) {
   const held = tracks.get(id);
   if (!held || held.unsentDraft === null || reachable(id)) return;
   window.clearTimeout(held.draftTimer);
-  settleDraft(id, held);
   held.conflict = undefined;
   dropPending(id);
   showDraft(id, "", []);
+  settleDraft(id, held);
   if (held.machineId) closeIfDone(id, held);
   else releaseView(id, held);
 }
@@ -2267,6 +2339,9 @@ export function resolveDraft(sessionId: string, local: boolean): void {
   setContent((state) => { state.views[sessionId].conflict = undefined; });
   if (local) {
     held.editOwner = undefined;
+    // A text-only acknowledgement settles without updating the composer.
+    // Rebind its draft as soon as the author approves the move.
+    if (held.moving && held.unsentDraft) showDraft(sessionId, held.unsentDraft, undefined, false);
     held.moving = false;
     resumeFiles(sessionId, held, attachments);
     sendDraft(sessionId, held);
@@ -2303,6 +2378,8 @@ export function resumeDraft(sessionId: string): void {
 function showDraft(sessionId: string, text: string, saved?: Attachment[], remote = true): void {
   const files = saved?.map((file, index) => ({ ...file, marker: file.marker || `【${file.name} · ${index + 1}】` }));
   if (remote && files) text += files.filter((file) => !text.includes(file.marker)).map((file) => file.marker).join("");
+  const owner = draftMachine(sessionId);
+  if (owner) markComposer(sessionId, owner, { draft: !!(planTask(text) ?? text).trim() || !!files?.length });
   setContent((draft) => {
     const view = draft.views[sessionId];
     if (remote && (view.draft !== text || files?.length !== view.draftFiles.length)) {

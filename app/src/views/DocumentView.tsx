@@ -4,6 +4,7 @@ import type { JSX } from "@solidjs/web";
 import { openDocument, type Reader } from "../lib/documents";
 import { t } from "../strings";
 import { IconButton } from "./ui";
+import { pdfStrip } from "./pdfStrip";
 import { PageControls } from "./PageControls";
 import "../styles/documents.css";
 
@@ -21,7 +22,9 @@ export function DocumentView(props: {
   const current = () => reader()?.sheets?.[sheet()];
   const count = () => current()?.pages ?? reader()?.pages ?? 1;
   const resize = () => props.suffix === "pdf" || props.suffix === "pptx";
-  const step = (n: number) => setPage(Math.min(count() - 1, Math.max(0, n)));
+  const pdf = () => props.suffix === "pdf";
+  let strip: ReturnType<typeof pdfStrip> | undefined;
+  const step = (n: number) => pdf() ? strip?.go(n) : setPage(Math.min(count() - 1, Math.max(0, n)));
   let position = { top: 0, left: 0, page: 0, sheet: 0 };
 
   onSettled(() => {
@@ -57,9 +60,15 @@ export function DocumentView(props: {
       area.replaceChildren();
     };
   });
-  createEffect(() => [reader(), page(), sheet(), resize() ? width() * scale() : 1, props.running] as const,
+  createEffect(() => [reader(), pdf() ? 0 : page(), sheet(), resize() ? width() * scale() : 1, props.running] as const,
     ([book, index, tab, size, live]) => {
       if (!book || !size) return;
+      const pixels = Math.max(120, Math.floor(size - 24));
+      if (pdf()) {
+        strip ??= pdfStrip(area, setPage);
+        setBusy(false);
+        return strip.open(book, pixels);
+      }
       const task = new AbortController();
       const signal = task.signal;
       setBusy(true);
@@ -71,7 +80,7 @@ export function DocumentView(props: {
         setBusy(false);
       };
       const result = live && book.live ? book.live(signal, failure) :
-        book.render(index, tab, Math.max(120, Math.floor(size - 24)), signal);
+        book.render(index, tab, pixels, signal);
       result.then((node) => {
         if (signal.aborted) return;
         if (props.suffix === "pptx") node.style.width = Math.floor(size - 24) + "px";
@@ -93,7 +102,7 @@ export function DocumentView(props: {
         </button>
       </Show>
       <Show when={count() > 1}>
-        <PageControls page={page()} count={count()} step={step} />
+        <PageControls continuous={pdf()} page={page()} count={count()} step={step} />
       </Show>
       <Show when={resize()}>
         <IconButton icon="minus" label={t.zoom.smaller} disabled={scale() <= .5} onClick={() => setScale(scale() - .25)} />
@@ -114,7 +123,7 @@ export function DocumentView(props: {
       {props.running ? t.viewer.liveFailed : t.viewer.previewFailed}
     </p></Show>
     <div class="document-area" ref={area} aria-busy={busy() ? "true" : "false"}
-      onScroll={() => { position = { left: area.scrollLeft, top: area.scrollTop, page: page(), sheet: sheet() }; }} />
+      onScroll={() => { if (!pdf()) position = { left: area.scrollLeft, top: area.scrollTop, page: page(), sheet: sheet() }; }} />
     <Show when={busy()}><span class="document-loading" role="status">{t.chat.loading}</span></Show>
   </section>;
 }

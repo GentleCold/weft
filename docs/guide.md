@@ -68,9 +68,17 @@ earlier discussion. Old links still point to the files of their own run.
 Check the active directory before requesting changes.
 
 **Import** groups native CLI conversations by their original directory.
-You can import the same readable conversation into several independent threads. **Search** (Ctrl/Cmd+F) looks for titles and
-messages across machines or code in the current project. In a focused code
-viewer the same shortcut finds text in that file. Right-click for local
+You can import the same readable conversation into several independent threads.
+
+**Ctrl/Cmd+F** follows the last area you used. In a thread, it searches that
+thread's messages, including older history. Pick a result to go to the message.
+In the directory, use **Search** for titles and messages across machines or
+code in the current project. In Skills, the shortcut selects the filter.
+In a text file it finds text in the source. In a diff it searches the current
+patch, including both sides and expanded context. Use Enter or
+Shift+Enter for the next or previous match.
+
+Right-click for local
 actions such as copy, paste or select all.
 
 ## Write a message
@@ -89,6 +97,10 @@ quotes stay manual.
 The composer and sent messages show a bar for Markdown quotes and a box
 for each task. Move the caret into a marker to edit it. Copying the
 message keeps the original Markdown, including the quote and list markers.
+
+A pencil by a thread counts one unsent draft plus each item in the tray.
+The collapsed sidebar shows just the pencil. The directory remembers the
+last count seen on this device and refreshes it when the thread opens.
 
 An orange dot on the tray means you have a saved draft. Tap the tray
 to stash the current draft. Text, references and attachments
@@ -519,7 +531,8 @@ Click the sidebar toggle to keep it open after the pointer leaves.
   in the viewer. After verification, play the local copy or download it
   even if the device cannot decode the video. Switching tabs pauses playback.
 - **Documents.** Preview Markdown, images, PDF, HTML, DOCX,
-  XLSX and PPTX. With an updated daemon, PDFs of 512 KiB or larger show
+  XLSX and PPTX. Scroll through a PDF or enter a page number to jump.
+  With an updated daemon, PDFs of 512 KiB or larger show
   transfer progress before the first page opens. A cached copy opens
   while Weft checks for changes. Choose Download and select a destination
   in the system dialog. A cached copy can be saved while offline.
@@ -556,12 +569,15 @@ that reports no file edits contributes no patch to the summary.
 | `h j k l`, `w b e`, `0 ^ $` | Move by character, line, word or line boundary |
 | `gg`, `G`, `42G`, Ctrl+U/D | First, last, specified line or half a screen |
 
-Tab to the diff. Use ↑ and ↓ to select a line, ← and → to switch
+Scroll through a diff without switching pages. The arrows in the header
+jump between changes. Tab to the diff. Use ↑ and ↓ to select a line, ← and → to switch
 between the old and new sides, and Enter to open that revision.
 Ctrl/Cmd+click, `gd` or F12 jumps to a unique definition.
 On touch screens, use the definition button. [Language servers](setup.md#language-servers)
 can follow symbols across the working tree. In an older revision Weft
-checks the syntax of that file at that revision. Ambiguous links stay put.
+checks the syntax of that file at that revision. If a definition is ambiguous or
+missing, use the offered search to inspect name matches in the source or
+find occurrences in the patch.
 
 Open **Terminal** on the right. Select a machine and a starting directory,
 then press **+** or resume a shell shared with your other clients. The stop button sends Ctrl+C to

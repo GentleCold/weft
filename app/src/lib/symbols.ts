@@ -1,3 +1,5 @@
+import type { DiffRow } from "./diffContext";
+
 const identifier = /[$_\p{ID_Start}][$\p{ID_Continue}]*/gu;
 
 export type SymbolPosition = { name: string; line: number; column: number };
@@ -29,6 +31,36 @@ export function identifierAt(text: string, offset: number) {
   }
 }
 
+export type PatchPosition = { line: number; before: boolean; column?: number };
+
+/** Visit source cells in display order, including both sides of a split row.
+ * Line coordinates survive scrolling, remounts and expanded context. */
+export function patchWord(rows: DiffRow[], split: boolean, backward: boolean, from?: PatchPosition) {
+  const width = split ? 2 : 1;
+  const length = rows.length * width;
+  if (!length) return;
+  const row = from ? rows.findIndex(({ left, right }) =>
+    (from.before ? left?.before : (split ? right : left)?.after) === from.line) : -1;
+  const start = row < 0 ? (backward ? length - 1 : 0) : row * width + Number(split && !from?.before);
+  for (let i = 0; i <= length; i++) {
+    const cell = (start + (backward ? length - i : i)) % length;
+    const index = Math.floor(cell / width);
+    const line = cell % width ? rows[index].right : rows[index].left;
+    if (!line) continue;
+    const before = split ? cell % width === 0 : !line.after;
+    const number = before ? line.before : line.after;
+    if (!number) continue;
+    const words = line.text.matchAll(identifier);
+    for (const word of backward ? Array.from(words).reverse() : words) {
+      if (!i && row >= 0 && from?.column !== undefined &&
+          (backward ? word.index >= from.column : word.index <= from.column)) continue;
+      if (word[0].length <= 256) {
+        return { index, token: { name: word[0], line: number, column: word.index, before } };
+      }
+    }
+  }
+}
+
 export function symbolAt(event: MouseEvent, element = event.currentTarget as Element) {
   if (!event.ctrlKey && !event.metaKey && !getSelection()?.isCollapsed) return;
   const point = document.caretPositionFromPoint?.(event.clientX, event.clientY);
@@ -36,11 +68,31 @@ export function symbolAt(event: MouseEvent, element = event.currentTarget as Ele
   const node = point?.offsetNode ?? range?.startContainer;
   if (!node || node.nodeType !== Node.TEXT_NODE || !element.contains(node)) return;
   const offset = point?.offset ?? range?.startOffset ?? 0;
-  const found = identifierAt(node.textContent ?? "", offset);
-  if (!found) return;
+  // Syntax highlighting and find marks can split one identifier across
+  // several nodes. Resolve the caret against the complete source line.
   const prefix = document.createRange();
   prefix.selectNodeContents(element);
-  prefix.setEnd(node, found.column);
+  prefix.setEnd(node, offset);
   const before = prefix.toString();
-  return { name: found.name, line: lineNumber(before), column: before.length - before.lastIndexOf("\n") - 1 };
+  const text = element.textContent ?? "";
+  const start = before.lastIndexOf("\n") + 1;
+  const end = text.indexOf("\n", before.length);
+  const found = identifierAt(text.slice(start, end < 0 ? undefined : end), before.length - start);
+  if (found) return { ...found, line: lineNumber(before) };
+}
+
+// A modifier can be released between pointerdown and click. The trailing
+// click still belongs to the jump, even if its modifier flags are now off.
+export function symbolGesture() {
+  let modified = false;
+  return {
+    press(event: PointerEvent) {
+      modified = event.button === 0 && (event.ctrlKey || event.metaKey);
+      return modified && !event.defaultPrevented && !document.documentElement.hasAttribute("data-space");
+    },
+    plain(event: MouseEvent) {
+      return !modified && !event.ctrlKey && !event.metaKey && !event.defaultPrevented &&
+        !document.documentElement.hasAttribute("data-space");
+    },
+  };
 }

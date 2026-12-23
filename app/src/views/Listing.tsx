@@ -2,21 +2,21 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack }
 import type { JSX } from "@solidjs/web";
 
 import { touch } from "../lib/device";
+import { HIT_LIMIT, literal } from "../lib/find";
 import { fileType } from "../lib/filetypes";
 import { escapeHtml } from "../lib/html";
 import { highlightCode } from "../lib/markdown";
 import { baseName } from "../lib/paths";
-import { identifierAt, symbolAt, wordMotion } from "../lib/symbols";
+import { identifierAt, symbolAt, symbolGesture, wordMotion, type SymbolPosition } from "../lib/symbols";
 import type { LineHit } from "../proto";
 import { query } from "../state/sessions";
 import { currentVisit, jumpTo, mayFocusViewer, takeSymbol, type Viewing } from "../state/ui";
 import { t } from "../strings";
-import { Icon, IconButton } from "./ui";
-
-const HIT_LIMIT = 2000;
+import { findBar } from "./FindBar";
+import { IconButton } from "./ui";
 
 function findText(text: string, term: string) {
-  const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+  const pattern = literal(term);
   let count = 0;
   let offset = 0;
   let html = "";
@@ -30,15 +30,19 @@ function findText(text: string, term: string) {
 }
 
 export function Listing(props: {
-  text: string; path: string; sessionId: string; line?: number; commit?: string;
+  text: string | undefined; path: string; sessionId: string; line?: number; commit?: string;
   target?: Extract<Viewing, { kind: "file" }>;
 }): JSX.Element {
   const [term, setTerm] = createSignal("");
+  // Until the first decode completes a find request still has work to do.
+  // An empty decoded file, like any other miss, completes that request.
+  const [decoded, setDecoded] = createSignal(untrack(() => props.text));
+  const displayed = () => decoded() ?? "";
   // A visit to the same line still needs to reveal it after a manual scroll.
-  type Cursor = { line: number; column: number; mode: "jump" | "move" | "click" };
+  type Cursor = { line: number; column: number; mode: "target" | "jump" | "move" | "click" };
   const [cursor, point] = createSignal<Cursor | undefined>((previous) => {
     const target = props.target;
-    return target?.line ? { line: target.line, column: target.symbol?.column ?? 0, mode: "jump" } : previous;
+    return target?.line ? { line: target.line, column: target.symbol?.column ?? 0, mode: "target" } : previous;
   });
   const mark = () => cursor()?.line;
   const column = () => cursor()?.column ?? 0;
@@ -46,34 +50,28 @@ export function Listing(props: {
   const [notice, setNotice] = createSignal("");
   const [picked, pick] = createSignal<{ name: string; line: number; column: number }>();
   const [message, setMessage] = createSignal("");
-  const [finding, setFinding] = createSignal(false);
-  const [needle, setNeedle] = createSignal("");
-  const [position, setPosition] = createSignal(0);
   const [engine, setEngine] = createSignal("");
-  const matches = createMemo(() => finding() && needle() ? findText(props.text, needle()) : null);
-  let field!: HTMLInputElement;
+  const [miss, setMiss] = createSignal<SymbolPosition>();
+  const gesture = symbolGesture();
+  const find = findBar(() => matches()?.count ?? 0, () => clear(), () => listing.focus({ preventScroll: true }));
+  const matches = createMemo(() => {
+    const text = decoded();
+    return find.needle() && text !== undefined ? findText(text, find.needle()) : null;
+  });
   let request = 0;
   let origin = 1;
   let lookup: AbortController | undefined;
   const cancel = () => { request++; lookup?.abort(); lookup = undefined; };
   onCleanup(cancel);
-  const startFind = () => {
-    clear();
-    setFinding(true);
-    requestAnimationFrame(() => { field.focus(); field.select(); });
-  };
-  const step = (delta: number) => {
-    const count = matches()?.count ?? 0;
-    if (count) setPosition((index) => (index + delta + count) % count);
-  };
-  const clear = () => {
+  const invalidate = () => {
     cancel();
     setHits(undefined);
     setMessage("");
     setNotice("");
-    setTerm("");
+    setMiss(undefined);
     pick(undefined);
   };
+  const clear = () => { invalidate(); setTerm(""); };
   const jump = (hit: LineHit) => {
     clear();
     const base = { kind: "file" as const, sessionId: props.sessionId, commit: props.commit };
@@ -81,7 +79,7 @@ export function Listing(props: {
   };
   const search = (name: string, line = 0, column = 0, direct = false) => {
     origin = line || mark() || props.line || 1;
-    setFinding(false);
+    find.close();
     setEngine("");
     clear();
     const run = request;
@@ -105,6 +103,11 @@ export function Listing(props: {
       // No repository-wide text search for a definition. A name match can
       // never send the reader to a different file or cover the patch.
       setNotice(t.git.searching);
+      const missing = () => {
+        if (run !== request) return;
+        setNotice("");
+        if (canJump()) setMiss({ name, line, column });
+      };
       void navigation().then((result) => {
         if (run !== request) return;
         setNotice("");
@@ -113,10 +116,8 @@ export function Listing(props: {
         if (result.semantic && result.definitions.length) {
           setHits(result);
           setEngine(t.git.semantic);
-        } else {
-          setNotice(t.git.noDefinition);
-        }
-      }, () => { if (run === request) setNotice(t.git.noDefinition); });
+        } else missing();
+      }, missing);
       return;
     }
     // Only an explicit search, including gr, lists text occurrences. They
@@ -157,8 +158,8 @@ export function Listing(props: {
       )}</For>
     </Show>
   );
-  const code = createMemo(() => matches()?.html ?? highlightCode(props.text, fileType(props.path).language));
-  const rows = createMemo(() => props.text.replace(/\n$/, "").split("\n"));
+  const code = createMemo(() => matches()?.html ?? highlightCode(displayed(), fileType(props.path).language));
+  const rows = createMemo(() => displayed().replace(/\n$/, "").split("\n"));
   const lineCount = () => rows().length;
   const numbers = createMemo(() => Array.from({ length: lineCount() }, (_, at) => at + 1).join("\n"));
   let listing!: HTMLDivElement;
@@ -203,48 +204,60 @@ export function Listing(props: {
     else if (key === "w" || key === "b" || key === "e") {
       const next = wordMotion(rows(), at, col, key, count);
       move(next.line, next.column);
-    } else if (key === "/") startFind();
-    else if (key === "n" || key === "N") step(key === "n" ? 1 : -1);
-    else if (key === "Escape" && (hits() || finding())) {
+    } else if (key === "/") find.open();
+    else if (key === "n" || key === "N") find.step(key === "n" ? 1 : -1);
+    else if (key === "Escape" && (hits() || find.opened())) {
       clear();
-      setFinding(false);
+      find.close();
       event.stopPropagation();
     } else return;
     event.preventDefault();
   };
-  createEffect(() => props.text && props.target, (target) => {
+  // Find survives revalidation, but symbol positions belong to one source.
+  createEffect(() => displayed(), invalidate);
+  const ready = createMemo(() => !!displayed());
+  createEffect(() => ready() && props.target, (target) => {
     if (!target || !target.line || listing.closest("[hidden]")) return;
     clear();
-    setFinding(false);
+    // A line target can predate the reader's find request while the
+    // file is still decoding. Only a fresh navigation owns the field.
     const focus = mayFocusViewer();
-    if (focus) listing.focus({ preventScroll: true });
+    if (focus) {
+      find.close();
+      listing.focus({ preventScroll: true });
+    }
     const symbol = untrack(() => takeSymbol(target));
     if (symbol && focus) untrack(() => search(symbol.name, symbol.line, symbol.column, true));
   });
-  // Highlighting loads asynchronously. Replacing the text nodes during a
-  // selection would discard the quote just as a review comment is started.
-  createEffect(code, (html) => {
-    const paint = () => {
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && selection.containsNode(source, true)) return false;
-      source.innerHTML = html;
-      return true;
+  // Keep the gutter, matches and cursor on the selected revision. Syntax
+  // highlighting can also arrive late and must not detach selected nodes.
+  const whenUnselected = (apply: () => void) => {
+    const selected = () => {
+      const range = window.getSelection();
+      return range && !range.isCollapsed && range.containsNode(source, true);
     };
-    if (paint()) return;
+    if (!selected()) return apply();
     const changed = () => {
-      if (paint()) document.removeEventListener("selectionchange", changed);
+      if (selected()) return;
+      document.removeEventListener("selectionchange", changed);
+      apply();
     };
     document.addEventListener("selectionchange", changed);
     return () => document.removeEventListener("selectionchange", changed);
-  });
-  createEffect(() => matches() && [matches(), position()] as const, (target) => {
+  };
+  createEffect(() => props.text, (value) => whenUnselected(() => { setDecoded(value); }));
+  createEffect(code, (html) => whenUnselected(() => { source.innerHTML = html; }));
+  createEffect(() => matches() && [find.request(), find.position(), matches()] as const, (target) => {
     if (!target) return;
+    if (!target[2]?.count) return find.consume();
     const frame = requestAnimationFrame(() => {
       const room = listing.closest<HTMLElement>(".dock-scroll");
       const active = listing.querySelectorAll("mark")[target[1]];
       if (!room || !active) return;
       listing.querySelector("mark.active")?.classList.remove("active");
       active.classList.add("active");
+      if (!find.pending()) return;
+      find.consume();
       const box = active.getBoundingClientRect();
       const outer = room.getBoundingClientRect();
       room.scrollTop += box.top - outer.top - room.clientHeight * .45;
@@ -254,19 +267,29 @@ export function Listing(props: {
     });
     return () => cancelAnimationFrame(frame);
   });
+  // A cached source can be shorter than the revision we jumped from.
+  // Wait for the requested line, but never replay a completed command.
+  const movement = createMemo(() => cursor() ?? (props.line && { mode: "target" as const }));
+  let handled: ReturnType<typeof movement>;
+  // A newer search supersedes even a target beyond the cached file.
+  createEffect(() => find.needle() && find.request(), (action) => {
+    if (action) handled = untrack(movement);
+  });
   createEffect(
-    () => props.text && (cursor() ?? (props.line && { mode: "jump" as const })),
+    () => ready() && !missing() && movement(),
     (target) => {
-      if (!target || target.mode === "click") return;
+      if (!target || target === handled || target.mode === "click") return;
       const { mode } = target;
       const frame = requestAnimationFrame(() => {
+        if (target === handled) return;
+        handled = target;
         const mark = listing.querySelector<HTMLElement>(".viewer-mark");
         const room = listing.closest<HTMLElement>(".dock-scroll");
         if (!mark || !room) return;
         const outer = room.getBoundingClientRect();
         const box = mark.getBoundingClientRect();
         const offset = box.top - outer.top;
-        if (mode === "jump") room.scrollTop += offset - room.clientHeight * .3;
+        if (mode !== "move") room.scrollTop += offset - room.clientHeight * .3;
         else if (offset < 62) room.scrollTop += offset - 62;
         else if (box.bottom > outer.bottom - 22) room.scrollTop += box.bottom - outer.bottom + 22;
         const cursor = mark.querySelector("i")?.getBoundingClientRect();
@@ -283,34 +306,13 @@ export function Listing(props: {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!needle()) setFinding(false);
-      else setNeedle("");
+      find.close();
       clear();
       listing.focus({ preventScroll: true });
     }}>
       <div class="code-controls">
-        <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={startFind}>
-          <Icon name="search" />
-        </button>
-        <Show when={finding()}>
-          <form onSubmit={(event) => { event.preventDefault(); step(1); }}>
-            <input ref={field} type="text" aria-label={t.git.find} placeholder={t.git.find} maxlength={256}
-              value={needle()} onInput={(event) => { setNeedle(event.currentTarget.value); setPosition(0); }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
-                  event.preventDefault();
-                  step(event.shiftKey ? -1 : 1);
-                }
-              }} />
-            <Show when={matches()}>{(found) => (
-              <small>{found().count ? `${position() + 1}/${found().count}${found().count >= HIT_LIMIT ? "+" : ""}` : t.git.noMatches}</small>
-            )}</Show>
-            <IconButton icon="back" label={t.git.previous} onClick={() => step(-1)} />
-            <IconButton icon="chevron" label={t.git.next} onClick={() => step(1)} />
-            <IconButton icon="close" label={t.git.closeFind} onClick={() => setFinding(false)} />
-          </form>
-        </Show>
-        <Show when={!finding()}>
+        <find.Controls />
+        <Show when={!find.opened()}>
         <form onSubmit={(event) => { event.preventDefault(); search(term().trim()); }}>
           <input placeholder={t.git.locate} aria-label={t.git.locate} value={term()} maxlength={160}
             onInput={(event) => { clear(); setTerm(event.currentTarget.value); }} />
@@ -328,7 +330,13 @@ export function Listing(props: {
         </form>
         </Show>
       </div>
-      <Show when={props.text && missing()}>
+      <Show when={miss()}>{(token) =>
+        <div class="symbol-miss" role="status">
+          <span>{t.git.noDefinition} · <code>{token().name}</code></span>
+          <button type="button" onClick={() => search(token().name, token().line, token().column)}>{t.git.byName}</button>
+        </div>
+      }</Show>
+      <Show when={displayed() && missing()}>
         <p class="hint problem" role="status">{t.viewer.lineMissing(requested()!)}</p>
       </Show>
       <Show when={hits()}>{(found) => (
@@ -347,15 +355,14 @@ export function Listing(props: {
       <pre>
         <code ref={source} onPointerDown={(event) => {
           // macOS turns Control-click into a context menu before click.
-          if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return;
+          if (!gesture.press(event)) return;
           const symbol = symbolAt(event);
           if (!symbol) return;
           event.preventDefault();
           listing.focus({ preventScroll: true });
           search(symbol.name, symbol.line, symbol.column, true);
         }} onClick={(event) => {
-          if (event.ctrlKey || event.metaKey) return;
-          if (event.defaultPrevented || document.documentElement.hasAttribute("data-space")) return;
+          if (!gesture.plain(event)) return;
           const symbol = symbolAt(event);
           if (symbol) {
             point({ line: symbol.line, column: symbol.column, mode: "click" });

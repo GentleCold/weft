@@ -22,8 +22,16 @@ import { present } from "./presence";
 export const [browsingMachine, browseMachine] = createSignal<string>();
 
 /** A narrow window shows one part at a time. */
-const [destination, setPane] = createSignal<"list" | "chat" | "panel">("list");
-export { setPane };
+type Pane = "list" | "chat" | "panel";
+const [destination, setDestination] = createSignal<Pane>("list");
+// Clicking prose or a gutter can leave the keyboard on <body>. Keep the
+// last interaction as well as explicit navigation (including tab changes).
+let area: Pane | "viewer" = "chat";
+export const findArea = () => area;
+export function setPane(next: Pane) {
+  area = next;
+  setDestination(next);
+}
 export const pane = () => destination() === "panel" && !hasPanel() ? (selected() ? "chat" : "list") : destination();
 
 const narrowWindow = window.matchMedia("(max-width: 760px), (pointer: coarse) and (max-height: 540px)");
@@ -473,6 +481,12 @@ let wantsFocus = false;
 // A slow file, symbol lookup or terminal font must not take the keyboard
 // back after the user has started doing something else.
 function movedOn(event: Event) {
+  if (event instanceof KeyboardEvent && (event.key === "Control" || event.key === "Meta")) return;
+  if (event.type !== "keydown" && event.target instanceof Element) {
+    const region = event.target.closest(".side, .dock, .panel, .panes, .workspace-bar");
+    if (region) area = region.matches(".side") ? "list" : region.matches(".dock") ? "viewer" :
+      region.matches(".panel") ? "panel" : "chat";
+  }
   // Placing focus on an overlay while its terminal loads is part of opening it.
   if (event.type === "focusin" && event.target instanceof HTMLElement && event.target.classList.contains("dock")) return;
   wantsFocus = false;
@@ -510,6 +524,7 @@ function show(list: Viewing[], shown: Viewing | null, focus = true): void {
     expandViewer(false);
     if (!lastViewer || !list.includes(lastViewer)) lastViewer = list.at(-1) ?? null;
   }
+  if (shown && focus) area = "viewer";
   setOpened(list);
   setViewingNow(shown);
 }
@@ -843,7 +858,7 @@ export type Dialog =
   | { kind: "fresh"; thread: Session }
   | { kind: "session"; project: Project; preset?: Preset; thread?: Session; model?: string }
   | { kind: "local"; preset: Preset; project: Project; choice?: ThreadSelection }
-  | { kind: "search" }
+  | { kind: "search"; sessionId?: string }
   | null;
 
 export const [dialog, setDialog] = createSignal<Dialog>(null);

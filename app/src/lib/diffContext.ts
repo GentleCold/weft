@@ -9,6 +9,37 @@ export interface DiffRow {
   hidden?: number;
 }
 
+export interface DiffOffsets {
+  items: DiffRow[];
+  tops: number[];
+}
+
+// Resolving the EOF gap can replace the row array without changing any
+// source lines. Carry measured heights across refreshes of the same blocks.
+export function diffOffsets(items: DiffRow[], size: number, previous?: DiffOffsets): DiffOffsets {
+  const tops = [0];
+  // A hunk's line count changes even when a new line is far below the fold.
+  const same = (a?: DiffLine, b?: DiffLine) =>
+    a === b || a?.kind === b?.kind && (a?.kind === "hunk" || a?.text === b?.text);
+  // A working-copy refresh re-parses even unchanged groups of wrapped lines.
+  const compatible = (start: number, end: number) => {
+    if (!previous || Math.min(start + size, previous.items.length) !== end) return false;
+    for (let i = start; i < end; i++) {
+      const a = previous.items[i], b = items[i];
+      if (!same(a.left, b.left) || !same(a.right, b.right) || !!a.gap !== !!b.gap) return false;
+    }
+    return true;
+  };
+  for (let i = 0; i < items.length; i += size) {
+    const end = Math.min(i + size, items.length);
+    const block = i / size;
+    const kept = previous && compatible(i, end);
+    const height = kept ? previous.tops[block + 1] - previous.tops[block] : (end - i) * 20;
+    tops.push(tops[block] + height);
+  }
+  return { items, tops };
+}
+
 export interface Expansion {
   top: DiffRow[];
   bottom: DiffRow[];

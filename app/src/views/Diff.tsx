@@ -1,14 +1,18 @@
 // One file's changes: old and new line numbers, a mark, the line.
 
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { parseDiff, splitRows, type DiffGap, type DiffLine } from "../lib/diff";
 import type { DiffRow } from "../lib/diffContext";
+import { patchHits, type PatchHit } from "../lib/find";
+import { highlight } from "../lib/highlight";
 import { markdownPath } from "../lib/filetypes";
 import { createLoad } from "../lib/load";
 import type { FileDiff, PatchSource } from "../proto";
 import { query } from "../state/sessions";
+import { diffWindow, type DiffViewport } from "./diffWindow";
+import { findBar, type findState } from "./FindBar";
 import { diffContext } from "./DiffContext";
 import { diffNavigation, type DiffSource } from "./DiffNavigation";
 import { BusyDots, IconButton } from "./ui";
@@ -34,18 +38,27 @@ function focusLine(row: Element | null, side: string, step: -1 | 0 | 1 = 0): boo
 }
 
 // The figure is the only tab stop for line numbers.
-function lineKey(figure: HTMLElement, event: KeyboardEvent): boolean {
-  if (event.shiftKey || !event.key.startsWith("Arrow")) return false;
-  const target = event.target as HTMLElement;
+function lineKey(figure: HTMLElement, key: string, target: HTMLElement): boolean {
+  if (!key.startsWith("Arrow")) return false;
   if (target !== figure && !target.matches("button.diff-no")) return false;
   const lines = figure.querySelector(".diff-lines");
   if (!lines) return false;
-  const vertical = event.key === "ArrowDown" || event.key === "ArrowUp";
-  const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+  const vertical = key === "ArrowDown" || key === "ArrowUp";
+  const forward = key === "ArrowDown" || key === "ArrowRight";
   const row = target.closest(".diff-lines > *");
   if (!vertical) return focusLine(row, forward ? "after" : "before");
-  const next = forward ? (row ? row.nextElementSibling : lines.firstElementChild)
-    : (row ? row.previousElementSibling : lines.lastElementChild);
+  let next = row && (forward ? row.nextElementSibling : row.previousElementSibling);
+  if (!row) {
+    // The mounted window includes spare rows above and below the viewport.
+    const room = figure.closest(".dock-scroll")!.getBoundingClientRect();
+    const top = Math.max(room.top, figure.querySelector("figcaption")!.getBoundingClientRect().bottom);
+    next = forward ? lines.firstElementChild : lines.lastElementChild;
+    while (next) {
+      const box = next.getBoundingClientRect();
+      if (box.bottom > top && box.top < room.bottom) break;
+      next = forward ? next.nextElementSibling : next.previousElementSibling;
+    }
+  }
   return focusLine(next, target.dataset.side ?? "after", forward ? 1 : -1) || target !== figure;
 }
 
@@ -61,6 +74,8 @@ export function Delta(props: { added: number; removed: number; total?: boolean }
 }
 
 interface DiffProps {
+  find?: ReturnType<typeof findState>;
+  viewport?: DiffViewport;
   active?: boolean;
   diff: FileDiff;
   sessionId?: string;
@@ -97,10 +112,12 @@ function Deferred(props: { active: boolean; sessionId: string; path: string; sou
   return (
     <Show when={load.data()} fallback={
       <Show when={load.problem()} fallback={<BusyDots />}>
-        {(error) => <p class="hint">{error()} <button type="button" class="link" onClick={load.reload}>{t.attach.retry}</button></p>}
+        {(error) => <p class="hint" data-no-find>{error()}
+          <button type="button" class="link" onClick={load.reload}>{t.attach.retry}</button>
+        </p>}
       </Show>
     }>
-      {(data) => <Patch diff={{ path: props.path, patch: data().patch }} />}
+      {(data) => <Patch active={props.active} diff={{ path: props.path, patch: data().patch }} />}
     </Show>
   );
 }
@@ -112,11 +129,7 @@ function Patch(props: DiffProps): JSX.Element {
   const active = () => props.active !== false;
   let figure!: HTMLElement;
   const review = git?.diff.patch.startsWith("@@") ? git : undefined;
-  const navigation = review && diffNavigation(review, () => figure, active);
-  if (navigation) createEffect(() => props.split, navigation.clear);
-  // Bound the number of DOM nodes even for a generated file or a full rewrite.
-  const pageSize = 360;
-  const [offset, setOffset] = createSignal(0);
+  let body!: HTMLDivElement;
   const restoreLine = (row: Element, from: HTMLButtonElement | null, step: 1 | -1) => {
     if (!from) return;
     // Follow a focused line or replace a control lost during the render.
@@ -127,7 +140,7 @@ function Patch(props: DiffProps): JSX.Element {
   };
   const reveal = (gap: DiffGap, up: boolean, count: number) => {
     const at = rows().findIndex((row) => row.gap === gap);
-    if (at < start() || at >= start() + pageSize) return;
+    if (at < start() || at >= start() + visible().length) return;
     const room = figure.closest<HTMLElement>(".dock-scroll");
     const lines = figure.querySelector(".diff-lines");
     const control = lines?.children[at - start()];
@@ -139,7 +152,7 @@ function Patch(props: DiffProps): JSX.Element {
     // A pending read may finish after the reader moved to another line.
     if (!focused && lines?.contains(document.activeElement)) return;
     const first = at + (up && (rows()[at].hidden ?? 0) > count ? 1 : 0);
-    if (first >= start() + pageSize) return locate(first, focused);
+    if (first >= start() + visible().length) return locate(first, focused);
     // Keep the new lines in reach when the gap was at the bottom of the viewport.
     requestAnimationFrame(() => {
       const row = lines?.children[first - start()];
@@ -156,13 +169,103 @@ function Patch(props: DiffProps): JSX.Element {
     props.split ? splitRows(parsed().lines) : parsed().lines.map((left) => ({ left })));
   const rows = createMemo<DiffRow[]>(() => context?.rows(baseRows()) ?? baseRows());
   const length = () => rows().length;
-  const pages = () => Math.ceil(length() / pageSize);
-  const page = () => Math.max(0, Math.min(pages() - 1, Math.floor(offset() / pageSize)));
-  const start = () => page() * pageSize;
-  const visible = createMemo(() => rows().slice(start(), start() + pageSize));
+  const { start, visible, mount, begin, takeGutter } = diffWindow(rows, active, () => body, props.viewport);
+  const find = findBar(() => matches().length, () => navigation?.clear(),
+    () => figure.focus({ preventScroll: true }), () => anchor().index, props.find);
+  const navigation = review && diffNavigation(review, () => figure, active, find.open, {
+    rows, split: () => !!props.split, mount, visible,
+  });
+  if (navigation) createEffect(() => props.split, navigation.clear);
+  const matches = createMemo(() => patchHits(rows(), find.needle()));
+  // Paired rows and expanded context reuse their source line objects.
+  // Keep the same occurrence when preceding matches are added or reordered.
+  type Anchor = { action: number; index: number; line?: DiffLine; start?: number };
+  const anchor = createMemo<Anchor>((prior) => {
+    const action = find.request();
+    const list = matches();
+    const source = (hit: PatchHit) => hit.right ? rows()[hit.row].right : rows()[hit.row].left;
+    const kept = prior?.action === action && prior.line
+      ? list.findIndex((hit) => hit.start === prior.start && source(hit) === prior.line) : -1;
+    const index = kept >= 0 ? kept : Math.min(find.index(), Math.max(0, list.length - 1));
+    const hit = list[index];
+    return { action, index, line: hit && source(hit), start: hit?.start };
+  });
+  createEffect(anchor, ({ line, index }) => { if (line) find.remember(index); });
+  const current = createMemo(() => matches()[find.position()]);
+  // Rebuilding ranges after expanding context or restoring a tab must
+  // leave the viewport alone. Only a find action moves it.
+  let selection: Range | undefined;
+  createEffect(() => find.opened() && find.request(), (action) => {
+    if (!action || !find.pending()) return;
+    const hit = untrack(current);
+    if (!hit) return find.consume();
+    mount(hit.row);
+    let frame: number;
+    const scroll = () => {
+      const chosen = current();
+      if (!chosen || !active() || find.request() !== action) return;
+      // Expanding context or changing sides can move the same match
+      // between the request and this frame.
+      if (chosen.row < start() || chosen.row >= start() + visible().length) {
+        mount(chosen.row);
+        frame = requestAnimationFrame(scroll);
+        return;
+      }
+      const room = figure.closest<HTMLElement>(".dock-scroll");
+      const lines = figure.querySelector<HTMLElement>(".diff-lines");
+      if (!room || !lines || !selection) return;
+      const box = selection.getBoundingClientRect();
+      const head = figure.querySelector("figcaption")!.offsetHeight;
+      const outer = room.getBoundingClientRect();
+      room.scrollTop += box.top - outer.top - Math.max(head + 4, room.clientHeight * .45);
+      const viewport = lines.getBoundingClientRect();
+      if (box.left < viewport.left || box.right > viewport.right) {
+        lines.scrollLeft += box.left - viewport.left - viewport.width * .4;
+      }
+      find.consume();
+    };
+    frame = requestAnimationFrame(scroll);
+    return () => cancelAnimationFrame(frame);
+  });
+  // Highlight with ranges so line selection, quoting and symbol lookup
+  // still see one untouched text node per cell.
+  createEffect(() => active() && current() && [current(), matches(), start(), visible()] as const, (state) => {
+    if (!state) return;
+    const [chosen, hits, first, shown] = state;
+    const lines = figure.querySelector<HTMLElement>(".diff-lines")!;
+    const ranges: Range[] = [];
+    let selected: Range | undefined;
+    const rangeFor = (hit: PatchHit) => {
+      const row = lines.children[hit.row - first];
+      const cell = row?.querySelector(hit.right ? ".diff-line:last-child .diff-text" : ".diff-text");
+      const node = cell?.firstChild;
+      if (!(node instanceof Text) || node.length < hit.end) return;
+      const range = document.createRange();
+      range.setStart(node, hit.start);
+      range.setEnd(node, hit.end);
+      return range;
+    };
+    for (const hit of hits) {
+      if (hit.row < first || hit.row >= first + shown.length) continue;
+      const range = rangeFor(hit);
+      if (hit === chosen) selected = range;
+      else if (range) ranges.push(range);
+    }
+    const clear = highlight(ranges, "weft-match");
+    const reset = selected && highlight([selected], "weft-current");
+    const fallback = !reset && selected?.startContainer.parentElement;
+    if (fallback) fallback.dataset.match = "";
+    selection = selected;
+    return () => {
+      selection = undefined;
+      if (fallback) delete fallback.dataset.match;
+      clear?.();
+      reset?.();
+    };
+  });
   const gutter = createMemo(() => {
     let largest = 0;
-    for (const { left, right } of visible()) {
+    for (const { left, right } of rows()) {
       largest = Math.max(largest, left?.before ?? 0, (right ?? left)?.after ?? 0);
     }
     return largest >= 1000 ? `calc(${String(largest).length}ch + 12px)` : undefined;
@@ -170,16 +273,13 @@ function Patch(props: DiffProps): JSX.Element {
   const hunks = createMemo(() => {
     const starts: number[] = [];
     if (props.onLine) rows().forEach((row, index) => {
-      if (row.left?.kind !== "hunk") return;
-      // A header alone at the foot of a page has no line to focus.
-      const first = index + 1;
-      starts.push(first % pageSize === 0 && first < length() ? first : index);
+      if (row.left?.kind === "hunk") starts.push(index);
     });
     return starts;
   });
   const locate = (at: number, focused = figure.querySelector<HTMLButtonElement>("button:focus")) => {
     navigation?.clear();
-    setOffset(at);
+    mount(at);
     requestAnimationFrame(() => {
       const room = figure.closest<HTMLElement>(".dock-scroll");
       const row = figure.querySelector(".diff-lines")?.children[at - start()];
@@ -203,7 +303,7 @@ function Patch(props: DiffProps): JSX.Element {
     }
     const top = figure.querySelector("figcaption")!.getBoundingClientRect().bottom;
     for (const at of next ? starts : [...starts].reverse()) {
-      if (next && at < start() || !next && at >= start() + pageSize) continue;
+      if (next && at < start() || !next && at >= start() + visible().length) continue;
       const row = rows?.[at - start()];
       if (!row || (row.getBoundingClientRect().top - top) * (next ? 1 : -1) > 3) return locate(at);
     }
@@ -212,16 +312,35 @@ function Patch(props: DiffProps): JSX.Element {
   let chord = "";
   let until = 0;
   const navigate = (event: KeyboardEvent) => {
-    if (!props.onLine || event.defaultPrevented || event.altKey ||
+    if (!props.onLine || event.defaultPrevented || event.altKey || (event.target as Element).closest("form") ||
         event.metaKey || event.ctrlKey || event.isComposing) return;
     const key = event.key;
     const before = performance.now() < until ? chord : "";
     chord = "";
-    if (lineKey(figure, event)) {
+    const held = takeGutter();
+    if (held && event.target === figure && !event.shiftKey && (key.startsWith("Arrow") || key === "Enter")) {
+      const index = rows().indexOf(held.row);
+      if (index >= 0) {
+        event.preventDefault();
+        mount(index);
+        requestAnimationFrame(() => {
+          if (document.activeElement !== figure || !active()) return;
+          const row = body.children[index - start()];
+          const button = row?.querySelector<HTMLButtonElement>(`button[data-side="${held.side}"]`);
+          if (!button) return;
+          if (key === "Enter") button.click();
+          else if (!lineKey(figure, key, button)) focusLine(row, held.side, 0);
+        });
+        return;
+      }
+    }
+    if (!event.shiftKey && lineKey(figure, key, event.target as HTMLElement)) {
       navigation?.clear();
       return event.preventDefault();
     }
-    if (navigation?.key(event, before)) return event.preventDefault();
+    const oldSide = held?.side === "before";
+    const line = oldSide ? held.row.left?.before : (held?.row.right ?? held?.row.left)?.after;
+    if (navigation?.key(event, before, line ? { line, before: oldSide } : undefined)) return event.preventDefault();
     if (key === "c" && (before === "[" || before === "]") && hunks().length) hunk(before === "]");
     else if (key === "[" || key === "]" || key === "g" && before !== "g") {
       chord = key;
@@ -247,10 +366,14 @@ function Patch(props: DiffProps): JSX.Element {
     </div>
   );
   return (
-    <figure class="diff" ref={figure} data-path={props.diff.path} tabindex={props.onLine ? 0 : undefined}
+    <figure class="diff" ref={figure} data-path={props.diff.path} tabindex={props.onLine ? 0 : -1}
       aria-label={props.diff.path} onKeyDown={navigate}
       aria-description={props.onLine ? (review ? `${t.git.lineKeys} · ${t.git.diffKeys}` : t.git.lineKeys) : undefined}
-      onPointerDown={navigation?.press} onClick={navigation?.click}>
+      onBlur={() => { takeGutter(); }} onPointerDown={(event) => {
+        takeGutter();
+        if (body.contains(event.target as Node)) begin(event);
+        navigation?.press(event);
+      }} onClick={navigation?.click}>
       <figcaption>
         <Show when={props.onOpen} fallback={<span class="diff-path">{props.diff.path}</span>}>
           <button type="button" class="diff-path" title={props.diff.path} onClick={() => props.onOpen?.()}>
@@ -261,24 +384,20 @@ function Patch(props: DiffProps): JSX.Element {
         <Show when={props.mark && !parsed().truncated}>
           <IconButton icon="check" on={props.reviewed} label={props.reviewed ? t.git.viewed : t.git.unviewed} onClick={props.mark!} />
         </Show>
-        <Show when={hunks().length > 1 || pages() > 1}>
+        <Show when={hunks().length > 1}>
           <span class="patch-navigation">
-            <Show when={hunks().length > 1}>
-              <IconButton icon="up" label={t.git.previousHunk} onClick={() => hunk(false)} />
-              <IconButton icon="down" label={t.git.nextHunk} onClick={() => hunk(true)} />
-            </Show>
-            <Show when={pages() > 1}>
-              <IconButton icon="back" label={t.git.previousPage} disabled={!page()} onClick={() => locate(start() - pageSize)} />
-              <small>{page() + 1}/{pages()}</small>
-              <IconButton icon="forward" label={t.git.nextPage} disabled={page() + 1 === pages()} onClick={() => locate(start() + pageSize)} />
-            </Show>
+            <IconButton icon="up" label={t.git.previousHunk} onClick={() => hunk(false)} />
+            <IconButton icon="down" label={t.git.nextHunk} onClick={() => hunk(true)} />
           </span>
         </Show>
+        <div class={{ "code-nav": true, "code-controls": true, finding: find.opened() }}>
+          <find.Controls />
+        </div>
         {navigation && <navigation.Action />}
       </figcaption>
       <Show when={parsed().truncated}><p class="hint">{t.git.clipped}</p></Show>
       <Show when={context?.invalid}><p class="hint">{t.git.contextUnavailable}</p></Show>
-      <div class={{ "diff-lines": true, "diff-pairs": !!props.split,
+      <div ref={body} class={{ "diff-lines": true, "diff-pairs": !!props.split,
         "diff-wrap": props.split || markdownPath(props.diff.path) }}
         title={review ? t.git.diffKeys : undefined}
         style={{ "--diff-gutter": gutter() }}>

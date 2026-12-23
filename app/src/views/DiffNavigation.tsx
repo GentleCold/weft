@@ -1,8 +1,9 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 
+import type { DiffRow } from "../lib/diffContext";
 import { touch } from "../lib/device";
 import { joinPath } from "../lib/paths";
-import { symbolAt, type SymbolPosition } from "../lib/symbols";
+import { patchWord, symbolAt, symbolGesture, type PatchPosition, type SymbolPosition } from "../lib/symbols";
 import type { Reply } from "../proto";
 import { query } from "../state/sessions";
 import { currentVisit } from "../state/ui";
@@ -17,11 +18,11 @@ export interface DiffSource {
   open: (path: string, line: number, commit?: string) => void;
 }
 
-type Pick = SymbolPosition & { before: boolean; row: HTMLElement };
+type Pick = SymbolPosition & { before: boolean };
 
-function position(row: HTMLElement, name: string, column: number): Pick | undefined {
+function position(row: HTMLElement): PatchPosition | undefined {
   const line = Number(row.dataset.after || row.dataset.before);
-  if (line && name.length <= 256) return { name, line, column, before: !row.dataset.after, row };
+  if (line) return { line, before: !row.dataset.after };
 }
 
 /** The caret APIs also return the nearest token in the padding after a
@@ -32,44 +33,66 @@ function hit(event: MouseEvent) {
   const node = text?.firstChild;
   if (!row || !text || !(node instanceof Text)) return;
   const symbol = symbolAt(event, text);
-  if (!symbol) return;
+  const at = position(row);
+  if (!symbol || !at || symbol.name.length > 256) return;
   const { name, column } = symbol;
   const range = document.createRange();
   range.setStart(node, column);
   range.setEnd(node, column + name.length);
   for (const box of range.getClientRects()) {
     if (event.clientX >= box.left && event.clientX <= box.right &&
-        event.clientY >= box.top && event.clientY <= box.bottom) return position(row, name, column);
+        event.clientY >= box.top && event.clientY <= box.bottom) return { ...at, name, column };
   }
 }
 
 /** Resolve in place. Only a unique definition can make a history entry. */
-export function diffNavigation(source: DiffSource, figure: () => HTMLElement, active: () => boolean) {
+export function diffNavigation(
+  source: DiffSource, figure: () => HTMLElement, active: () => boolean, find: (name: string) => void,
+  patch: { rows: () => DiffRow[]; split: () => boolean; mount: (index: number) => void; visible: () => DiffRow[] },
+) {
   const { sessionId, path, commit, diff } = source;
   const [picked, pick] = createSignal<Pick>();
   const [notice, report] = createSignal("");
+  const gesture = symbolGesture();
+  const [miss, setMiss] = createSignal("");
   let cursor: Pick | undefined;
+  let reveal: Pick | undefined;
   let request: AbortController | undefined;
   const clear = () => {
     request?.abort();
     request = undefined;
-    cursor = undefined;
+    cursor = reveal = undefined;
+    setMiss("");
     pick(undefined);
     report("");
   };
   onCleanup(() => request?.abort());
   createEffect(active, (shown) => { if (!shown) clear(); });
-  createEffect(picked, (token) => {
-    if (!token) return;
-    token.row.dataset.picked = "";
-    return () => { delete token.row.dataset.picked; };
+  createEffect(() => picked() && [picked()!, patch.visible()] as const, (state) => {
+    if (!state) return;
+    const [token] = state;
+    const side = token.before ? "before" : "after";
+    const row = figure().querySelector<HTMLElement>(`.diff-line[data-${side}="${token.line}"]`);
+    if (!row) return;
+    row.dataset.picked = "";
+    const frame = reveal === token && requestAnimationFrame(() => {
+      reveal = undefined;
+      row.scrollIntoView({ block: "center", inline: "nearest" });
+    });
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      delete row.dataset.picked;
+    };
   });
   const jump = async (token: Pick) => {
     clear();
-    if (!token.row.isConnected) return;
+    // The source position belongs to this immutable patch. Its DOM row
+    // may already have scrolled out of the window when the user presses F12.
+    if (!active() || !figure().isConnected) return;
     const { before, name, line, column } = token;
     const snapshot = before ? diff.parent : commit;
-    if (before && !snapshot) return report(t.git.noDefinition);
+    const missing = () => { report(t.git.noDefinition); setMiss(name); };
+    if (before && !snapshot) return missing();
     if (!snapshot && !diff.revision) return report(t.git.fileChanged);
     const file = snapshot ? path : joinPath(diff.root, path);
     const current = currentVisit();
@@ -83,61 +106,46 @@ export function diffNavigation(source: DiffSource, figure: () => HTMLElement, ac
       if (signal.aborted) return;
       if (!current() || !active()) return report("");
       const [target] = result.definitions;
-      if (result.more || result.definitions.length !== 1 || !target.line) return report(t.git.noDefinition);
+      if (result.more || result.definitions.length !== 1 || !target.line) return missing();
       report("");
       source.open(target.path, target.line, snapshot ?? undefined);
     } catch (error) {
       if (signal.aborted) return;
       if (!current() || !active()) return report("");
-      report(error instanceof Error && error.message === "git_file_changed" ? t.git.fileChanged : t.git.noDefinition);
+      if (error instanceof Error && error.message === "git_file_changed") report(t.git.fileChanged);
+      else missing();
     }
   };
   const press = (event: PointerEvent) => {
-    if (event.defaultPrevented || event.button !== 0 || !(event.ctrlKey || event.metaKey) ||
-        document.documentElement.hasAttribute("data-space")) return;
+    if (!gesture.press(event)) return;
     const token = hit(event);
     if (!token) return;
     event.preventDefault();
+    // Activate this side of a split before capturing the navigation visit.
+    figure().focus({ preventScroll: true });
     void jump(token);
   };
   const click = (event: MouseEvent) => {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey ||
-        document.documentElement.hasAttribute("data-space") ||
-        !(event.target as Element).closest(".diff-lines")) return;
+    if (!gesture.plain(event) || !(event.target as Element).closest(".diff-lines")) return;
     clear();
     cursor = hit(event);
     if (touch || event instanceof PointerEvent && event.pointerType === "touch") pick(cursor);
   };
-  const key = (event: KeyboardEvent, previous: string) => {
+  const key = (event: KeyboardEvent, previous: string, gutter?: PatchPosition) => {
     const token = picked() ?? cursor;
     if (event.key === "Escape" && (picked() || notice())) clear();
     else if (token && (event.key === "F12" || previous === "g" && event.key === "d")) void jump(token);
     else if (event.key === "w" || event.key === "b") {
-      // Start at the focused gutter. Allow keyboard-only selection even
-      // in a side-by-side patch with different symbols on each side.
-      const backward = event.key === "b";
-      const cells = ".diff-line[data-before], .diff-line[data-after]";
-      const rows = Array.from(figure().querySelectorAll<HTMLElement>(cells));
-      if (!rows.length) return false;
       const focused = (event.target as Element).closest<HTMLElement>(".diff-line");
-      if (backward) rows.reverse();
-      const from = token?.row ?? focused;
-      const start = from ? Math.max(0, rows.indexOf(from)) : 0;
-      for (let i = 0; i <= rows.length; i++) {
-        const row = rows[(start + i) % rows.length];
-        const text = row.querySelector(".diff-text")?.textContent ?? "";
-        const words = text.matchAll(/[$_\p{ID_Start}][$\p{ID_Continue}]*/gu);
-        for (const word of backward ? Array.from(words).reverse() : words) {
-          if (!i && token?.row === row &&
-              (backward ? word.index >= token.column : word.index <= token.column)) continue;
-          const next = position(row, word[0], word.index);
-          if (!next) continue;
-          clear();
-          pick(next);
-          row.scrollIntoView({ block: "nearest", inline: "nearest" });
-          return true;
-        }
-      }
+      const from = gutter ?? token ?? (focused ? position(focused) : undefined);
+      const next = patchWord(patch.rows(), patch.split(), event.key === "b", from);
+      if (!next) return false;
+      clear();
+      // A focused gutter may be evicted when the next word is far away.
+      figure().focus({ preventScroll: true });
+      patch.mount(next.index);
+      reveal = next.token;
+      pick(next.token);
     } else return false;
     return true;
   };
@@ -150,6 +158,11 @@ export function diffNavigation(source: DiffSource, figure: () => HTMLElement, ac
             {t.git.definition} · <code>{token().name}</code>
           </button>}
         </Show>
+        <Show when={miss()}>{(name) =>
+          <button type="button" class="link" onClick={() => find(name())}>
+            {t.git.findInDiff} · <code>{name()}</code>
+          </button>
+        }</Show>
         <IconButton icon="close" label={t.common.close} onClick={clear} />
       </span>
     </Show>;

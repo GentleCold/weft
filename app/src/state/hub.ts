@@ -4,10 +4,11 @@
 // The lists are kept on the device (lib/cache.ts), so the app starts with
 // what it last knew while the hub is still on its way.
 
-import { createMemo, createSignal, createStore, merge, reconcile, snapshot, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, merge, reconcile, snapshot, untrack } from "solid-js";
 
 import {
   asset, assetScope, catalogCache, clearCache, deleteCache, onClearDownloads, pendingWork, readLists, writeLists,
+  readDraftMarks, writeDraftMark,
 } from "../lib/cache";
 import { orderedPins, pinOrders, updatePins } from "../lib/directory";
 import { deviceReader } from "../lib/credentials";
@@ -44,6 +45,7 @@ import { atDevice, onPresence } from "./presence";
 import { savedCopies } from "./edits";
 import { clearRenderings } from "../lib/markdown";
 import {
+  draftMarks, restoreDraftMarks, type DraftMarks,
   ask, closeAll, draftIds, draftsSynced, disconnectMachine, forget, observeArchive, preloadRecent,
   previewRecent, restoreEdits, resumePending, resumeTerminals, selectEffort, suspendSession, type Target,
 } from "./sessions";
@@ -451,8 +453,13 @@ export async function resume(): Promise<void> {
   }
   setHub((draft) => { draft.pairing = pairing; });
   connect(pairing, await clientVersion);
+  void readDraftMarks<DraftMarks[string]>().then((marks) => {
+    if (!link) return;
+    cachedMarks = marks;
+    restoreDraftMarks(marks);
+  });
   void readLists<Lists>().then((lists) => {
-    if (!lists || !link || untrack(() => hub.loaded)) return;
+    if (!link || !lists || untrack(() => hub.loaded)) return;
     for (const machine of lists.machines) machine.online = false;
     lists.sessions.forEach(observeArchive);
     setHub((draft) => fill(draft, lists));
@@ -461,6 +468,17 @@ export async function resume(): Promise<void> {
 
 /** What a snapshot of the hub holds. */
 type Lists = Pick<HubState, "machines" | "projects" | "presets" | "sessions">;
+
+let cachedMarks: DraftMarks | undefined;
+export function followDraftMarks() {
+  createEffect(draftMarks, (marks) => {
+    if (!cachedMarks) return;
+    for (const id of new Set([...Object.keys(cachedMarks), ...Object.keys(marks)])) {
+      if (marks[id] !== cachedMarks[id]) void writeDraftMark(id, marks[id]);
+    }
+    cachedMarks = marks;
+  });
+}
 
 // Purge ids have already been consumed by the cache cleanup. They can
 // number in the thousands and are never needed in the reactive index.
@@ -805,6 +823,7 @@ function disconnect(): void {
   link?.close();
   link = undefined;
   requests.abandon();
+  cachedMarks = undefined;
   closeAll();
 }
 
