@@ -33,6 +33,7 @@ globalThis.BroadcastChannel = undefined;
 globalThis.document = new EventTarget();
 globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({}), setInterval: () => {} });
 const {
+  draftMarks, markComposer, restoreDraftMarks,
   content, watch, unwatch, setDraft, resumeDraft, preloadRecent, rewind, prompt, closeAll, respond, liveIndex, interrupt,
 } = await vite.ssrLoadModule("/src/state/sessions.ts");
 const { pastPrompts } = await vite.ssrLoadModule("/src/lib/history.ts");
@@ -80,6 +81,31 @@ async function fixture(t, start = 0, drain = () => undefined) {
   }
   return { sent, link, visit, stream, receive, target, view: content.views.a };
 }
+
+test("draft hints track real input, merged stashes and offline clears without retaining text", async (t) => {
+  const { receive } = await fixture(t);
+  const mark = () => draftMarks().a;
+  setDraft("a", "/plan  ");
+  flush();
+  assert.equal(mark(), undefined);
+  setDraft("a", "draft");
+  markComposer("a", "machine", { synced: 2, local: 1 });
+  flush();
+  assert.deepEqual(mark(), { owner: "machine", draft: true, stashes: 3, local: 1 });
+  setDraft("a", "");
+  markComposer("a", "machine", { local: 0 });
+  flush();
+  assert.deepEqual(mark(), { owner: "machine", draft: false, stashes: 2, local: 0 });
+  markComposer("a", "machine", { synced: 0 });
+  flush();
+  assert.equal(mark(), undefined);
+  receive({ type: "draft", origin: "remote", text: "shared", attachments: [] }, "b");
+  assert.equal(draftMarks().b.draft, true);
+  receive({ type: "draft", origin: "sent", text: "", attachments: [] }, "b");
+  restoreDraftMarks({ b: { owner: "machine", draft: true, stashes: 0, local: 0 } });
+  flush();
+  assert.equal(draftMarks().b, undefined);
+});
 
 for (const next of ["", "newer"]) {
   test(`a lost final part receipt preserves a local ${next ? "edit" : "clear"} after reconnect`, async (t) => {

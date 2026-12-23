@@ -206,6 +206,8 @@ export function Listing(props: {
     } else return;
     event.preventDefault();
   };
+  // Find survives revalidation, but symbol positions belong to one source.
+  createEffect(() => props.text, clear);
   createEffect(() => props.text && props.target, (target) => {
     if (!target || !target.line || listing.closest("[hidden]")) return;
     clear();

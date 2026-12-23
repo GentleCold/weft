@@ -4,7 +4,7 @@ import { createEffect } from "solid-js";
 import { pendingStashThreads } from "../lib/cache";
 import type { Attachment } from "../proto";
 import { hub, sessionOf, targetOf } from "./hub";
-import { connectMachine, content, draftMachine, editStash, messageFits, query, upload } from "./sessions";
+import { connectMachine, content, draftMachine, editStash, markComposer, messageFits, query, upload } from "./sessions";
 import { deleteStash, keepOnDevice, listStashes, restoreStash, type Stash } from "./stashes";
 
 const sending = new Map<string, Promise<void>>();
@@ -87,16 +87,20 @@ export function followStashes() {
 export async function tray(id: string, signal: AbortSignal) {
   const owner = draftMachine(id);
   const pending = (await listStashes(id)).filter((row) => row.owner === owner);
-  const remote = owner && targetOf(id)?.machineId === owner && content.daemons[owner] === "online"
-    ? await previews(id, signal) : [];
+  const online = owner && targetOf(id)?.machineId === owner && content.daemons[owner] === "online";
+  const remote = online ? await previews(id, signal) : [];
   if (owner !== draftMachine(id)) throw new Error("machine changed");
   const saved = new Set(remote.map((entry) => entry.key));
-  return [
+  const entries = [
     ...pending.filter((row) => !saved.has(stashKey(row))).map((row) => ({
       owner, key: stashKey(row), at: row.at, text: row.text.slice(0, 300), files: row.parts.length, local: row,
     })),
     ...remote.map((entry) => ({ ...entry, owner, local: undefined })),
   ];
+  if (owner && !signal.aborted) {
+    markComposer(id, owner, { local: entries.length - remote.length, synced: online ? remote.length : undefined });
+  }
+  return entries;
 }
 
 export type TrayEntry = Awaited<ReturnType<typeof tray>>[number];

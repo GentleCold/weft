@@ -1,6 +1,6 @@
 // One file's changes: old and new line numbers, a mark, the line.
 
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { parseDiff, splitRows, type DiffGap, type DiffLine } from "../lib/diff";
@@ -11,6 +11,7 @@ import { markdownPath } from "../lib/filetypes";
 import { createLoad } from "../lib/load";
 import type { FileDiff, PatchSource } from "../proto";
 import { query } from "../state/sessions";
+import { diffWindow } from "./diffWindow";
 import { findBar } from "./FindBar";
 import { diffContext } from "./DiffContext";
 import { diffNavigation, type DiffSource } from "./DiffNavigation";
@@ -115,9 +116,7 @@ function Patch(props: DiffProps): JSX.Element {
   const active = () => props.active !== false;
   let figure!: HTMLElement;
   const review = git?.diff.patch.startsWith("@@") ? git : undefined;
-  // Bound the number of DOM nodes even for a generated file or a full rewrite.
-  const pageSize = 360;
-  const [offset, setOffset] = createSignal(0);
+  let body!: HTMLDivElement;
   const restoreLine = (row: Element, from: HTMLButtonElement | null, step: 1 | -1) => {
     if (!from) return;
     // Follow a focused line or replace a control lost during the render.
@@ -128,7 +127,7 @@ function Patch(props: DiffProps): JSX.Element {
   };
   const reveal = (gap: DiffGap, up: boolean, count: number) => {
     const at = rows().findIndex((row) => row.gap === gap);
-    if (at < start() || at >= start() + pageSize) return;
+    if (at < start() || at >= start() + visible().length) return;
     const room = figure.closest<HTMLElement>(".dock-scroll");
     const lines = figure.querySelector(".diff-lines");
     const control = lines?.children[at - start()];
@@ -140,7 +139,7 @@ function Patch(props: DiffProps): JSX.Element {
     // A pending read may finish after the reader moved to another line.
     if (!focused && lines?.contains(document.activeElement)) return;
     const first = at + (up && (rows()[at].hidden ?? 0) > count ? 1 : 0);
-    if (first >= start() + pageSize) return locate(first, focused);
+    if (first >= start() + visible().length) return locate(first, focused);
     // Keep the new lines in reach when the gap was at the bottom of the viewport.
     requestAnimationFrame(() => {
       const row = lines?.children[first - start()];
@@ -157,10 +156,7 @@ function Patch(props: DiffProps): JSX.Element {
     props.split ? splitRows(parsed().lines) : parsed().lines.map((left) => ({ left })));
   const rows = createMemo<DiffRow[]>(() => context?.rows(baseRows()) ?? baseRows());
   const length = () => rows().length;
-  const pages = () => Math.ceil(length() / pageSize);
-  const page = () => Math.max(0, Math.min(pages() - 1, Math.floor(offset() / pageSize)));
-  const start = () => page() * pageSize;
-  const visible = createMemo(() => rows().slice(start(), start() + pageSize));
+  const { start, visible, mount } = diffWindow(rows, active, () => body);
   const find = findBar(() => matches().length, () => navigation?.clear(),
     () => figure.focus({ preventScroll: true }), () => anchor().index);
   const navigation = review && diffNavigation(review, () => figure, active, find.open);
@@ -186,7 +182,7 @@ function Patch(props: DiffProps): JSX.Element {
   createEffect(() => find.opened() && find.request(), (action) => {
     const hit = action && untrack(current);
     if (!hit) return;
-    setOffset(hit.row);
+    mount(hit.row);
     const frame = requestAnimationFrame(() => {
       const room = figure.closest<HTMLElement>(".dock-scroll");
       const lines = figure.querySelector<HTMLElement>(".diff-lines");
@@ -206,7 +202,7 @@ function Patch(props: DiffProps): JSX.Element {
   // still see one untouched text node per cell.
   createEffect(() => active() && current() && [current(), matches(), start(), visible()] as const, (state) => {
     if (!state) return;
-    const [chosen, hits, first, pageRows] = state;
+    const [chosen, hits, first, shown] = state;
     const lines = figure.querySelector<HTMLElement>(".diff-lines")!;
     const ranges: Range[] = [];
     let selected: Range | undefined;
@@ -221,7 +217,7 @@ function Patch(props: DiffProps): JSX.Element {
       return range;
     };
     for (const hit of hits) {
-      if (hit.row < first || hit.row >= first + pageRows.length) continue;
+      if (hit.row < first || hit.row >= first + shown.length) continue;
       const range = rangeFor(hit);
       if (hit === chosen) selected = range;
       else if (range) ranges.push(range);
@@ -240,7 +236,7 @@ function Patch(props: DiffProps): JSX.Element {
   });
   const gutter = createMemo(() => {
     let largest = 0;
-    for (const { left, right } of visible()) {
+    for (const { left, right } of rows()) {
       largest = Math.max(largest, left?.before ?? 0, (right ?? left)?.after ?? 0);
     }
     return largest >= 1000 ? `calc(${String(largest).length}ch + 12px)` : undefined;
@@ -248,16 +244,13 @@ function Patch(props: DiffProps): JSX.Element {
   const hunks = createMemo(() => {
     const starts: number[] = [];
     if (props.onLine) rows().forEach((row, index) => {
-      if (row.left?.kind !== "hunk") return;
-      // A header alone at the foot of a page has no line to focus.
-      const first = index + 1;
-      starts.push(first % pageSize === 0 && first < length() ? first : index);
+      if (row.left?.kind === "hunk") starts.push(index);
     });
     return starts;
   });
   const locate = (at: number, focused = figure.querySelector<HTMLButtonElement>("button:focus")) => {
     navigation?.clear();
-    setOffset(at);
+    mount(at);
     requestAnimationFrame(() => {
       const room = figure.closest<HTMLElement>(".dock-scroll");
       const row = figure.querySelector(".diff-lines")?.children[at - start()];
@@ -281,7 +274,7 @@ function Patch(props: DiffProps): JSX.Element {
     }
     const top = figure.querySelector("figcaption")!.getBoundingClientRect().bottom;
     for (const at of next ? starts : [...starts].reverse()) {
-      if (next && at < start() || !next && at >= start() + pageSize) continue;
+      if (next && at < start() || !next && at >= start() + visible().length) continue;
       const row = rows?.[at - start()];
       if (!row || (row.getBoundingClientRect().top - top) * (next ? 1 : -1) > 3) return locate(at);
     }
@@ -339,17 +332,10 @@ function Patch(props: DiffProps): JSX.Element {
         <Show when={props.mark && !parsed().truncated}>
           <IconButton icon="check" on={props.reviewed} label={props.reviewed ? t.git.viewed : t.git.unviewed} onClick={props.mark!} />
         </Show>
-        <Show when={hunks().length > 1 || pages() > 1}>
+        <Show when={hunks().length > 1}>
           <span class="patch-navigation">
-            <Show when={hunks().length > 1}>
-              <IconButton icon="up" label={t.git.previousHunk} onClick={() => hunk(false)} />
-              <IconButton icon="down" label={t.git.nextHunk} onClick={() => hunk(true)} />
-            </Show>
-            <Show when={pages() > 1}>
-              <IconButton icon="back" label={t.git.previousPage} disabled={!page()} onClick={() => locate(start() - pageSize)} />
-              <small>{page() + 1}/{pages()}</small>
-              <IconButton icon="forward" label={t.git.nextPage} disabled={page() + 1 === pages()} onClick={() => locate(start() + pageSize)} />
-            </Show>
+            <IconButton icon="up" label={t.git.previousHunk} onClick={() => hunk(false)} />
+            <IconButton icon="down" label={t.git.nextHunk} onClick={() => hunk(true)} />
           </span>
         </Show>
         <div class={{ "code-nav": true, "code-controls": true, finding: find.opened() }}>
@@ -359,7 +345,7 @@ function Patch(props: DiffProps): JSX.Element {
       </figcaption>
       <Show when={parsed().truncated}><p class="hint">{t.git.clipped}</p></Show>
       <Show when={context?.invalid}><p class="hint">{t.git.contextUnavailable}</p></Show>
-      <div class={{ "diff-lines": true, "diff-pairs": !!props.split,
+      <div ref={body} class={{ "diff-lines": true, "diff-pairs": !!props.split,
         "diff-wrap": props.split || markdownPath(props.diff.path) }}
         title={review ? t.git.diffKeys : undefined}
         style={{ "--diff-gutter": gutter() }}>

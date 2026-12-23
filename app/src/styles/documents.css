@@ -55,3 +55,10 @@
 .document-slide p { margin: 0; padding: .15em .25em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .document-slide img { width: 100%; height: 100%; object-fit: contain; }
 .document-slide table { width: 100%; }
+
+.pdf-strip { position: relative; margin-inline: auto; overflow-anchor: none; }
+.pdf-strip > div {
+  display: grid; position: absolute; width: 100%; place-content: center; justify-items: center;
+  background: white; outline: 1px solid var(--soft); color: var(--muted);
+}
+.pdf-strip canvas { margin: 0; outline: none; }

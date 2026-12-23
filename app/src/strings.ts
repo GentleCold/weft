@@ -431,6 +431,7 @@ export const t = {
     hubDelay: "Hub 一来一回的延迟",
   },
   side: {
+    draft: "有未发送的草稿",
     projects: "项目",
     switchMachine: "切换机器",
     unreadThreads: (n: number) => `${n} 个未读话题`,
@@ -1003,7 +1004,7 @@ export const t = {
     byName: "按名称查找", findInDiff: "在差异中查找",
     definition: "定义", definitions: "定义", noDefinition: "未找到唯一定义", references: "引用", none: "没有找到同名符号", searching: "查找中…",
     previousFile: "上一个文件", nextFile: "下一个文件",
-    previousHunk: "上一处差异", nextHunk: "下一处差异", nextPage: "下一段", previousPage: "上一段",
+    previousHunk: "上一处差异", nextHunk: "下一处差异",
     expandUp: "展开上文", expandDown: "展开下文", expandAll: (n: number) => `展开 ${n} 行`,
     hiddenLines: (n: number) => `已折叠 ${n} 行`,
     contextUnavailable: "无法展开上下文，请打开源文件查看。", contextLimit: "已达展开上限，请打开源文件查看。",

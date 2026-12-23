@@ -17,7 +17,7 @@ import {
   archiveSession, archiving, deleteArchived, hasUnread, hub, orderGroup, orderMachines, orderPins,
   pinSession, projectOf, sessionOf, targetOf, toggleUnread,
 } from "../state/hub";
-import { connectMachine, content } from "../state/sessions";
+import { connectMachine, content, draftMarks } from "../state/sessions";
 import {
   allPanes, browseMachine, browsingMachine, confirm, dialog, fold, hasSessionWork, isFolded, narrow, opened,
   rail, restoreViewer, select, selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
@@ -598,6 +598,15 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
   const project = createMemo(() => projectOf(props.session));
   const pinned = () => props.session.pinned && !props.session.archived;
   const origin = () => pinned() ? project() : undefined;
+  const mark = createMemo(() => {
+    const hint = draftMarks()[props.session.id];
+    return hint && hint.owner === project()?.machine_id && !props.session.archived ? hint : undefined;
+  });
+  const draftLabel = () => {
+    const hint = mark();
+    return hint && [hint.draft && t.side.draft, hint.stashes && t.chat.stashCount(hint.stashes)]
+      .filter(Boolean).join(" · ");
+  };
   const wake = () => content.wakes[project()?.machine_id ?? ""]?.[props.session.id];
   const wakeLabel = () => {
     const plan = wake();
@@ -685,7 +694,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
       <button
         type="button"
         class="row-main"
-        aria-label={[title(), hasUnread(props.session) && t.side.unread, wakeLabel()].filter(Boolean).join(" · ")}
+        aria-label={[title(), hasUnread(props.session) && t.side.unread, draftLabel(), wakeLabel()].filter(Boolean).join(" · ")}
         aria-current={current() ? "true" : undefined}
         aria-haspopup="menu"
         aria-expanded={menu() ? "true" : "false"}
@@ -725,6 +734,11 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
           <span class="row-title" title={title()}>
             {props.session.title || t.side.untitled}
           </span>
+          <Show when={mark()}>
+            {(hint) => <span class="row-draft" title={draftLabel()}>
+              <Icon name="edit" /><span>{hint().stashes + Number(hint().draft)}</span>
+            </span>}
+          </Show>
           <SessionMark session={props.session} />
           <small>
             <span class="row-source">

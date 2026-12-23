@@ -192,7 +192,7 @@ export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => vo
           <Show when={!wide()}><button class="patch-away" type="button" aria-label={t.common.close} onClick={dismiss} /></Show>
           <ChangeTree drawer tree={directoryTree()} select={choose} path={path()} reviewed={checked()} truncated={list.data()?.truncated} />
         </Show>
-        <div class="patch-page">
+        <div class="patch-page" data-patch-path={path()}>
           <Show when={list.problem()}>{(error) => <p class="hint problem">{error()} <button class="link" type="button"
             onClick={list.reload}>{t.attach.retry}</button></p>}</Show>
           <Show when={list.data()?.message}>{(message) => (
@@ -201,7 +201,9 @@ export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => vo
               <pre class="commit-message">{message()}</pre>
             </details>
           )}</Show>
-          <Show when={path()} keyed fallback={<p class="hint" data-no-find={!list.busy() || undefined}>{list.busy() ? t.chat.loading : t.viewer.noChanges}</p>}>
+          <Show when={path()} keyed fallback={
+            <p class="hint" data-no-find={!list.busy() || undefined}>{list.busy() ? t.chat.loading : t.viewer.noChanges}</p>
+          }>
             {(file) => <FilePatch sessionId={sessionId} path={file} commit={commit} read={patch(file)} split={split()}
               active={props.active && !tree()} pan={props.pan} open={open} stamp={checked().get(file)}
               expected={!list.busy() && !list.problem() ? revisions().get(file) : undefined} mark={(stamp) => mark(file, stamp)} />}

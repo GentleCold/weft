@@ -31,7 +31,7 @@ test("find follows both sides of a split, counts context once and skips headers 
   assert.equal(patchHits(rows, "").length, 0);
 });
 
-test("diff matches include off-page rows and cap pathological queries", () => {
+test("diff matches include off-screen rows and cap pathological queries", () => {
   const rows = Array.from({ length: 420 }, () => ({ left: { text: "..." } }));
   rows.push({ left: { text: "x".repeat(5000) } });
   const hits = patchHits(rows, "x");

@@ -107,10 +107,14 @@ export function findInReader(reader: HTMLElement) {
   const list = reader.querySelector<HTMLElement>(".turn-patches");
   const target = list ? visiblePatch(list) : reader;
   if (!target) return;
+  const page = reader.querySelector<HTMLElement>(".patch-page");
+  let path = page?.dataset.patchPath;
   let switched = false;
   const attempt = () => {
     if (!current() || modal() || !reader.matches(".focused") || !target.isConnected) return true;
     if (list && visiblePatch(list) !== target) return true;
+    path ??= page?.dataset.patchPath;
+    if (path !== page?.dataset.patchPath) return true;
     const tree = target.querySelector<HTMLInputElement>(
       ".snapshot input[type=search], .patch-browser:not([hidden]) .patch-away ~ .patch-files input[type=search]",
     );
@@ -147,7 +151,7 @@ export function findInReader(reader: HTMLElement) {
   const observer = new MutationObserver(() => { if (attempt()) stop(); });
   const timer = window.setTimeout(stop, 30_000);
   list?.addEventListener("wheel", stop, { passive: true });
-  observer.observe(target, { childList: true, subtree: true });
+  observer.observe(target, { childList: true, subtree: true, attributeFilter: ["data-patch-path", "data-no-find"] });
   if (attempt()) stop();
   return stop;
 }

@@ -4,7 +4,7 @@
 // The lists are kept on the device (lib/cache.ts), so the app starts with
 // what it last knew while the hub is still on its way.
 
-import { createMemo, createSignal, createStore, merge, reconcile, snapshot, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, merge, reconcile, snapshot, untrack } from "solid-js";
 
 import {
   asset, assetScope, catalogCache, clearCache, deleteCache, onClearDownloads, pendingWork, readLists, writeLists,
@@ -44,6 +44,7 @@ import { atDevice, onPresence } from "./presence";
 import { savedCopies } from "./edits";
 import { clearRenderings } from "../lib/markdown";
 import {
+  draftMarks, restoreDraftMarks, type DraftMarks,
   ask, closeAll, draftIds, draftsSynced, disconnectMachine, forget, observeArchive, preloadRecent,
   previewRecent, restoreEdits, resumePending, resumeTerminals, selectEffort, suspendSession, type Target,
 } from "./sessions";
@@ -452,7 +453,9 @@ export async function resume(): Promise<void> {
   setHub((draft) => { draft.pairing = pairing; });
   connect(pairing, await clientVersion);
   void readLists<Lists>().then((lists) => {
-    if (!lists || !link || untrack(() => hub.loaded)) return;
+    if (!lists || !link) return;
+    if (lists.marks) restoreDraftMarks(lists.marks);
+    if (untrack(() => hub.loaded)) return;
     for (const machine of lists.machines) machine.online = false;
     lists.sessions.forEach(observeArchive);
     setHub((draft) => fill(draft, lists));
@@ -460,7 +463,11 @@ export async function resume(): Promise<void> {
 }
 
 /** What a snapshot of the hub holds. */
-type Lists = Pick<HubState, "machines" | "projects" | "presets" | "sessions">;
+type Lists = Pick<HubState, "machines" | "projects" | "presets" | "sessions"> & { marks?: DraftMarks };
+
+export function followDraftMarks() {
+  createEffect(draftMarks, () => { if (hub.loaded) keepSoon(); });
+}
 
 // Purge ids have already been consumed by the cache cleanup. They can
 // number in the thousands and are never needed in the reactive index.
@@ -506,7 +513,8 @@ function keepLists() {
   window.clearTimeout(keepTimer);
   keepTimer = undefined;
   const { machines, projects, presets, sessions } = snapshot(raw);
-  void writeLists({ machines, projects, presets, sessions } satisfies Lists);
+  const marks = Object.fromEntries(Object.entries(draftMarks()).filter(([id]) => roster().has(id)));
+  void writeLists({ machines, projects, presets, sessions, marks } satisfies Lists);
 }
 
 window.addEventListener("pagehide", keepLists);

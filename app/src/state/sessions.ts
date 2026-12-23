@@ -13,6 +13,7 @@ import {
 } from "../lib/cache";
 import type { DeviceReader } from "../lib/credentials";
 import { activeAgent, needsReply, startsTurn, StepIndex } from "../lib/steps";
+import { planTask } from "../lib/slash";
 import { lowerBound } from "../lib/list";
 import type { FileBlocks } from "../lib/fileBlocks";
 import { forkItems, itemSize, messageSize, queueSize, streamOf } from "../lib/history";
@@ -155,6 +156,43 @@ interface ContentState {
 export const [content, setContent] = createStore<ContentState>({
   wakes: {}, views: {}, daemons: {}, rejections: {}, delays: {}, terminals: {},
 });
+
+// Last known composer state survives eviction of the transcript. Only the
+// count and presence flag go in the encrypted device directory cache.
+interface DraftMark { owner: string; draft: boolean; stashes: number; local: number }
+export type DraftMarks = Record<string, DraftMark>;
+const [draftMarks, setDraftMarks] = createSignal<DraftMarks>({});
+export { draftMarks };
+
+export function restoreDraftMarks(saved: DraftMarks) {
+  setDraftMarks((current) => {
+    const next = { ...current };
+    for (const [id, mark] of Object.entries(saved)) {
+      const held = tracks.get(id);
+      if (held && (held.draftBase !== undefined || held.owner && held.owner !== mark.owner)) continue;
+      const draft = held?.unsentDraft != null ? !!current[id]?.draft : mark.draft;
+      if (draft || mark.stashes) next[id] = { ...mark, draft };
+    }
+    return next;
+  });
+}
+
+export function markComposer(id: string, owner: string, change: { draft?: boolean; synced?: number; local?: number }) {
+  setDraftMarks((marks) => {
+    const old = marks[id]?.owner === owner ? marks[id] : undefined;
+    const draft = change.draft ?? old?.draft ?? false;
+    // An offline tray knows about local saves only. Do not erase the
+    // previous synchronized count when it cannot reach the machine.
+    const local = change.local ?? old?.local ?? 0;
+    const stashes = local + (change.synced ?? (old ? old.stashes - old.local : 0));
+    if (old?.draft === draft && old.stashes === stashes && old.local === local) return marks;
+    if (!draft && !stashes && !marks[id]) return marks;
+    const next = { ...marks };
+    if (draft || stashes) next[id] = { owner, draft, stashes, local };
+    else delete next[id];
+    return next;
+  });
+}
 
 /** Follow structural changes to the live tail without tracking every row.
  *  A panel that needs earlier material uses related() alongside this. */
@@ -1863,6 +1901,7 @@ export function reachable(sessionId: string): boolean {
  * text and uploads that have never reached that machine. */
 export function forget(sessionId: string): void {
   previews.delete(sessionId);
+  markComposer(sessionId, "", { draft: false, synced: 0, local: 0 });
   keepAnswers(sessionId);
   const held = tracks.get(sessionId);
   if (held) resetHistory(sessionId, held);
@@ -1908,6 +1947,7 @@ export function closeAll(): void {
   tracks.clear();
   clearAnswers();
   setDraftIds([]);
+  setDraftMarks({});
   setContent((draft) => {
     draft.wakes = {};
     draft.views = {};
@@ -2303,6 +2343,8 @@ export function resumeDraft(sessionId: string): void {
 function showDraft(sessionId: string, text: string, saved?: Attachment[], remote = true): void {
   const files = saved?.map((file, index) => ({ ...file, marker: file.marker || `【${file.name} · ${index + 1}】` }));
   if (remote && files) text += files.filter((file) => !text.includes(file.marker)).map((file) => file.marker).join("");
+  const owner = draftMachine(sessionId);
+  if (owner) markComposer(sessionId, owner, { draft: !!(planTask(text) ?? text).trim() || !!files?.length });
   setContent((draft) => {
     const view = draft.views[sessionId];
     if (remote && (view.draft !== text || files?.length !== view.draftFiles.length)) {

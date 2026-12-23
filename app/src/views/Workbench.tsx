@@ -9,7 +9,7 @@ import type { JSX } from "@solidjs/web";
 import { followStashes } from "../state/stashSync";
 import { createInbox } from "../state/inbox";
 import { followBack } from "../state/back";
-import { hub, hubError, setHubError, targetOf, sessionOf } from "../state/hub";
+import { followDraftMarks, hub, hubError, setHubError, targetOf, sessionOf } from "../state/hub";
 import { content } from "../state/sessions";
 import { showTerminals } from "../state/terminals";
 import {
@@ -87,6 +87,7 @@ function PaneLine(props: { cut: number }): JSX.Element {
 export function Workbench(): JSX.Element {
   followBack();
   followStashes();
+  followDraftMarks();
   const inbox = createInbox();
   const close = () => setDialog(null);
   // A delayed save must never dismiss a form opened in the meantime.
@@ -163,7 +164,7 @@ export function Workbench(): JSX.Element {
         return;
       }
       if (event.key.toLowerCase() !== "f") return;
-      const area = findArea();
+      const area = narrow() ? (covered() ? "viewer" : pane()) : findArea();
       if (event.target instanceof Element && event.target.closest(".term")) return;
       event.preventDefault();
       const focusFilter = (selector: string) => {
@@ -175,12 +176,11 @@ export function Workbench(): JSX.Element {
       cancelFind?.();
       // On desktop an expanded reader covers the chats, but the directory
       // and a docked panel can still be used beside it.
-      const directory = narrow() ? !covered() && !panelLayer() && pane() === "list" : area === "list";
-      if (directory) {
+      if (area === "list") {
         if (!focusFilter(".archive-filter input")) setDialog({ kind: "search" });
         return;
       }
-      if (panelLayer() || (area === "panel" && panel() && !covered())) {
+      if (panelLayer() || (area === "panel" && panel())) {
         if (!focusFilter(".panel input[type=search]") && session) {
           setDialog({ kind: "search", sessionId: session });
         }

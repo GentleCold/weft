@@ -174,7 +174,7 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
     if (!part) return;
     const { ranges, path } = part;
     if (Array.isArray(ranges)) return highlight(ranges);
-    // The page survives file loads, layout switches and paging. Its rows
+    // The page survives file loads, layout switches and scrolling. Its rows
     // do not, so keep live ranges only while their cells are mounted.
     const page = root.parentElement?.querySelector(".patch-page");
     if (!page || !path || !ranges.size) return;
@@ -190,7 +190,7 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
       locked = false;
       if (tab.kind !== "git" || untrack(quote)?.path !== active[0]) setQuote(undefined);
     }
-    // Switching sides or pages can remove the browser's selection. Keep
+    // Switching sides or scrolling can remove the browser's selection. Keep
     // the original quotation until the reader picks code again or cancels.
     let choosing = false;
     const begin = (event: PointerEvent) => {

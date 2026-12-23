@@ -14,7 +14,7 @@ export interface PatchHit {
   end: number;
 }
 
-/** Keep display order across pages. Identical context on both sides is one stop. */
+/** Keep display order across the whole patch. Identical context on both sides is one stop. */
 export function patchHits(rows: DiffRow[], term: string): PatchHit[] {
   const hits: PatchHit[] = [];
   if (!term) return hits;
