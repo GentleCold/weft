@@ -346,7 +346,11 @@ pub(super) struct Checked {
 
 enum Destination {
     List(Vec<String>),
-    Move(String, crate::worktree::Identity),
+    Move {
+        cwd: String,
+        directory: crate::worktree::Identity,
+        unchanged: bool,
+    },
 }
 
 async fn resolve(
@@ -394,7 +398,16 @@ async fn resolve(
                     .map_err(anyhow::Error::msg)?,
             ),
         };
-        Destination::Move(cwd, directory)
+        // Git and a restored thread can spell the same Windows directory
+        // differently. Compare identities here, outside the session writer.
+        let unchanged = current.project_id == project.id
+            && current.worktree == *worktree
+            && crate::worktree::identity(&current.cwd).await.as_ref() == Ok(&directory);
+        Destination::Move {
+            cwd,
+            directory,
+            unchanged,
+        }
     };
     Ok((project, destination))
 }
@@ -557,12 +570,16 @@ impl Session {
             config.projects.contains(&project),
             "The requested project changed."
         );
-        let (cwd, directory) = match destination {
+        let (cwd, directory, unchanged) = match destination {
             Destination::List(branches) => {
                 return Ok(json!({ "project": project.id, "branches": branches,
                 "current_project": current.project_id, "current": current.worktree, "cwd": current.cwd }))
             }
-            Destination::Move(cwd, dir) => (cwd, dir),
+            Destination::Move {
+                cwd,
+                directory,
+                unchanged,
+            } => (cwd, directory, unchanged),
         };
         ensure!(
             config.thread_switch,
@@ -576,9 +593,6 @@ impl Session {
             unreachable!()
         };
         let worktree = worktree.clone();
-        let unchanged = current.project_id == project.id
-            && current.worktree == worktree
-            && workspace::expand_home(&current.cwd) == workspace::expand_home(&cwd);
         let result = json!({ "pending": !unchanged, "project": project.id, "cwd": cwd, "worktree": worktree,
             "status": if unchanged { "Current location, no switch pending." } else {
                 "Pending until this turn succeeds with no queue or background tasks. Check the location next turn."

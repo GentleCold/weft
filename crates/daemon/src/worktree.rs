@@ -216,8 +216,14 @@ pub async fn existing(directory: &str, branch: &str) -> Result<(String, Identity
 #[derive(Clone)]
 pub struct Selection {
     pub directory: Identity,
-    pub restored: bool,
-    checkout: PathBuf,
+    project: Identity,
+    git: Option<Checkout>,
+}
+
+#[derive(Clone)]
+struct Checkout {
+    root: PathBuf,
+    common: PathBuf,
 }
 
 impl Selection {
@@ -226,33 +232,49 @@ impl Selection {
         if directory.choice_stamp(&tree.branch, restored)? != tree.stamp {
             return Err("The checkout changed. Review the destination first.".into());
         }
-        if !restored {
-            verify(root, &tree.cwd, Some(&tree.branch), &directory).await?;
-        } else if !restored_folder(&identity(root).await?.path, &tree.cwd).await {
-            return Err("The restored directory changed.".into());
-        }
+        let project = identity(root).await?;
+        let git = if restored {
+            if !restored_folder(&project.path, &tree.cwd).await {
+                return Err("The restored directory changed.".into());
+            }
+            None
+        } else {
+            Some(verify_git(&project.path, &directory.path, &tree.branch).await?)
+        };
         Ok(Self {
             directory,
-            restored,
-            checkout: PathBuf::from(&tree.root),
+            project,
+            git,
         })
     }
 
-    // Repository discovery and validation finished outside the session.
-    // Only the selected directory and HEAD need a final writer-side check.
+    pub fn restored(&self) -> bool {
+        self.git.is_none()
+    }
+
+    // The project alias and Git markers can change while waiting for
+    // the writer. Recheck ownership and HEAD without rescanning the list.
     pub async fn confirm(&self, project: &str, cwd: &str, branch: &str) -> Result<(), String> {
-        if identity(cwd).await? != self.directory {
+        if identity(project).await? != self.project || identity(cwd).await? != self.directory {
             return Err("The selected directory changed.".into());
         }
-        let matches = if self.restored {
-            restored_folder(&identity(project).await?.path, cwd).await
-        } else {
-            let checkout = self.checkout.clone();
-            tokio::task::spawn_blocking(move || administration(&checkout).is_ok())
+        let matches = if let Some(git) = &self.git {
+            let root = git.root.clone();
+            let admin = tokio::task::spawn_blocking(move || administration(&root))
                 .await
-                .unwrap_or(false)
-                && line(&self.directory.path, &["symbolic-ref", "--quiet", "HEAD"]).await?
-                    == format!("refs/heads/{branch}")
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            let (project, checkout, head) = tokio::try_join!(
+                repository(&self.project.path),
+                repository(&self.directory.path),
+                line(&self.directory.path, &["symbolic-ref", "--quiet", "HEAD"]),
+            )?;
+            project == git.common
+                && checkout == git.common
+                && admin.parent() == Some(&git.common.join("worktrees"))
+                && head == format!("refs/heads/{branch}")
+        } else {
+            restored_folder(&self.project.path, cwd).await
         };
         if matches {
             Ok(())
@@ -517,13 +539,22 @@ pub(crate) async fn verify(
     if identity(dir).await? != *expected {
         return Err(changed.into());
     }
-    let Some(branch) = branch else {
-        return Ok(());
-    };
-    let project = crate::workspace::expand_home(project);
-    let cwd = &expected.path;
-    let top = PathBuf::from(line(&project, &["rev-parse", "--show-toplevel"]).await?);
-    let prefix = line(&project, &["rev-parse", "--show-prefix"]).await?;
+    if let Some(branch) = branch {
+        verify_git(
+            &crate::workspace::expand_home(project),
+            &expected.path,
+            branch,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn verify_git(project: &Path, cwd: &Path, branch: &str) -> Result<Checkout, String> {
+    let changed =
+        "The approved directory or branch changed. Review the checkout before continuing.";
+    let top = PathBuf::from(line(project, &["rev-parse", "--show-toplevel"]).await?);
+    let prefix = line(project, &["rev-parse", "--show-prefix"]).await?;
     let mut home = top;
     for part in HOME {
         home.push(part);
@@ -532,7 +563,7 @@ pub(crate) async fn verify(
         }
     }
     let root = PathBuf::from(line(cwd, &["rev-parse", "--show-toplevel"]).await?);
-    let common = repository(&project).await?;
+    let common = repository(project).await?;
     if !checkout(&home, &root, &common).await {
         return Err(changed.into());
     }
@@ -548,7 +579,7 @@ pub(crate) async fn verify(
     if common != repository(cwd).await? {
         return Err(changed.into());
     }
-    Ok(())
+    Ok(Checkout { root, common })
 }
 
 async fn plain_directory(path: &Path) -> bool {
@@ -846,7 +877,32 @@ mod tests {
         assert_eq!(std::fs::canonicalize(path).unwrap(), tree);
         let target = tree.to_str().unwrap();
         let original = identity(target).await.unwrap();
+        let selected = list(cwd)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.branch == "feat/test")
+            .unwrap();
+        let selection = Selection::check(cwd, &selected, false).await.unwrap();
+        assert_eq!(selection.directory, original);
+        selection.confirm(cwd, target, "feat/test").await.unwrap();
+        #[cfg(unix)]
+        {
+            let alias = root.join("project-link");
+            std::os::unix::fs::symlink(&project, &alias).unwrap();
+            let alias = alias.to_str().unwrap();
+            let linked = Selection::check(alias, &selected, false).await.unwrap();
+            linked.confirm(alias, target, "feat/test").await.unwrap();
+            std::fs::remove_file(alias).unwrap();
+            std::os::unix::fs::symlink(&root, alias).unwrap();
+            assert!(linked.confirm(alias, target, "feat/test").await.is_err());
+        }
+        let git_dir = project.join(".git");
+        run(&["-C", cwd, "init", "--template="]);
+        assert!(selection.confirm(cwd, target, "feat/test").await.is_err());
+        std::fs::remove_dir_all(git_dir).unwrap();
         run(&["-C", target, "checkout", "-b", "different"]);
+        assert!(selection.confirm(cwd, target, "feat/test").await.is_err());
         assert!(verify(cwd, target, Some("feat/test"), &original)
             .await
             .is_err());

@@ -405,7 +405,7 @@ impl Node {
             .unwrap()
             .insert((cwd.to_owned(), branch.to_owned()));
         let (tree, selected) = worktree::selected(project, &current, stamp, Some(branch)).await?;
-        if tree.branch != branch || guard.is_none() && !selected.restored {
+        if tree.branch != branch || guard.is_none() && !selected.restored() {
             return Err("Invalid worktree destination.".into());
         }
         Ok((tree.cwd, selected))

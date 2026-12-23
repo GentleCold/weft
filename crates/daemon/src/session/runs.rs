@@ -260,7 +260,7 @@ impl Session {
                 return Err("The requested location changed.".into());
             }
             if let Some(checkout) = &selected {
-                if checkout.directory != location.directory || checkout.restored {
+                if checkout.directory != location.directory || checkout.restored() {
                     return Err("The selected checkout changed.".into());
                 }
             } else {
