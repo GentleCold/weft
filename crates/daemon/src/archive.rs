@@ -691,7 +691,7 @@ fn undo_file(stage: &Path, index: usize) -> Result<(&Path, String)> {
     ))
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FileId {
     #[cfg(unix)]
     inode: (u64, u64),

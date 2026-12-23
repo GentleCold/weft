@@ -128,7 +128,7 @@ async fn scan(directory: &str, only: Option<&str>) -> Result<(Vec<GitWorktree>, 
         let Some(cwd) = inside.to_str().filter(|p| p.encode_utf16().count() <= 8192) else {
             continue;
         };
-        if let Ok(dir) = identity(cwd).await {
+        if let Ok(dir) = choice_identity(cwd).await {
             entries.push(GitWorktree {
                 root: root.to_owned(),
                 branch: branch.to_owned(),
@@ -216,7 +216,7 @@ async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
-pub async fn existing(directory: &str, branch: &str) -> Result<(String, Identity), String> {
+pub async fn existing(directory: &str, branch: &str) -> Result<(String, ChoiceIdentity), String> {
     let tree = scan(directory, Some(branch))
         .await?
         .0
@@ -229,8 +229,8 @@ pub async fn existing(directory: &str, branch: &str) -> Result<(String, Identity
 
 #[derive(Clone)]
 pub struct Selection {
-    pub directory: Identity,
-    project: Identity,
+    pub directory: ChoiceIdentity,
+    project: ChoiceIdentity,
     git: Option<Checkout>,
 }
 
@@ -242,11 +242,11 @@ struct Checkout {
 
 impl Selection {
     async fn check(root: &str, tree: &GitWorktree, restored: bool) -> Result<Self, String> {
-        let directory = identity(&tree.cwd).await?;
+        let directory = choice_identity(&tree.cwd).await?;
         if directory.choice_stamp(&tree.branch, restored)? != tree.stamp {
             return Err("The checkout changed. Review the destination first.".into());
         }
-        let project = identity(root).await?;
+        let project = choice_identity(root).await?;
         let git = if restored {
             if !restored_folder(&project.path, &tree.cwd).await {
                 return Err("The restored directory changed.".into());
@@ -307,7 +307,7 @@ impl Selection {
     }
 
     pub async fn check_paths(&self, project: &str, cwd: &str) -> Result<(), String> {
-        let (root, target) = tokio::try_join!(identity(project), identity(cwd))?;
+        let (root, target) = tokio::try_join!(choice_identity(project), choice_identity(cwd))?;
         if root != self.project || target != self.directory {
             return Err("The selected directory changed.".into());
         }
@@ -335,7 +335,7 @@ pub async fn selected(
             {
                 return Err("The source thread changed.".into());
             }
-            Some(identity(&s.cwd).await?)
+            Some(choice_identity(&s.cwd).await?)
         }
         WorktreeSource::Existing(_) => None,
     };
@@ -446,7 +446,7 @@ pub async fn choices(
         if !confirmed.contains(Path::new(cwd)) {
             continue;
         }
-        let directory = identity(cwd).await?;
+        let directory = choice_identity(cwd).await?;
         if occupied
             .iter()
             .any(|path| path.starts_with(&directory.path))
@@ -625,7 +625,24 @@ pub(crate) struct Identity {
     created: u64,
 }
 
-impl Identity {
+// Checkout choices are transient. Include creation time when available
+// without changing the format of saved wakes or remote approvals.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ChoiceIdentity {
+    path: PathBuf,
+    file: crate::archive::FileId,
+}
+
+pub(crate) async fn choice_identity(dir: &str) -> Result<ChoiceIdentity, String> {
+    let dir = dir.to_owned();
+    let (path, file) = tokio::task::spawn_blocking(move || crate::archive::directory(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(ChoiceIdentity { path, file })
+}
+
+impl ChoiceIdentity {
     // The client can bind a selection without sending filesystem metadata
     // or a user-provided path to the Hub.
     fn choice_stamp(&self, branch: &str, restored: bool) -> Result<String, String> {
@@ -901,6 +918,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_recreated_checkout_invalidates_the_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("checkout");
+        let cwd = path.to_str().unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let original = choice_identity(cwd).await.unwrap();
+        let stamp = original.stamp("topic").unwrap();
+        // Retain the old directory on filesystems without birth times.
+        if path.metadata().unwrap().created().is_ok() {
+            std::fs::remove_dir(&path).unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        } else {
+            std::fs::rename(&path, tmp.path().join("old")).unwrap();
+        }
+        std::fs::create_dir(&path).unwrap();
+        assert_ne!(
+            stamp,
+            choice_identity(cwd).await.unwrap().stamp("topic").unwrap()
+        );
+    }
+
+    #[tokio::test]
     async fn discovers_only_registered_branches_and_keeps_manual_trees() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
@@ -1099,7 +1138,7 @@ mod tests {
             .find(|t| t.branch == "feat/test")
             .unwrap();
         let selection = Selection::check(cwd, &selected, false).await.unwrap();
-        assert_eq!(selection.directory, original);
+        assert_eq!(selection.directory, choice_identity(target).await.unwrap());
         selection.confirm(cwd, target, "feat/test").await.unwrap();
         for dir in [&tree, &project] {
             let saved = dir.with_file_name("saved");

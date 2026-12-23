@@ -270,7 +270,7 @@ impl Session {
                 }
             } else {
                 if next.worktree.is_some()
-                    || crate::worktree::identity(&next.cwd).await? != location.directory
+                    || crate::worktree::choice_identity(&next.cwd).await? != location.directory
                 {
                     return Err("The selected directory changed.".into());
                 }

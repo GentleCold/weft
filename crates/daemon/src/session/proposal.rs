@@ -348,7 +348,7 @@ enum Destination {
     List(Vec<String>),
     Move {
         cwd: String,
-        directory: crate::worktree::Identity,
+        directory: crate::worktree::ChoiceIdentity,
         unchanged: bool,
     },
 }
@@ -393,7 +393,7 @@ async fn resolve(
                 .map_err(anyhow::Error::msg)?,
             None => (
                 project.cwd.clone(),
-                crate::worktree::identity(&project.cwd)
+                crate::worktree::choice_identity(&project.cwd)
                     .await
                     .map_err(anyhow::Error::msg)?,
             ),
@@ -402,7 +402,10 @@ async fn resolve(
         // differently. Compare identities here, outside the session writer.
         let unchanged = current.project_id == project.id
             && current.worktree == *worktree
-            && crate::worktree::identity(&current.cwd).await.as_ref() == Ok(&directory);
+            && crate::worktree::choice_identity(&current.cwd)
+                .await
+                .as_ref()
+                == Ok(&directory);
         Destination::Move {
             cwd,
             directory,
@@ -414,7 +417,7 @@ async fn resolve(
 
 pub(super) struct Location {
     pub request: Arc<weft_proto::LocationRequest>,
-    pub directory: crate::worktree::Identity,
+    pub directory: crate::worktree::ChoiceIdentity,
     released: Option<Instant>,
 }
 
@@ -1197,7 +1200,7 @@ mod tests {
     async fn eviction_waits_for_switch_transmission_and_the_hub_decision() {
         let root = tempfile::tempdir().unwrap();
         let mut location = Location {
-            directory: crate::worktree::identity(root.path().to_str().unwrap())
+            directory: crate::worktree::choice_identity(root.path().to_str().unwrap())
                 .await
                 .unwrap(),
             released: None,
