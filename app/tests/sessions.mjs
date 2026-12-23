@@ -89,29 +89,37 @@ test("draft hints track real input, merged stashes and offline clears without re
   flush();
   assert.equal(mark(), undefined);
   setDraft("a", "draft");
-  markComposer("a", "machine", { synced: 2, local: 1 });
+  markComposer("a", "machine", { synced: ["r1", "r2"], pending: ["l1"] });
   flush();
   assert.deepEqual(mark(), { owner: "machine", draft: true, stashes: 3, local: 1 });
   setDraft("a", "");
-  markComposer("a", "machine", { local: 0 });
+  markComposer("a", "machine", { pending: [] });
   flush();
   assert.deepEqual(mark(), { owner: "machine", draft: false, stashes: 2, local: 0 });
-  markComposer("a", "machine", { synced: 0 });
+  markComposer("a", "machine", { synced: [], pending: [] });
   flush();
   assert.equal(mark(), undefined);
   receive({ type: "draft", origin: "remote", text: "shared", attachments: [] }, "b");
   assert.equal(draftMarks().b.draft, true);
   receive({ type: "draft", origin: "sent", text: "", attachments: [] }, "b");
   setDraft("b", "local edit on a known revision");
-  markComposer("offline", "machine", { local: 1 });
-  markComposer("empty", "machine", { local: 0 });
+  markComposer("offline", "machine", { pending: ["l1"] });
+  markComposer("empty", "machine", { pending: [] });
+  markComposer("retry", "machine", { pending: ["saved", "new"] });
   restoreDraftMarks({
+    retry: { owner: "machine", draft: false, stashes: 1, local: 0, overlap: ["saved"] },
     offline: { owner: "machine", draft: false, stashes: 2, local: 0 },
     empty: { owner: "machine", draft: false, stashes: 1, local: 1 },
     a: { owner: "machine", draft: true, stashes: 2, local: 0 },
     b: { owner: "machine", draft: false, stashes: 2, local: 0 },
   });
   flush();
+  assert.equal(draftMarks().retry.stashes, 2);
+  markComposer("retry", "machine", { pending: ["new"], synced: ["new"] });
+  flush();
+  markComposer("retry", "machine", { pending: ["new"] });
+  flush();
+  assert.equal(draftMarks().retry.stashes, 1);
   assert.equal(draftMarks().offline.stashes, 3);
   assert.equal(draftMarks().empty, undefined);
   assert.equal(draftMarks().a, undefined);

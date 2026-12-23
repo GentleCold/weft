@@ -152,8 +152,8 @@ async function readTray(id: string, owner: string | undefined, current: () => bo
     ...remote.map((entry) => ({ ...entry, owner, local: undefined })),
   ];
   if (owner) {
-    const local = entries.length - remote.length;
-    markComposer(id, owner, online ? { local, synced: remote.length } : { local });
+    const keys = pending.map(stashKey);
+    markComposer(id, owner, online ? { pending: keys, synced: [...saved] } : { pending: keys });
   }
   return entries;
 }

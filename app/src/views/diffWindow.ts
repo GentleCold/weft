@@ -75,6 +75,11 @@ export function diffWindow(
 
     const measure = () => {
       if (!lines.clientWidth || !room.clientHeight) return;
+      // Short rows must not clamp the horizontal offset when a wide line
+      // leaves the mounted window. Wrapped and split layouts size themselves.
+      if (!lines.classList.contains("diff-wrap") && lines.scrollWidth > lines.clientWidth) {
+        lines.style.setProperty("--diff-width", lines.scrollWidth + "px");
+      }
       const base = lines.getBoundingClientRect().top;
       let delta = 0;
       for (let i = from; i < end; i++) {

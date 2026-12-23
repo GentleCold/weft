@@ -157,21 +157,25 @@ export const [content, setContent] = createStore<ContentState>({
   wakes: {}, views: {}, daemons: {}, rejections: {}, delays: {}, terminals: {},
 });
 
-// Last known composer state survives eviction of the transcript. Only the
-// count and presence flag go in the encrypted device directory cache.
-interface DraftMark { owner: string; draft: boolean; stashes: number; local: number }
+// The encrypted directory keeps counts and only those opaque stash keys
+// that exist on both sides while a save acknowledgement is pending.
+interface DraftMark { owner: string; draft: boolean; stashes: number; local: number; overlap?: string[] }
 export type DraftMarks = Record<string, DraftMark>;
 const [draftMarks, setDraftMarks] = createSignal<DraftMarks>({});
 export { draftMarks };
 
-type MarkChange = { draft?: boolean; synced?: number; local?: number };
+type MarkChange = { draft?: boolean; synced?: string[]; pending?: string[] };
 
 function updatedMark(owner: string, old: DraftMark | undefined, change: MarkChange): DraftMark {
   if (old?.owner !== owner) old = undefined;
   const draft = change.draft ?? old?.draft ?? false;
-  const local = change.local ?? old?.local ?? 0;
-  const synced = change.synced ?? (old ? old.stashes - old.local : 0);
-  return { owner, draft, local, stashes: local + synced };
+  const known = change.synced ?? old?.overlap;
+  const overlap = change.pending?.filter((key) => known?.includes(key)) ?? old?.overlap;
+  const local = change.pending ? change.pending.length - (overlap?.length ?? 0) : old?.local ?? 0;
+  const synced = change.synced?.length ?? (old ? old.stashes - old.local : 0);
+  const result: DraftMark = { owner, draft, local, stashes: local + synced };
+  if (overlap?.length) result.overlap = overlap;
+  return result;
 }
 
 // While the encrypted directory opens, retain only fields already observed.
@@ -202,7 +206,7 @@ export function markComposer(id: string, owner: string, change: MarkChange) {
     const old = marks[id];
     const next = updatedMark(owner, old, change);
     if (old?.owner === owner && old.draft === next.draft && old.stashes === next.stashes &&
-        old.local === next.local) return marks;
+        old.local === next.local && old.overlap?.join() === next.overlap?.join()) return marks;
     if (next.draft || next.stashes) return { ...marks, [id]: next };
     if (!old) return marks;
     const copy = { ...marks };
@@ -1918,7 +1922,7 @@ export function reachable(sessionId: string): boolean {
  * text and uploads that have never reached that machine. */
 export function forget(sessionId: string): void {
   previews.delete(sessionId);
-  markComposer(sessionId, "", { draft: false, synced: 0, local: 0 });
+  markComposer(sessionId, "", { draft: false, synced: [], pending: [] });
   keepAnswers(sessionId);
   const held = tracks.get(sessionId);
   if (held) resetHistory(sessionId, held);

@@ -34,6 +34,11 @@
   overflow-x: auto;
   font: 500 12.5px/1.6 var(--mono);
 }
+.diff-lines:not(.diff-wrap)::after {
+  content: "";
+  display: block;
+  width: var(--diff-width, 0);
+}
 .diff-line {
   display: grid;
   grid-template-columns: repeat(2, var(--diff-gutter, 3.4em)) 1.6em 1fr;
