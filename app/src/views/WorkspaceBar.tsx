@@ -152,7 +152,8 @@ export function WorkspaceBar(props: { dismiss?: () => void }): JSX.Element {
       <Show when={!narrow()}>
         <Show when={sidebarHidden() && !rail()}>
           <IconButton icon="sidebar" label={t.side.show} onClick={toggleSidebar} />
-          <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
+          <IconButton icon="search" label={selected() ? t.search.thread : t.search.open}
+            onClick={() => setDialog({ kind: "search", sessionId: selected() ?? undefined })} />
           <IconButton icon="sliders" label={t.side.settings} onClick={() => setDialog({ kind: "settings" })} />
         </Show>
         <Show when={project()}>{(p) => (

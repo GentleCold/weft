@@ -2,7 +2,7 @@ import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 
 import { touch } from "../lib/device";
 import { joinPath } from "../lib/paths";
-import { symbolAt, type SymbolPosition } from "../lib/symbols";
+import { symbolAt, symbolGesture, type SymbolPosition } from "../lib/symbols";
 import type { Reply } from "../proto";
 import { query } from "../state/sessions";
 import { currentVisit } from "../state/ui";
@@ -44,16 +44,21 @@ function hit(event: MouseEvent) {
 }
 
 /** Resolve in place. Only a unique definition can make a history entry. */
-export function diffNavigation(source: DiffSource, figure: () => HTMLElement, active: () => boolean) {
+export function diffNavigation(
+  source: DiffSource, figure: () => HTMLElement, active: () => boolean, find: (name: string) => void,
+) {
   const { sessionId, path, commit, diff } = source;
   const [picked, pick] = createSignal<Pick>();
   const [notice, report] = createSignal("");
+  const gesture = symbolGesture();
+  const [miss, setMiss] = createSignal("");
   let cursor: Pick | undefined;
   let request: AbortController | undefined;
   const clear = () => {
     request?.abort();
     request = undefined;
     cursor = undefined;
+    setMiss("");
     pick(undefined);
     report("");
   };
@@ -69,7 +74,8 @@ export function diffNavigation(source: DiffSource, figure: () => HTMLElement, ac
     if (!token.row.isConnected) return;
     const { before, name, line, column } = token;
     const snapshot = before ? diff.parent : commit;
-    if (before && !snapshot) return report(t.git.noDefinition);
+    const missing = () => { report(t.git.noDefinition); setMiss(name); };
+    if (before && !snapshot) return missing();
     if (!snapshot && !diff.revision) return report(t.git.fileChanged);
     const file = snapshot ? path : joinPath(diff.root, path);
     const current = currentVisit();
@@ -83,27 +89,27 @@ export function diffNavigation(source: DiffSource, figure: () => HTMLElement, ac
       if (signal.aborted) return;
       if (!current() || !active()) return report("");
       const [target] = result.definitions;
-      if (result.more || result.definitions.length !== 1 || !target.line) return report(t.git.noDefinition);
+      if (result.more || result.definitions.length !== 1 || !target.line) return missing();
       report("");
       source.open(target.path, target.line, snapshot ?? undefined);
     } catch (error) {
       if (signal.aborted) return;
       if (!current() || !active()) return report("");
-      report(error instanceof Error && error.message === "git_file_changed" ? t.git.fileChanged : t.git.noDefinition);
+      if (error instanceof Error && error.message === "git_file_changed") report(t.git.fileChanged);
+      else missing();
     }
   };
   const press = (event: PointerEvent) => {
-    if (event.defaultPrevented || event.button !== 0 || !(event.ctrlKey || event.metaKey) ||
-        document.documentElement.hasAttribute("data-space")) return;
+    if (!gesture.press(event)) return;
     const token = hit(event);
     if (!token) return;
     event.preventDefault();
+    // Activate this side of a split before capturing the navigation visit.
+    figure().focus({ preventScroll: true });
     void jump(token);
   };
   const click = (event: MouseEvent) => {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey ||
-        document.documentElement.hasAttribute("data-space") ||
-        !(event.target as Element).closest(".diff-lines")) return;
+    if (!gesture.plain(event) || !(event.target as Element).closest(".diff-lines")) return;
     clear();
     cursor = hit(event);
     if (touch || event instanceof PointerEvent && event.pointerType === "touch") pick(cursor);
@@ -150,6 +156,11 @@ export function diffNavigation(source: DiffSource, figure: () => HTMLElement, ac
             {t.git.definition} · <code>{token().name}</code>
           </button>}
         </Show>
+        <Show when={miss()}>{(name) =>
+          <button type="button" class="link" onClick={() => find(name())}>
+            {t.git.findInDiff} · <code>{name()}</code>
+          </button>
+        }</Show>
         <IconButton icon="close" label={t.common.close} onClick={clear} />
       </span>
     </Show>;

@@ -36,11 +36,31 @@ export function symbolAt(event: MouseEvent, element = event.currentTarget as Ele
   const node = point?.offsetNode ?? range?.startContainer;
   if (!node || node.nodeType !== Node.TEXT_NODE || !element.contains(node)) return;
   const offset = point?.offset ?? range?.startOffset ?? 0;
-  const found = identifierAt(node.textContent ?? "", offset);
-  if (!found) return;
+  // Syntax highlighting and find marks can split one identifier across
+  // several nodes. Resolve the caret against the complete source line.
   const prefix = document.createRange();
   prefix.selectNodeContents(element);
-  prefix.setEnd(node, found.column);
+  prefix.setEnd(node, offset);
   const before = prefix.toString();
-  return { name: found.name, line: lineNumber(before), column: before.length - before.lastIndexOf("\n") - 1 };
+  const text = element.textContent ?? "";
+  const start = before.lastIndexOf("\n") + 1;
+  const end = text.indexOf("\n", before.length);
+  const found = identifierAt(text.slice(start, end < 0 ? undefined : end), before.length - start);
+  if (found) return { ...found, line: lineNumber(before) };
+}
+
+// A modifier can be released between pointerdown and click. The trailing
+// click still belongs to the jump, even if its modifier flags are now off.
+export function symbolGesture() {
+  let modified = false;
+  return {
+    press(event: PointerEvent) {
+      modified = event.button === 0 && (event.ctrlKey || event.metaKey);
+      return modified && !event.defaultPrevented && !document.documentElement.hasAttribute("data-space");
+    },
+    plain(event: MouseEvent) {
+      return !modified && !event.ctrlKey && !event.metaKey && !event.defaultPrevented &&
+        !document.documentElement.hasAttribute("data-space");
+    },
+  };
 }

@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { HIT_LIMIT, patchHits, threadPage } from "../src/lib/find.ts";
+import { parseDiff, splitRows } from "../src/lib/diff.ts";
+import { symbolGesture } from "../src/lib/symbols.ts";
+
+test("releasing the modifier before the mouse cannot turn a jump into a plain click", () => {
+  globalThis.document = { documentElement: { hasAttribute: () => false } };
+  try {
+    const gesture = symbolGesture();
+    for (const modifier of ["ctrlKey", "metaKey"]) {
+      assert.ok(gesture.press({ button: 0, [modifier]: true }));
+      assert.equal(gesture.plain({}), false);
+      assert.equal(gesture.press({ button: 0, ctrlKey: false, metaKey: false }), false);
+      assert.equal(gesture.plain({}), true);
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("find follows both sides of a split, counts context once and skips headers and gaps", () => {
+  const { lines } = parseDiff("@@ -1,2 +1,2 @@ A.\n a.\n-🧵A. aa\n+a.a.");
+  const rows = [{ gap: { before: 1, after: 1 } }, ...splitRows(lines)];
+  assert.deepEqual(patchHits(rows, "a."), [
+    { row: 2, right: false, start: 0, end: 2 },
+    { row: 3, right: false, start: 2, end: 4 },
+    { row: 3, right: true, start: 0, end: 2 },
+    { row: 3, right: true, start: 2, end: 4 },
+  ]);
+  assert.equal(patchHits(rows, "").length, 0);
+});
+
+test("diff matches include off-page rows and cap pathological queries", () => {
+  const rows = Array.from({ length: 420 }, () => ({ left: { text: "..." } }));
+  rows.push({ left: { text: "x".repeat(5000) } });
+  const hits = patchHits(rows, "x");
+  assert.equal(hits[0].row, 420);
+  assert.equal(hits.length, HIT_LIMIT);
+});
+
+test("older thread matches resume before the last visible ordinal, including sparse history", () => {
+  const all = Array.from({ length: 95 }, (_, i) => ({ id: String(i), ordinal: 3 * i + 1, text: "old" }));
+  const hits = [];
+  let before;
+  do {
+    const next = threadPage("selected", all.filter((row) => before === undefined || row.ordinal < before).slice(-32));
+    hits.push(...next.hits);
+    before = next.before;
+  } while (before !== undefined);
+  assert.deepEqual(hits.map((hit) => hit.item_id), all.map((row) => row.id).reverse());
+  assert.ok(hits.every((hit) => hit.session_id === "selected" && hit.excerpt === "old"));
+});

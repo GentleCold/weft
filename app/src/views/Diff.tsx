@@ -5,10 +5,13 @@ import type { JSX } from "@solidjs/web";
 
 import { parseDiff, splitRows, type DiffGap, type DiffLine } from "../lib/diff";
 import type { DiffRow } from "../lib/diffContext";
+import { patchHits, type PatchHit } from "../lib/find";
+import { highlight } from "../lib/highlight";
 import { markdownPath } from "../lib/filetypes";
 import { createLoad } from "../lib/load";
 import type { FileDiff, PatchSource } from "../proto";
 import { query } from "../state/sessions";
+import { findBar } from "./FindBar";
 import { diffContext } from "./DiffContext";
 import { diffNavigation, type DiffSource } from "./DiffNavigation";
 import { BusyDots, IconButton } from "./ui";
@@ -100,7 +103,7 @@ function Deferred(props: { active: boolean; sessionId: string; path: string; sou
         {(error) => <p class="hint">{error()} <button type="button" class="link" onClick={load.reload}>{t.attach.retry}</button></p>}
       </Show>
     }>
-      {(data) => <Patch diff={{ path: props.path, patch: data().patch }} />}
+      {(data) => <Patch active={props.active} diff={{ path: props.path, patch: data().patch }} />}
     </Show>
   );
 }
@@ -112,8 +115,6 @@ function Patch(props: DiffProps): JSX.Element {
   const active = () => props.active !== false;
   let figure!: HTMLElement;
   const review = git?.diff.patch.startsWith("@@") ? git : undefined;
-  const navigation = review && diffNavigation(review, () => figure, active);
-  if (navigation) createEffect(() => props.split, navigation.clear);
   // Bound the number of DOM nodes even for a generated file or a full rewrite.
   const pageSize = 360;
   const [offset, setOffset] = createSignal(0);
@@ -160,6 +161,59 @@ function Patch(props: DiffProps): JSX.Element {
   const page = () => Math.max(0, Math.min(pages() - 1, Math.floor(offset() / pageSize)));
   const start = () => page() * pageSize;
   const visible = createMemo(() => rows().slice(start(), start() + pageSize));
+  const find = findBar(() => matches().length, () => navigation?.clear(), () => figure.focus({ preventScroll: true }));
+  const navigation = review && diffNavigation(review, () => figure, active, find.open);
+  if (navigation) createEffect(() => props.split, navigation.clear);
+  const matches = createMemo(() => patchHits(rows(), find.needle()));
+  const current = createMemo(() => matches()[find.position()]);
+  createEffect(current, (hit) => { if (hit) setOffset(hit.row); });
+  // Highlight with ranges so line selection, quoting and symbol lookup
+  // still see one untouched text node per cell.
+  createEffect(() => active() && current() && [current(), matches(), start(), visible()] as const, (state) => {
+    if (!state) return;
+    const [chosen, hits, first, pageRows] = state;
+    const lines = figure.querySelector<HTMLElement>(".diff-lines")!;
+    const ranges: Range[] = [];
+    let selected: Range | undefined;
+    const rangeFor = (hit: PatchHit) => {
+      const row = lines.children[hit.row - first];
+      const cell = row?.querySelector(hit.right ? ".diff-line:last-child .diff-text" : ".diff-text");
+      const node = cell?.firstChild;
+      if (!(node instanceof Text) || node.length < hit.end) return;
+      const range = document.createRange();
+      range.setStart(node, hit.start);
+      range.setEnd(node, hit.end);
+      return range;
+    };
+    for (const hit of hits) {
+      if (hit.row < first || hit.row >= first + pageRows.length) continue;
+      const range = rangeFor(hit);
+      if (hit === chosen) selected = range;
+      else if (range) ranges.push(range);
+    }
+    const clear = highlight(ranges, "weft-match");
+    const reset = selected && highlight([selected], "weft-current");
+    const fallback = !reset && selected?.startContainer.parentElement;
+    if (fallback) fallback.dataset.match = "";
+    const frame = requestAnimationFrame(() => {
+      const room = figure.closest<HTMLElement>(".dock-scroll");
+      if (!room || !selected) return;
+      const box = selected.getBoundingClientRect();
+      const head = figure.querySelector("figcaption")!.offsetHeight;
+      const outer = room.getBoundingClientRect();
+      room.scrollTop += box.top - outer.top - Math.max(head + 4, room.clientHeight * .45);
+      const viewport = lines.getBoundingClientRect();
+      if (box.left < viewport.left || box.right > viewport.right) {
+        lines.scrollLeft += box.left - viewport.left - viewport.width * .4;
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (fallback) delete fallback.dataset.match;
+      clear?.();
+      reset?.();
+    };
+  });
   const gutter = createMemo(() => {
     let largest = 0;
     for (const { left, right } of visible()) {
@@ -212,7 +266,7 @@ function Patch(props: DiffProps): JSX.Element {
   let chord = "";
   let until = 0;
   const navigate = (event: KeyboardEvent) => {
-    if (!props.onLine || event.defaultPrevented || event.altKey ||
+    if (!props.onLine || event.defaultPrevented || event.altKey || (event.target as Element).closest("form") ||
         event.metaKey || event.ctrlKey || event.isComposing) return;
     const key = event.key;
     const before = performance.now() < until ? chord : "";
@@ -247,7 +301,7 @@ function Patch(props: DiffProps): JSX.Element {
     </div>
   );
   return (
-    <figure class="diff" ref={figure} data-path={props.diff.path} tabindex={props.onLine ? 0 : undefined}
+    <figure class="diff" ref={figure} data-path={props.diff.path} tabindex={props.onLine ? 0 : -1}
       aria-label={props.diff.path} onKeyDown={navigate}
       aria-description={props.onLine ? (review ? `${t.git.lineKeys} · ${t.git.diffKeys}` : t.git.lineKeys) : undefined}
       onPointerDown={navigation?.press} onClick={navigation?.click}>
@@ -274,6 +328,9 @@ function Patch(props: DiffProps): JSX.Element {
             </Show>
           </span>
         </Show>
+        <div class={{ "code-nav": true, "code-controls": true, finding: find.opened() }}>
+          <find.Controls />
+        </div>
         {navigation && <navigation.Action />}
       </figcaption>
       <Show when={parsed().truncated}><p class="hint">{t.git.clipped}</p></Show>

@@ -24,7 +24,7 @@ import { isPinned, showPicture, togglePicture } from "../state/pictures";
 import { query, reachable } from "../state/sessions";
 import {
   narrow,
-  historySize, jumpBack, jumpForward, requested,
+  currentVisit, historySize, jumpBack, jumpForward, requested,
   modal,
   panelOver,
   focusedViewer,
@@ -99,6 +99,26 @@ function FileTools(props: { file: FileTab }) {
 }
 
 const hasJumps = () => viewing()?.kind !== "terminal" && (historySize().back > 0 || historySize().forward > 0);
+
+/** A turn can show several patches in a single scrolling reader. */
+export function findInReader(reader: HTMLElement) {
+  const scope = reader.getBoundingClientRect();
+  const patches = Array.from(reader.querySelectorAll<HTMLElement>(".viewer-diffs .diff")).filter((patch) => {
+    const box = patch.getBoundingClientRect();
+    return box.bottom > scope.top && box.top < scope.bottom;
+  });
+  const current = patches.find((patch) => patch.contains(document.activeElement)) ?? patches[0] ?? reader;
+  const button = current.querySelector<HTMLButtonElement>(".code-find");
+  if (button) return button.click();
+  const source = reader.querySelector<HTMLButtonElement>(".viewer-file .show-source");
+  if (source) {
+    const current = currentVisit();
+    source.click();
+    requestAnimationFrame(() => {
+      if (current() && !modal()) reader.querySelector<HTMLButtonElement>(".code-find")?.click();
+    });
+  }
+}
 
 export function Viewer(props: { covered: boolean }): JSX.Element {
   let body!: HTMLDivElement;
@@ -398,7 +418,8 @@ function FileBody(props: FileTab & {
   return (
     <div class="dock-scroll viewer-file" data-kind={kind()} onPointerDown={pan} aria-label={t.viewer.pan}>
       <Show when={canReadSource() && props.file.blob}>
-        <button class="git-toggle" type="button" onClick={() => { props.run(false); setSource(!source()); }}>
+        <button class={{ "git-toggle": true, "show-source": !source() }} type="button"
+          onClick={() => { props.run(false); setSource(!source()); }}>
           <Icon name={source() ? "file" : "terminal"} />{source() ? t.viewer.preview : t.viewer.source}
         </button>
       </Show>

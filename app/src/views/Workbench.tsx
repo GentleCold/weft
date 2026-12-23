@@ -27,6 +27,7 @@ import {
   showPanel,
   opened,
   focusedViewer,
+  findArea,
   pane,
   panel,
   selected,
@@ -59,7 +60,7 @@ import { TerminalDialog } from "./Terminal";
 import { UsageDialog } from "./Usage";
 import { RecoveryDialog } from "./RecoveryDialog";
 import { WorkspaceBar } from "./WorkspaceBar";
-import { Viewer } from "./Viewer";
+import { findInReader, Viewer } from "./Viewer";
 import { SaveStatus } from "./Download";
 import { Zoom } from "./Zoom";
 
@@ -136,7 +137,10 @@ export function Workbench(): JSX.Element {
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented) return;
       if (modal()) {
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") event.preventDefault();
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+          event.preventDefault();
+          if (dialog()?.kind === "search") root.querySelector<HTMLInputElement>(".search input")?.select();
+        }
         return;
       }
       const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
@@ -158,12 +162,27 @@ export function Workbench(): JSX.Element {
         return;
       }
       if (event.key.toLowerCase() !== "f") return;
+      const area = findArea();
+      if (event.target instanceof Element && event.target.closest(".term")) return;
       event.preventDefault();
-      if ((event.target as Element)?.closest?.(".dock")) {
-        const find = document.querySelector<HTMLButtonElement>(".dock:not([hidden]) .dock-view.focused .code-find");
-        if (find?.getClientRects().length && !panelOver()) return find.click();
+      const focusFilter = (selector: string) => {
+        const field = root.querySelector<HTMLInputElement>(selector);
+        field?.focus();
+        field?.select();
+        return !!field;
+      };
+      if (panelLayer() || (area === "panel" && panel() && !viewerLayer())) {
+        focusFilter(".panel input[type=search]");
+        return;
       }
-      setDialog({ kind: "search" });
+      if (viewerLayer() || (area === "viewer" && viewing())) {
+        const reader = root.querySelector<HTMLElement>(".dock-view.focused:not([hidden])");
+        if (reader) findInReader(reader);
+        return;
+      }
+      const directory = narrow() ? pane() === "list" : area === "list";
+      if (directory && focusFilter(".archive-filter input")) return;
+      setDialog({ kind: "search", sessionId: directory ? undefined : session ?? undefined });
     };
     // Escape belongs to a focused picker or filter before its drawer.
     const dismiss = (event: KeyboardEvent) => {
@@ -245,8 +264,8 @@ export function Workbench(): JSX.Element {
         <Match when={dialog()?.kind === "local" && dialog()} keyed>
           {(open) => open.kind === "local" && <CliSessions choice={open.choice} preset={open.preset} project={open.project} onClose={dismiss(open)} />}
         </Match>
-        <Match when={dialog()?.kind === "search"}>
-          <Search onClose={close} />
+        <Match when={dialog()?.kind === "search" && dialog()} keyed>
+          {(open) => open.kind === "search" && <Search sessionId={open.sessionId} onClose={close} />}
         </Match>
         <Match when={dialog()?.kind === "project" && dialog()} keyed>
           {(open) => open.kind === "project" &&

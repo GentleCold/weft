@@ -284,9 +284,23 @@
   border-radius: 20px;
   font-size: 13px;
 }
-.history-edge .icon { width: 15px; height: 15px; }
+.history-edge {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+.history-edge::before, .history-edge::after {
+  content: "";
+  width: clamp(20px, 5vw, 52px);
+  margin-inline: 4px;
+  border-top: var(--line);
+}
+.history-edge .icon { width: 14px; height: 14px; }
+.history-edge:focus-visible { color: var(--link); }
 @media (hover: hover) {
-  .history-edge:hover { background: var(--soft); }
+  .history-edge:enabled:hover { color: var(--link); background: var(--tint); }
 }
 .history-locating {
   position: absolute;

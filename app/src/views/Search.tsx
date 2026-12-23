@@ -5,13 +5,14 @@
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { threadPage } from "../lib/find";
 import { clockTime, reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
 import { briefPath } from "../lib/paths";
 import { walk } from "../lib/walk";
 import type { LineHit, MessageHit, Session } from "../proto";
 import { hub, projectOf, targetOfMachine, sessionOf } from "../state/hub";
-import { ask, query } from "../state/sessions";
+import { ask, query, reachable } from "../state/sessions";
 import { seek, select, selected, view } from "../state/ui";
 import { t } from "../strings";
 import { FileIcon, PathLabel } from "./fileicon";
@@ -21,7 +22,7 @@ type Scope = "messages" | "code";
 
 /** What a search found, with what was searched for. */
 type Found =
-  | { scope: "messages"; needle: string; sessions: { session: Session; hits: MessageHit[] }[]; more: boolean; failed: number; offline: number }
+  | { scope: "messages"; needle: string; sessions: { session: Session; hits: MessageHit[] }[]; more: boolean; before?: number; failed: number; offline: number }
   | { scope: "code"; needle: string; files: string[]; lines: { path: string; hits: LineHit[] }[]; more: boolean };
 
 function asScope<S extends Scope>(value: Found, scope: S) {
@@ -29,14 +30,14 @@ function asScope<S extends Scope>(value: Found, scope: S) {
 }
 
 /** Shorter than this finds too much to be of use. */
-const SHORTEST = 2;
+const longEnough = (text: string) => [...text.trim()].length >= 2;
 /** How long the typing has to rest before the machines are asked. */
 const REST = 250;
 /** How many sessions are listed for their titles alone. */
 const TITLES = 6;
 
 /** What was searched for last, and where: the search opens with it. */
-const last = { text: "", scope: "messages" as Scope };
+const globalSearch = { text: "", scope: "messages" as Scope };
 
 /** Publish each machine independently. Keep keyboard focus on existing
  * rows when a slower machine contributes newer hits above them. */
@@ -78,10 +79,14 @@ async function findLines(sessionId: string, needle: string, signal: AbortSignal)
   return { scope: "code", needle, files: answer.files, lines: byPath, more: answer.more };
 }
 
-export function Search(props: { onClose: () => void }): JSX.Element {
+export function Search(props: { onClose: () => void; sessionId?: string }): JSX.Element {
+  const thread = untrack(() => props.sessionId);
+  const title = thread ? t.search.thread : t.search.title;
+  // Never reuse a private thread query when the next search spans machines.
+  const last = thread ? { text: "", scope: "messages" as Scope } : globalSearch;
   // The session the user was in when the search opened: its directory is
   // what "code" searches.
-  const sessionId = untrack(selected);
+  const sessionId = thread ?? untrack(selected);
   const session = () => sessionOf(sessionId);
   const [scope, setScope] = createSignal<Scope>(last.scope);
   const [text, setText] = createSignal(last.text);
@@ -96,12 +101,24 @@ export function Search(props: { onClose: () => void }): JSX.Element {
     window.clearTimeout(timer);
     current?.abort();
   };
-  const run = (needle: string, where: Scope) => {
+  const findThread = async (id: string, needle: string, signal: AbortSignal, before?: number): Promise<Found> => {
+    const session = sessionOf(id);
+    if (!session) throw new Error(t.search.noSession);
+    const previous = before === undefined ? null : found();
+    const { messages } = await query(id, {
+      kind: "read_thread", read: { search: needle, limit: 32, before },
+    }, "passages", signal);
+    const page = threadPage(id, messages);
+    const hits = previous?.scope === "messages" ? previous.sessions[0].hits.concat(page.hits) : page.hits;
+    return { scope: "messages", needle, sessions: hits.length ? [{ session, hits }] : [],
+      before: page.before, more: false, failed: 0, offline: 0 };
+  };
+  const run = (needle: string, where: Scope, before?: number) => {
     cancel();
     Object.assign(last, { text: needle, scope: where });
     setProblem("");
     const target = where === "code" ? sessionId : "";
-    if (needle.length < SHORTEST || target === null) {
+    if (!longEnough(needle) || target === null) {
       setFound(null);
       setBusy(false);
       return;
@@ -109,7 +126,8 @@ export function Search(props: { onClose: () => void }): JSX.Element {
     const { signal } = current = new AbortController();
     setBusy(true);
     const show = (value: Found) => { if (!signal.aborted) setFound(value); };
-    const search = where === "code" ? findLines(target, needle, signal).then(show) : findMessages(needle, signal, show);
+    const search = thread ? findThread(thread, needle, signal, before).then(show) :
+      where === "code" ? findLines(target, needle, signal).then(show) : findMessages(needle, signal, show);
     void search.catch((error) => {
       if (!signal.aborted) setProblem(reasonOf(error));
     }).finally(() => { if (!signal.aborted) setBusy(false); });
@@ -119,8 +137,8 @@ export function Search(props: { onClose: () => void }): JSX.Element {
     setText(value);
     setFound(null);
     setProblem("");
-    setBusy(value.trim().length >= SHORTEST);
-    if (value.trim().length >= SHORTEST) {
+    setBusy(longEnough(value));
+    if (longEnough(value)) {
       timer = window.setTimeout(() => run(value.trim(), untrack(scope)), REST);
     }
   };
@@ -141,7 +159,7 @@ export function Search(props: { onClose: () => void }): JSX.Element {
   // answers. One whose messages hold it too is listed once, with them.
   const titled = createMemo(() => {
     const needle = text().trim().toLowerCase();
-    if (scope() !== "messages" || needle.length < SHORTEST) return [];
+    if (thread || scope() !== "messages" || !longEnough(needle)) return [];
     const now = found();
     const listed = new Set(now?.scope === "messages" ? now.sessions.map((group) => group.session.id) : []);
     return hub.sessions
@@ -158,13 +176,13 @@ export function Search(props: { onClose: () => void }): JSX.Element {
     return result?.scope === "messages" ? result.offline : 0;
   };
   // Keep each result's coverage until a new search includes returning machines.
-  const online = () => hub.machines.filter((m) => m.online).map((m) => m.id).sort().join(",");
+  const online = () => thread ? reachable(thread) : hub.machines.filter((m) => m.online).map((m) => m.id).sort().join(",");
   let searched = untrack(online);
   createEffect(online, (available) => {
     if (searched === available) return;
     searched = available;
     const needle = untrack(text).trim();
-    if (untrack(scope) === "messages" && needle === last.text && needle.length >= SHORTEST) run(needle, "messages");
+    if (untrack(scope) === "messages" && needle === last.text && longEnough(needle)) run(needle, "messages");
   });
   const nothing = () => {
     const now = found();
@@ -186,7 +204,7 @@ export function Search(props: { onClose: () => void }): JSX.Element {
   };
 
   return (
-    <Dialog title={t.search.title} onClose={props.onClose}>
+    <Dialog title={title} onClose={props.onClose}>
       <div class="search" onKeyDown={(event) => {
         if (!event.isComposing && event.keyCode !== 229 && field.value === text()) walk(event, field, results);
       }}>
@@ -196,35 +214,37 @@ export function Search(props: { onClose: () => void }): JSX.Element {
             ref={field}
             type="search"
             value={text()}
-            placeholder={scope() === "messages" ? t.search.messagesHint : t.search.codeHint}
-            aria-label={t.search.title}
+            placeholder={thread ? title : scope() === "messages" ? t.search.messagesHint : t.search.codeHint}
+            aria-label={title}
             spellcheck={false}
             autocomplete="off"
             onInput={(event) => typed(event.currentTarget.value)}
           />
         </label>
-        <div class="tabs search-scopes">
-          <For each={["messages", "code"] as const}>
-            {(each) => (
-              <button
-                type="button"
-                class={{ on: scope() === each }}
-                aria-pressed={scope() === each ? "true" : "false"}
-                onClick={() => turnTo(each)}
-              >
-                {t.search.scopes[each]}
-              </button>
-            )}
-          </For>
-          <span class="grow" />
-          <Show when={scope() === "code" && session()}>
-            {(current) => (
-              <span class="search-where muted" title={current().cwd}>
-                {briefPath(current().cwd)}
-              </span>
-            )}
-          </Show>
-        </div>
+        <Show when={!thread}>
+          <div class="tabs search-scopes">
+            <For each={["messages", "code"] as const}>
+              {(each) => (
+                <button
+                  type="button"
+                  class={{ on: scope() === each }}
+                  aria-pressed={scope() === each ? "true" : "false"}
+                  onClick={() => turnTo(each)}
+                >
+                  {t.search.scopes[each]}
+                </button>
+              )}
+            </For>
+            <span class="grow" />
+            <Show when={scope() === "code" && session()}>
+              {(current) => (
+                <span class="search-where muted" title={current().cwd}>
+                  {briefPath(current().cwd)}
+                </span>
+              )}
+            </Show>
+          </div>
+        </Show>
         <div class="search-results" aria-busy={busy() ? "true" : "false"} ref={results}>
           <Show when={titled().length > 0}>
             <ul class="rows">
@@ -246,8 +266,8 @@ export function Search(props: { onClose: () => void }): JSX.Element {
             <Match when={scope() === "code" && !session()}>
               <p class="hint">{t.search.noSession}</p>
             </Match>
-            <Match when={text().trim().length < SHORTEST}>
-              <p class="hint">{scope() === "messages" ? t.search.messagesIntro : t.search.codeIntro}</p>
+            <Match when={!longEnough(text())}>
+              <p class="hint">{thread ? t.search.threadIntro : scope() === "messages" ? t.search.messagesIntro : t.search.codeIntro}</p>
             </Match>
             <Match when={nothing()}>
               <p class="hint">{t.search.none}</p>
@@ -264,36 +284,46 @@ export function Search(props: { onClose: () => void }): JSX.Element {
               <Switch>
                 <Match when={asScope(now(), "messages")}>
                   {(messages) => (
-                    <For each={messages().sessions} keyed={(group) => group.session.id}>
-                      {(group) => (
-                        <section class="found-group">
-                          <button type="button" class="found-head" onClick={() => go(group().session.id)}>
-                            <SessionName session={group().session} needle={messages().needle} />
-                          </button>
-                          <For each={group().hits}>
-                            {(hit) => (
-                              <button
-                                type="button"
-                                class="found-row"
-                                onClick={() => go(hit.session_id, hit.item_id)}
-                              >
-                                <Show when={hit.user || hit.source}>
-                                  <span class="chip found-you">
-                                    {hit.source ? t.thread.from + " " + (sessionOf(hit.source)?.title || t.side.untitled) : t.search.you}
-                                  </span>
-                                </Show>
-                                <span class="found-text">
-                                  <Marked text={hit.excerpt} needle={messages().needle} />
-                                </span>
-                                <Show when={hit.at}>
-                                  <time class="muted">{clockTime(hit.at)}</time>
-                                </Show>
+                    <>
+                      <For each={messages().sessions} keyed={(group) => group.session.id}>
+                        {(group) => (
+                          <section class="found-group">
+                            <Show when={!thread}>
+                              <button type="button" class="found-head" onClick={() => go(group().session.id)}>
+                                <SessionName session={group().session} needle={messages().needle} />
                               </button>
-                            )}
-                          </For>
-                        </section>
-                      )}
-                    </For>
+                            </Show>
+                            <For each={group().hits}>
+                              {(hit) => (
+                                <button
+                                  type="button"
+                                  class="found-row"
+                                  onClick={() => go(hit.session_id, hit.item_id)}
+                                >
+                                  <Show when={hit.user || hit.source}>
+                                    <span class="chip found-you">
+                                      {hit.source ? t.thread.from + " " + (sessionOf(hit.source)?.title || t.side.untitled) : t.search.you}
+                                    </span>
+                                  </Show>
+                                  <span class="found-text">
+                                    <Marked text={hit.excerpt} needle={messages().needle} />
+                                  </span>
+                                  <Show when={hit.at}>
+                                    <time class="muted">{clockTime(hit.at)}</time>
+                                  </Show>
+                                </button>
+                              )}
+                            </For>
+                          </section>
+                        )}
+                      </For>
+                      <Show when={messages().before}>{(before) =>
+                        <button class="row-line" type="button" disabled={busy()}
+                          onClick={() => run(messages().needle, "messages", before())}>
+                          {busy() ? t.search.looking : t.search.older}
+                        </button>
+                      }</Show>
+                    </>
                   )}
                 </Match>
                 <Match when={asScope(now(), "code")} keyed>

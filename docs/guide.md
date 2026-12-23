@@ -68,9 +68,17 @@ earlier discussion. Old links still point to the files of their own run.
 Check the active directory before requesting changes.
 
 **Import** groups native CLI conversations by their original directory.
-You can import the same readable conversation into several independent threads. **Search** (Ctrl/Cmd+F) looks for titles and
-messages across machines or code in the current project. In a focused code
-viewer the same shortcut finds text in that file. Right-click for local
+You can import the same readable conversation into several independent threads.
+
+**Ctrl/Cmd+F** follows the last area you used. In a thread, it searches that
+thread's messages, including older history. Pick a result to go to the message.
+In the directory, use **Search** for titles and messages across machines or
+code in the current project. In Skills, the shortcut selects the filter.
+In a text file it finds text in the source. In a diff it searches the current
+patch across pages, including both sides and expanded context. Use Enter or
+Shift+Enter for the next or previous match.
+
+Right-click for local
 actions such as copy, paste or select all.
 
 ## Write a message
@@ -561,7 +569,9 @@ between the old and new sides, and Enter to open that revision.
 Ctrl/Cmd+click, `gd` or F12 jumps to a unique definition.
 On touch screens, use the definition button. [Language servers](setup.md#language-servers)
 can follow symbols across the working tree. In an older revision Weft
-checks the syntax of that file at that revision. Ambiguous links stay put.
+checks the syntax of that file at that revision. If a definition is ambiguous or
+missing, use the offered search to inspect name matches in the source or
+find occurrences in the patch.
 
 Open **Terminal** on the right. Select a machine and a starting directory,
 then press **+** or resume a shell shared with your other clients. The stop button sends Ctrl+C to

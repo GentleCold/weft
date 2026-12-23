@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { highlight } from "../lib/highlight";
 import { byId } from "../lib/list";
 import { codeQuote, revisionLabel } from "../lib/source";
 import { insertText } from "../state/attachments";
@@ -49,19 +50,6 @@ function patchRanges(page: Element, path: string, fragments: Fragments) {
     if (ranges.length === fragments.size) break;
   }
   return ranges;
-}
-
-// Visible readers share one CSS highlight. Remove only this reader's ranges.
-function highlight(ranges: Range[]) {
-  if (!ranges.length) return;
-  const name = "weft-review";
-  const mark = CSS.highlights.get(name) ?? new Highlight();
-  for (const range of ranges) mark.add(range);
-  CSS.highlights.set(name, mark);
-  return () => {
-    for (const range of ranges) mark.delete(range);
-    if (!mark.size) CSS.highlights.delete(name);
-  };
 }
 
 /** Preserve the selected source, omitting gutters and the other side of a split diff. */
@@ -183,7 +171,7 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
   // Keep the exact quoted text visible when focus moves to the comment.
   // Highlight ranges never change the code DOM or the copied source.
   createEffect(() => props.active && !away() && quote(), (part) => {
-    if (!part || !CSS.highlights || typeof Highlight === "undefined") return;
+    if (!part) return;
     const { ranges, path } = part;
     if (Array.isArray(ranges)) return highlight(ranges);
     // The page survives file loads, layout switches and paging. Its rows
