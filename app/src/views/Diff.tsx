@@ -179,17 +179,18 @@ function Patch(props: DiffProps): JSX.Element {
   const matches = createMemo(() => patchHits(rows(), find.needle()));
   // Paired rows and expanded context reuse their source line objects.
   // Keep the same occurrence when preceding matches are added or reordered.
-  type Anchor = { action: { index: number }; index: number; line?: DiffLine; start?: number };
+  type Anchor = { action: number; index: number; line?: DiffLine; start?: number };
   const anchor = createMemo<Anchor>((prior) => {
     const action = find.request();
     const list = matches();
     const source = (hit: PatchHit) => hit.right ? rows()[hit.row].right : rows()[hit.row].left;
     const kept = prior?.action === action && prior.line
       ? list.findIndex((hit) => hit.start === prior.start && source(hit) === prior.line) : -1;
-    const index = kept >= 0 ? kept : Math.min(action.index, Math.max(0, list.length - 1));
+    const index = kept >= 0 ? kept : Math.min(find.index(), Math.max(0, list.length - 1));
     const hit = list[index];
     return { action, index, line: hit && source(hit), start: hit?.start };
   });
+  createEffect(anchor, ({ line, index }) => { if (line) find.remember(index); });
   const current = createMemo(() => matches()[find.position()]);
   // Rebuilding ranges after expanding context or restoring a tab must
   // leave the viewport alone. Only a find action moves it.

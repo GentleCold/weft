@@ -9,14 +9,21 @@ import { Icon, IconButton } from "./ui";
 export function findState() {
   const [opened, show] = createSignal(false);
   const [text, setText] = createSignal("");
-  // Even the sole match can be off-screen when the reader presses Enter.
-  const [request, reveal] = createSignal({ index: 0 });
-  let shown: { index: number } | undefined;
+  // A layout change can renumber a match without requesting a jump.
+  // Enter can request a jump without changing the match.
+  const [index, remember] = createSignal(0);
+  const [request, advance] = createSignal(0);
+  const reveal = (next: number) => {
+    remember(next);
+    advance(n => n + 1);
+  };
+  let shown = 0;
   // A new revision refreshes highlights. Only a new command moves the viewport.
   const pending = () => shown !== request();
   const consume = () => { shown = request(); };
   return {
-    opened, show, text, setText, request, reveal, pending, consume, editing: undefined as HTMLInputElement | undefined,
+    opened, show, text, setText, index, remember, request, reveal, pending, consume,
+    editing: undefined as HTMLInputElement | undefined,
   };
 }
 
@@ -25,17 +32,17 @@ export function findBar(
   count: () => number, prepare: () => void, restore: () => void, anchored?: () => number,
   state = findState(),
 ) {
-  const { opened, show, text, setText, request, reveal, pending, consume } = state;
-  const position = () => Math.min(anchored?.() ?? request().index, Math.max(0, count() - 1));
+  const { opened, show, text, setText, index, remember, request, reveal, pending, consume } = state;
+  const position = () => Math.min(anchored?.() ?? index(), Math.max(0, count() - 1));
   let field!: HTMLInputElement;
   const change = (value: string) => {
     setText(value);
-    reveal({ index: 0 });
+    reveal(0);
   };
   const open = (initial?: string, waiting?: HTMLInputElement | null) => {
     prepare();
     if (initial !== undefined) change(initial);
-    else if (!opened()) reveal({ index: request().index });
+    else if (!opened()) reveal(index());
     show(true);
     // Commit before returning to the keyboard. This also lets a slow reader
     // hand off the latest selection without an unfocused animation frame.
@@ -50,7 +57,7 @@ export function findBar(
   const dismiss = () => { close(); restore(); };
   const step = (delta: number) => {
     const length = count();
-    if (length) reveal({ index: (position() + delta + length) % length });
+    if (length) reveal((position() + delta + length) % length);
   };
   function Controls() {
     onSettled(() => {
@@ -102,5 +109,5 @@ export function findBar(
     </>;
   }
   const needle = () => opened() ? text() : "";
-  return { opened, request, pending, consume, needle, position, open, close, step, Controls };
+  return { opened, request, pending, consume, needle, index, remember, position, open, close, step, Controls };
 }

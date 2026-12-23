@@ -271,16 +271,18 @@ export function Listing(props: {
   // Wait for the requested line, but never replay a completed command.
   const movement = createMemo(() => cursor() ?? (props.line && { mode: "target" as const }));
   let handled: ReturnType<typeof movement>;
+  // A newer search supersedes even a target beyond the cached file.
+  createEffect(() => find.needle() && find.request(), (action) => {
+    if (action) handled = untrack(movement);
+  });
   createEffect(
     () => ready() && !missing() && movement(),
     (target) => {
       if (!target || target === handled || target.mode === "click") return;
       const { mode } = target;
       const frame = requestAnimationFrame(() => {
-        // A search started during decoding supersedes the original line
-        // jump. Check after deferred writes, without replaying on close.
+        if (target === handled) return;
         handled = target;
-        if (mode === "target" && find.needle()) return;
         const mark = listing.querySelector<HTMLElement>(".viewer-mark");
         const room = listing.closest<HTMLElement>(".dock-scroll");
         if (!mark || !room) return;
