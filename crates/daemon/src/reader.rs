@@ -88,6 +88,22 @@ pub enum Action {
         #[command(flatten)]
         start: Start,
     },
+    /// Change this thread's location after a successful, idle turn.
+    /// Keeps history. The running process stays in its original directory.
+    Switch {
+        /// Registered local project name or ID. Alone, selects its directory.
+        #[arg(long, required_unless_present_any = ["list", "root", "worktree"])]
+        project: Option<String>,
+        /// List existing worktree branches without changing location.
+        #[arg(long, group = "destination")]
+        list: bool,
+        /// Use the project directory directly.
+        #[arg(long, group = "destination")]
+        root: bool,
+        /// Use an existing worktree by exact branch name. Never creates one.
+        #[arg(long, group = "destination")]
+        worktree: Option<String>,
+    },
     /// Archive an idle child or a thread mentioned from here by the user.
     Delete {
         /// Full thread ID. The current thread cannot delete itself.

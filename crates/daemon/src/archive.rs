@@ -370,8 +370,8 @@ mod layout;
 mod links;
 pub(crate) use layout::Layout;
 mod receipt;
-pub(crate) use receipt::installed;
 pub use receipt::{committed, matches, proof, release, Inventory};
+pub(crate) use receipt::{confirm_checkout, installed, restored_checkouts};
 mod native;
 mod runs;
 mod thread;
@@ -578,14 +578,44 @@ pub fn pack(
         )?;
         stats.files += 1;
     }
-    let mut repositories = Vec::new();
+    let plain = restored_checkouts(data, &before)?;
+    if selection.is_some_and(<[_]>::is_empty) {
+        // Verify the recorded location before accepting a canonical path,
+        // including one which resolves to a different installed checkout.
+        for spec in config
+            .sessions
+            .values()
+            .filter(|s| s.worktree.is_some() && roots.contains(&s.cwd))
+        {
+            let parent = crate::workspace::expand_home(&spec.root).canonicalize()?;
+            let recorded = crate::workspace::expand_home(&spec.cwd);
+            let root = &source.paths[source.layout.at(&spec.cwd)?];
+            let projects = HashMap::from([(parent.clone(), 0)]);
+            ensure!(
+                layout::owner(&recorded, root, &projects)? == Some(0),
+                "checkout repository changed"
+            );
+            if !plain.contains(root) || root.join(".git").try_exists()? {
+                snapshot::check_checkout(root, &parent)?;
+            }
+        }
+    }
+    let mut repositories: Vec<Option<tempfile::TempDir>> = Vec::new();
     for (index, root) in source.paths.iter().enumerate() {
         let mut temp = tempfile::tempfile_in(data)?;
-        let linked = source.layout.folders[index]
-            .as_ref()
-            .map(|tree| repositories[tree.parent]);
-        let project = snapshot::pack(root, data, &mut temp, &exclusions, linked)?;
-        repositories.push(project.git);
+        let kind = match &source.layout.folders[index] {
+            // A files-only copy can select an installed checkout as its root.
+            _ if plain.contains(root) && !root.join(".git").try_exists()? => {
+                snapshot::Source::Plain
+            }
+            None => snapshot::Source::Project,
+            Some(tree) => snapshot::Source::Checkout {
+                parent: &source.paths[tree.parent],
+                frozen: repositories[tree.parent].as_ref().map(|dir| dir.path()),
+            },
+        };
+        let (project, frozen) = snapshot::pack(root, data, &mut temp, &exclusions, kind)?;
+        repositories.push(frozen);
         stats.files += project.files;
         stats.git |= project.git;
         omitted = omitted.saturating_add(project.skipped);
@@ -661,7 +691,7 @@ fn undo_file(stage: &Path, index: usize) -> Result<(&Path, String)> {
     ))
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FileId {
     #[cfg(unix)]
     inode: (u64, u64),
@@ -994,7 +1024,7 @@ fn unpack(
     let Record::Start {
         space,
         copy,
-        layout,
+        mut layout,
         mut profiles,
     } = read(&mut input)?
     else {
@@ -1008,6 +1038,7 @@ fn unpack(
             "destination project changed"
         );
     }
+    layout.plan_names(!project || config.thread_switch)?;
     let paths = layout.paths(&journal.root, project)?;
     ensure!(!existing || paths.len() == 1, "unexpected worktree");
     let stage = if existing {
@@ -1406,7 +1437,7 @@ fn unpack(
         rusqlite::params![
             installed,
             serde_json::to_string(&inventory.finish(history))?,
-            journal.id, origin, serde_json::to_string(&layout)?
+            journal.id, origin, receipt::local_layout(&layout, &paths, &stages)?
         ],
     )?;
     if !project {

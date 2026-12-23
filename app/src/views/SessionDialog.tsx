@@ -1,17 +1,21 @@
-import { createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { threadChoices } from "../lib/accounts";
+import { createLoad } from "../lib/load";
 import { newer } from "../lib/update";
+import { checkoutKey } from "../lib/paths";
 import { projectName } from "../lib/names";
 import { reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
 import { EFFORTS, type Effort, type Preset, type Project, type ProviderInfo, type Session } from "../proto";
 import { hasUnfinishedAnswers } from "../state/answers";
-import { continueSession, createSession, executing, hub, machineOf, sessionOf, tuneSession } from "../state/hub";
+import {
+  continueSession, createSession, executing, hub, machineOf, sessionOf, targetOfMachine, tuneSession,
+} from "../state/hub";
 import { profiles } from "../state/profiles";
 import { outbox } from "../state/outbox";
-import { content, modelEfforts } from "../state/sessions";
+import { ask, content, modelEfforts } from "../state/sessions";
 import { fold, fromPane, isFolded, select, setDialog } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
@@ -156,30 +160,91 @@ export function SessionDialog(props: {
       const choices = new Map<string, Session>();
       for (const s of sessions) {
         if (s.project_id !== id || !s.worktree || s.archived || s.needs_access) continue;
-        if (!choices.has(s.cwd) || s.id === thread?.id) choices.set(s.cwd, s);
+        const key = checkoutKey(s.cwd);
+        if (!choices.has(key) || s.id === thread?.id) choices.set(key, s);
       }
       return [...choices.values()];
     });
   });
+  const supportsDiscovery = () => {
+    const host = byId(hub.machines, machine);
+    return host?.worktree_discovery && hub.features.includes("worktree_discovery");
+  };
+  const discover = () => supportsDiscovery() && byId(hub.machines, machine)?.online ? project()?.id : undefined;
+  const scan = createLoad(async (_, signal) => {
+    const target = targetOfMachine(machine);
+    const project_id = discover();
+    if (!target || !project_id) throw new Error(t.link.machineOffline);
+    const { entries, restored } = await ask(target, { kind: "worktrees", project_id }, "worktrees", signal);
+    return { project_id, entries: [...entries, ...restored], at: Date.now() };
+  }, { clearOnError: true });
+  createEffect(discover, (id) => {
+    if (id) scan.reload();
+    return scan.cancel;
+  });
   const [tree, setTree] = createSignal(thread?.worktree ? thread.id : "");
   const [branch, setBranch] = createSignal("");
+  const discovered = createMemo(() => {
+    const result = scan.data();
+    return result && result.project_id === discover() ? result.entries : undefined;
+  });
+  const matches = (cwd: string | undefined, bound: string) =>
+    cwd !== undefined && checkoutKey(cwd) === checkoutKey(bound);
+  const choices = createMemo(() => {
+    const entries = discovered();
+    // Settings can retain the current revision without moving it. Every
+    // other choice needs a fresh identity on discovery-capable machines.
+    const options = trees().filter((s) => s.id === thread?.id || !supportsDiscovery()).map((s) => ({
+      value: s.id, label: s.id === thread?.id ? t.session.current + " · " + s.worktree : s.worktree!,
+      note: s.cwd,
+    }));
+    for (const { branch, cwd, stamp } of entries ?? []) {
+      if (thread && thread.project_id === projectId() && thread.worktree === branch && matches(cwd, thread.cwd)) continue;
+      options.push({ value: "branch:" + stamp, label: branch, note: cwd });
+    }
+    return options;
+  });
+  const existing = createMemo(() => discovered()?.find((entry) => tree() === "branch:" + entry.stamp));
+  const checkoutChoice = () => {
+    const found = existing();
+    return found && { branch: found.branch, stamp: found.stamp };
+  };
   const reuse = () => byId(trees(), tree());
+  // Changing settings retains the exact live revision, even while Git is
+  // offline or the checkout is detached. Only a location change needs Git.
+  const retaining = () => !!thread?.worktree && tree() === thread.id && projectId() === thread.project_id;
+  const sharedTree = () => {
+    const choice = existing() ?? discovered()?.find((entry) => matches(entry.cwd, reuse()?.cwd ?? ""));
+    const cwd = choice?.root ?? reuse()?.cwd;
+    if (!cwd) return false;
+    const root = checkoutKey(cwd);
+    return hub.sessions.some((s) => {
+      if (s.id === thread?.id || s.archived || s.needs_access) return false;
+      if (byId(hub.presets, s.preset_id)?.machine_id !== machine) return false;
+      const path = checkoutKey(s.cwd);
+      return path === root || !!choice && path.startsWith(root + "/");
+    });
+  };
   const [saving, setSaving] = createSignal(false);
   const [problem, setProblem] = createSignal("");
   const warning = () => {
     if (!project()) return t.project.unavailable;
     if (!chosen()) return t.preset.failed;
     if (missing() && providersLoaded()) return t.settings.unavailableProvider;
+    if (tree() && tree() !== "new" && !scan.busy() && !choices().some((c) => c.value === tree())) {
+      return t.session.treeGone;
+    }
     if (!thread) return "";
     const level = selectedEffort();
     if (chosen()?.cli === "agy" && level && !levels().includes(level)) return t.chat.unavailableEffort;
     return switchWarning(thread, unchanged());
   };
   const unchanged = () => !!thread && thread.project_id === projectId() &&
-    sameModel() && (reuse()?.cwd ?? project()?.cwd) === thread.cwd &&
-    tree() !== "new";
+    sameModel() && matches(reuse()?.cwd ?? project()?.cwd, thread.cwd) &&
+    tree() !== "new" && !existing();
   const disabled = () => saving() || missing() || !!warning() || (unchanged() && effort() === (thread?.effort ?? undefined)) ||
-    (tree() === "new" ? !branch().trim() : !!tree() && !reuse());
+    (tree() === "new" ? !branch().trim() :
+      !!tree() && !retaining() && supportsDiscovery() && (scan.busy() || !discovered()));
 
   let closed = false;
   onCleanup(() => { closed = true; });
@@ -198,7 +263,7 @@ export function SessionDialog(props: {
     const level = selectedEffort();
     const checkout = tree() === "new" ? branch().trim() : null;
     const selection = model().trim() || null;
-    const shared = reuse()?.id ?? null;
+    const shared = checkoutChoice() ?? reuse()?.id ?? null;
     setSaving(true);
     setProblem("");
     try {
@@ -257,8 +322,10 @@ export function SessionDialog(props: {
               <Select value={provider() ?? ""} disabled={saving()} options={accounts()}
                 onChange={(value) => choose(presetId(), value || undefined)} />
             </Field>
-            <Show when={!provider() && !preset().env_id && project() && (!tree() || reuse()) && machineOf(preset())}>
-              {(host) => <AccountQuota machine={host()} cli={preset().cli} project={projectId()} worktree={reuse()?.id} />}
+            <Show when={!provider() && !preset().env_id && project() && (!tree() || reuse() || existing()) &&
+              machineOf(preset())}>
+              {(host) => <AccountQuota machine={host()} cli={preset().cli} project={projectId()}
+                worktree={reuse()?.id} checkout={checkoutChoice()} />}
             </Show>
             <Show when={loadError()}>{(message) =>
               <p role="alert" class="problem">{message()} <button type="button" class="link"
@@ -285,15 +352,24 @@ export function SessionDialog(props: {
                   onChange={(value) => setEffort(value ? value as Effort : undefined)} />
               </Field>
             </Show>
-            <Field label={t.session.checkout} hint={reuse() && reuse()!.id !== thread?.id ? t.session.reuse : undefined}>
-              <Select value={tree()} disabled={saving()} find={trees().length > 6 ? t.session.pickTree : undefined}
+            <Field label={t.session.checkout} hint={supportsDiscovery() && !discover() ? t.link.machineOffline :
+              scan.busy() ? t.session.scanning :
+              sharedTree() ? t.session.reuse : undefined}>
+              <Select value={tree()} disabled={saving()} placeholder={t.session.pickTree}
+                onOpen={() => {
+                  if (discover() && !scan.busy() && Date.now() - (scan.data()?.at ?? 0) > 3000) scan.reload();
+                }}
+                find={discover() || choices().length > 6 ? t.session.pickTree : undefined}
                 options={[
                   { value: "", label: t.session.direct, note: project()?.cwd },
                   { value: "new", label: t.session.newCheckout },
-                  ...trees().map((one) => ({ value: one.id, label: one.worktree!,
-                    note: one.id === thread?.id ? t.session.current : one.cwd })),
+                  ...choices(),
                 ]} onChange={setTree} />
             </Field>
+            <Show when={discover() && scan.problem()}>
+              <p role="alert" class="problem">{t.session.scanFailed} <button type="button" class="link"
+                disabled={saving()} onClick={scan.reload}>{t.settings.retry}</button></p>
+            </Show>
             <Show when={tree() === "new"}>
               <Field label={t.session.branch}>
                 <input class="mono" required disabled={saving()} value={branch()} autocapitalize="off" spellcheck={false}

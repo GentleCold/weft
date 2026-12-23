@@ -1,18 +1,28 @@
 import type {
   Preset, ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, Project, Session, SessionSpec, SpaceIndex,
-  ThreadRevision, ThreadSelection,
+  LocationRequest, ThreadRevision, ThreadSelection,
 } from "../../app/src/proto";
 import { pinOrders, updatePins } from "../../app/src/lib/directory";
+import { checkoutKey } from "../../app/src/lib/paths";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
-import { random, type Vault } from "./vault";
+import { digest, random, type Vault } from "./vault";
 import { Remote } from "./remote";
 import { References, type Grant, type RouteChanges } from "./references";
 
 type RecordOf = Machine | Project | Preset | Session;
 type Start = Extract<ClientToHub, { type: "create_session" | "fork_session" | "import_session" | "continue_session" }>;
+export type Preparation = Extract<HubToDaemon, { type: "prepare_run" | "make_worktree" | "copy_session" | "import_session" }>;
 export type Hello = Extract<DaemonToHub, { type: "hello" }> & { room: string };
 const now = () => Math.floor(Date.now() / 1000);
 const active = (s: Session) => s.background || s.state === "running" || s.state === "needs_input";
+function canPurge(machine: Machine) {
+  return !machine.guarded_cleanup || machine.worktree_discovery === true;
+}
+
+export function retired(machine: Machine, id: string) {
+  return machine.purged.includes(id) || !!machine.rejected?.includes(id);
+}
+
 function check(ok: unknown, reason = "invalid settings"): asserts ok {
   if (!ok) throw new Error(reason);
 }
@@ -145,6 +155,7 @@ export class Catalog {
         }
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
+        if (row.rejected !== undefined) check(Array.isArray(row.rejected) && row.rejected.every(key));
         if (row.pin_order === undefined) row.pin_order = [];
         check(Array.isArray(row.pin_order));
         const ranks = row.pin_ranks;
@@ -255,7 +266,7 @@ export class Catalog {
   }
 
   snapshot(): HubToClient {
-    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins"],
+    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins", "worktree_discovery"],
       machines: [...this.machines.values()], presets: [...this.presets.values()],
       projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }
@@ -272,8 +283,9 @@ export class Catalog {
     }
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
+      worktree_discovery: hello.worktree_discovery === true || undefined,
       clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
-      thread_defaults: old?.thread_defaults ?? [],
+      thread_defaults: old?.thread_defaults ?? [], guarded_cleanup: old?.guarded_cleanup, rejected: old?.rejected,
       pin_order: old?.pin_order ?? [], pin_ranks: old?.pin_ranks, purged: old?.purged ?? [], via: old?.via ?? null },
       ...defaults]);
   }
@@ -294,15 +306,17 @@ export class Catalog {
       needs_access, cwd, effort, model, worktree, archived: !!session.archived, archive_revision: session.archive_revision ?? 0 };
   }
 
-  config(machine: Machine, preparing: string[]): HubToDaemon {
+  config(machine: Machine, preparing: string[], reserved_worktrees: [string, string][] = []): HubToDaemon {
     const presets = [...this.presets.values()].filter((preset) => preset.machine_id === machine.id);
     const sessions = [...this.sessions.values()].filter((one) => this.owner(one) === machine.id)
       .map((s) => this.spec(s));
     const projects = [...this.projects.values()].filter((p) => p.machine_id === machine.id)
       .map(({ id, name, cwd }) => ({ id, name, cwd }));
-    return { type: "config", preparing, purged: machine.purged, presets, sessions, projects,
+    const purged = canPurge(machine) ? machine.purged : [];
+    return { type: "config", preparing, reserved_worktrees, purged: purged.concat(machine.rejected ?? []),
+      presets, sessions, projects,
       thread_defaults: machine.thread_defaults,
-      project_registration: true, thread_deletion: true, via: !!machine.via };
+      project_registration: true, thread_deletion: true, thread_switch: true, via: !!machine.via };
   }
 
   async isolate(id: string, isolated: boolean) {
@@ -400,8 +414,10 @@ export class Catalog {
     const machine = owner && this.machines.get(owner);
     check(session && machine);
     check(!active(session), "stop running sessions");
-    if (m.type === "delete_archived") check(session.archived === key(m.stamp));
-    else check(m.restore === session.archived);
+    if (m.type === "delete_archived") {
+      check(session.archived === key(m.stamp));
+      check(canPurge(machine), "update daemon");
+    } else check(m.restore === session.archived);
     return { session, machine };
   }
 
@@ -568,7 +584,7 @@ export class Catalog {
           const dynamic = preset.cli === "agy";
           check(m.effort === null ? dynamic : EFFORTS[preset.cli].includes(m.effort));
           next.effort = m.effort;
-          await this.commitChoice(next, true);
+          await this.commitChoice(next, { tune: true });
           return preset.machine_id;
         }
         await this.commitSession(session, next);
@@ -647,14 +663,39 @@ export class Catalog {
         created_at: stamp(b.created_at) };
     });
     const agents = new Map(presets.map((b) => [b.id, b]));
+    // The receiver signs each final location. A shared checkout needs only
+    // one folder, even when a branch rename left two names in the index.
+    const checkouts = new Set<string>();
+    if (projectOnly && commit) {
+      const root = projects[0].cwd.replaceAll("\\", "/") + "/.weft/worktrees/";
+      const portable = new Map<string, string>();
+      const numbered: [string, string][] = [];
+      for (const s of space.sessions) {
+        if (!s.worktree) continue;
+        const branch = field(s.worktree);
+        const leaf = branch.replaceAll("/", "-");
+        check(!leaf.startsWith(".") && !/[\\:]/.test(leaf));
+        const path = field(s.cwd, 8192).replaceAll("\\", "/");
+        if (path === root + leaf) {
+          checkouts.add(path);
+          continue;
+        }
+        if (!portable.has(branch)) portable.set(branch, root + "weft-" + await digest(branch));
+        const base = portable.get(branch)!;
+        if (path === base) checkouts.add(path);
+        else if (path.startsWith(base + "-") && /^[1-9]\d{0,3}$/.test(path.slice(base.length + 1)) &&
+            Number(path.slice(base.length + 1)) < 1024) numbered.push([path, base]);
+      }
+      // A second folder for the same branch follows the first in the layout.
+      for (const [path, base] of numbered) if (checkouts.has(base)) checkouts.add(path);
+    }
     const sessions = space.sessions.map((s): Session => {
       const preset = (projectOnly ? (commit ? bound : this.presets) : agents).get(s.preset_id);
       if (projectOnly) {
         check(preset?.machine_id === machine_id && s.provider_id === undefined);
         const root = projects[0].cwd.replaceAll("\\", "/");
-        const leaf = commit && s.worktree ? field(s.worktree).replaceAll("/", "-") : "";
-        check(!leaf || (!leaf.startsWith(".") && !/[\\:]/.test(leaf)));
-        check(field(s.cwd, 8192).replaceAll("\\", "/") === (leaf ? root + "/.weft/worktrees/" + leaf : root));
+        const path = field(s.cwd, 8192).replaceAll("\\", "/");
+        check(commit && s.worktree ? checkouts.has(path) : path === root);
       }
       check(preset && directories.has(s.project_id) && (s.effort === null || EFFORTS[preset.cli].includes(s.effort)));
       return { id: id(s.id, "session"), avatar: stamp(s.avatar) % AVATARS, preset_id: preset.id, project_id: s.project_id, cwd: field(s.cwd, 8192),
@@ -674,10 +715,12 @@ export class Catalog {
       checkOrder(new Set(sessions.filter((s) => s.pinned).map((s) => s.id)), space.pin_order);
     }
     if (projectOnly) {
-      check(!machine.purged.some((id) => ids.has(id)));
+      check(!machine.purged.some((id) => ids.has(id)) && !machine.rejected?.some((id) => ids.has(id)));
       if (!commit) return;
       if (threadOnly) return this.commit(sessions);
-      return this.commit([{ ...machine, project_order: [...machine.project_order, projects[0].id] }, ...projects, ...sessions]);
+      // The index cannot see checkouts belonging only to historical runs.
+      return this.commit([{ ...machine, guarded_cleanup: true, project_order: [...machine.project_order, projects[0].id] },
+        ...projects, ...sessions]);
     }
     if (previous) {
       check(owned.size === ids.size);
@@ -700,16 +743,33 @@ export class Catalog {
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
     await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [], pin_ranks: undefined,
+      guarded_cleanup: true, rejected: machine.rejected?.filter((key) => !ids.has(key)),
       thread_defaults: [], purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }
 
+  hasCheckoutBinding(session: Session, source?: ThreadRevision) {
+    const owner = this.owner(session);
+    const windows = owner && this.machines.get(owner)?.os === "windows";
+    for (const row of this.sessions.values()) {
+      if (source && (source.id !== row.id || source.run_id !== row.run_id ||
+          source.archive_seen !== (row.archive_revision ?? 0))) continue;
+      if (row.project_id !== session.project_id || !row.worktree || row.worktree !== session.worktree ||
+          row.archived || row.needs_access) continue;
+      if (row.cwd === session.cwd || windows && checkoutKey(row.cwd) === checkoutKey(session.cwd)) return true;
+    }
+    return false;
+  }
+
   // Only a committed client choice seeds later threads. A fresh context
   // keeps the original thread's settings without changing the user's default.
-  async commitChoice(session: Session, tune = false) {
+  async commitChoice(session: Session, { tune, locationOnly, existing }: {
+    tune?: boolean; locationOnly?: boolean; existing?: boolean;
+  } = {}) {
     const { preset_id, provider_id, model, effort } = session;
     const preset = this.presets.get(preset_id)!;
-    const machine = this.machines.get(preset.machine_id)!;
+    const owner = this.machines.get(preset.machine_id)!;
+    let machine = existing && !owner.guarded_cleanup ? { ...owner, guarded_cleanup: true } : owner;
     const before = this.sessions.get(session.id);
     const rows: RecordOf[] = [session];
     const defaults = machine.thread_defaults ?? [];
@@ -719,19 +779,20 @@ export class Catalog {
       const prior = defaults.filter(c => c.preset_id !== preset_id);
       // Antigravity effort options are only known for the current live model.
       const choice = { preset_id, provider_id, model, effort: preset.cli === "agy" ? null : effort };
-      rows.unshift({ ...machine, thread_defaults: [choice, ...prior] });
-    } else if (!changed && !tune && before.project_id === session.project_id &&
-        before.cwd === session.cwd && before.worktree === session.worktree) {
-      // A fresh context can race a tune on another device while the daemon prepares it.
+      machine = { ...machine, thread_defaults: [choice, ...prior] };
+    } else if (!changed && !tune && (locationOnly || before.project_id === session.project_id &&
+        before.cwd === session.cwd && before.worktree === session.worktree)) {
+      // A fresh context or directory move can race a tune while the daemon prepares it.
       rows[0] = { ...session, effort: before.effort };
     } else if (tune && !changed && preset.cli !== "agy" && effort && before.effort !== effort) {
       // Tuning an older thread does not reselect its account, model or harness.
       rows.unshift({ ...preset, last_effort: effort });
       if (defaults.some(c => c.preset_id === preset_id && c.effort !== effort)) {
         const choices = defaults.map(c => c.preset_id === preset_id ? { ...c, effort } : c);
-        rows.unshift({ ...machine, thread_defaults: choices });
+        machine = { ...machine, thread_defaults: choices };
       }
     }
+    if (machine !== owner) rows.unshift(machine);
     await this.commit(rows);
   }
 
@@ -782,7 +843,7 @@ export class Catalog {
     } else {
       check(worktree === null && cwd === project.cwd);
     }
-    check(!this.sessions.has(id) && !space.purged.includes(id));
+    check(!this.sessions.has(id) && !retired(space, id));
     return { id, avatar: this.avatar(project.id, id), project_id: project.id, run_id: id, cwd, worktree,
       ...selected, title: "", named: false, pinned: false, archived: null,
       forked_from: null, needs_access: false, state: "idle", unread: true,
@@ -806,7 +867,23 @@ export class Catalog {
     return avatar;
   }
 
-  start(m: Start, request_id: string): { machine: string; session: Session; command: HubToDaemon | null } {
+  relocate(machine: string, id: string, move: LocationRequest, request_id: string) {
+    const old = this.observed({ id, run_id: move.run_id, archive_seen: move.archive_seen });
+    check(this.owner(old) === machine && !old.archived && !old.needs_access && !active(old));
+    const project = this.projects.get(key(move.project_id));
+    check(project && project.machine_id === machine);
+    const worktree = move.worktree === null ? null : field(move.worktree);
+    check(worktree === null || worktree.length > 0);
+    // A branch can move between directories without changing its name.
+    check(project.id !== old.project_id || worktree || old.worktree || project.cwd !== old.cwd);
+    const session = { ...old, run_id: random(), project_id: project.id, cwd: project.cwd, worktree };
+    const command: Preparation = { type: "prepare_run", request_id, id, run_id: old.run_id,
+      next: this.spec(session), checkout: false, ticket: key(move.ticket),
+      existing: worktree ? { branch: worktree, stamp: key(move.stamp!) } : undefined };
+    return { session, command };
+  }
+
+  start(m: Start, request_id: string): { machine: string; session: Session; command: Preparation | null } {
     const source = m.type === "fork_session" ? this.observed(m) : undefined;
     const p = this.projects.get(m.type === "fork_session" ? source?.project_id ?? "" : m.project_id);
     const b = this.presets.get(m.type === "fork_session" ? source?.preset_id ?? "" : m.preset_id);
@@ -816,14 +893,27 @@ export class Catalog {
     check(!source?.archived);
     const target = random();
     const choice = m.type === "create_session" || m.type === "continue_session" ? m : null;
-    const branch = choice?.worktree ? field(choice.worktree).trim() || null : null;
+    const reuse = choice?.reuse;
+    const discovered = reuse && "branch" in reuse ? reuse : undefined;
+    if (discovered) {
+      // Older daemons ignore extra fields and could mistake reuse for creation.
+      check(machine.worktree_discovery === true);
+      check(!choice?.worktree && !("id" in discovered) && field(discovered.branch).length);
+    }
+    const branch = discovered?.branch ?? (choice?.worktree ? field(choice.worktree).trim() || null : null);
     const selection = m.type === "fork_session" ? this.selection(machine.id, source!) :
       this.selection(machine.id, { preset_id: b.id, provider_id: m.provider_id, model: m.model, effort: m.effort ?? null });
     const { provider_id, model } = selection;
     const effort = b.cli === "agy" ? null : b.last_effort ?? (b.cli === "codex" ? "xhigh" : "high");
-    const checkout = choice?.reuse ? this.observed(choice.reuse) : undefined;
+    const checkout = reuse && !("branch" in reuse) ? this.observed(reuse) : undefined;
     check(!checkout || !branch && checkout.project_id === p.id && checkout.worktree &&
       !checkout.archived && !checkout.needs_access);
+    // Older clients name the donor thread. Keep its revision through both
+    // phases and ask capable daemons to validate the actual checkout.
+    const donor = checkout && machine.worktree_discovery && !(m.type === "continue_session" && m.id === checkout.id)
+      ? { id: checkout.id, run_id: checkout.run_id, archive_seen: checkout.archive_revision ?? 0 } : undefined;
+    const existing = discovered ? { branch: discovered.branch, stamp: key(discovered.stamp) } : donor;
+    const cwd = existing ? p.cwd : checkout?.cwd ?? p.cwd;
     if (m.type === "continue_session") {
       const old = this.observed(m);
       check(!active(old) && !old.needs_access && this.owner(old) === machine.id);
@@ -831,14 +921,14 @@ export class Catalog {
       const session = { ...old, run_id: target, provider_id, model, project_id: p.id, preset_id: b.id,
         effort: b.cli === "agy" ? selection.effort :
           m.effort ?? (this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort),
-        cwd: checkout?.cwd ?? p.cwd, worktree: checkout?.worktree ?? branch };
+        cwd, worktree: checkout?.worktree ?? branch };
       return { machine: machine.id, session, command: { type: "prepare_run", request_id, id: old.id,
-        run_id: old.run_id, next: this.spec(session), checkout: !!branch } };
+        run_id: old.run_id, next: this.spec(session), checkout: !!branch && !existing, existing } };
     }
     // A native conversation can resolve to a different CLI default model.
     const importingDefault = m.type === "import_session" && b.cli === "agy" && !model;
     const session: Session = {
-      id: target, avatar: this.avatar(p.id, target), run_id: target, provider_id, model, project_id: p.id, preset_id: b.id, cwd: source?.cwd ?? checkout?.cwd ?? p.cwd,
+      id: target, avatar: this.avatar(p.id, target), run_id: target, provider_id, model, project_id: p.id, preset_id: b.id, cwd: source?.cwd ?? cwd,
       worktree: source ? source.worktree : checkout?.worktree ?? branch, forked_from: source?.id ?? null,
       named: source?.named ?? false, title: source?.named ? source.title : "",
       pinned: false, archived: null, needs_access: source?.needs_access ?? false, state: "idle", unread: false,
@@ -851,10 +941,11 @@ export class Catalog {
       check(Array.isArray(through) && through.length === 2 &&
         through[0] <= 0xffffffff && through.every((n) => Number.isSafeInteger(n) && n >= 0));
     }
-    const command: HubToDaemon | null = source ? { type: "copy_session", request_id, source: source.id, target, through }
+    const command: Preparation | null = source ? { type: "copy_session", request_id, source: source.id, target, through }
       : m.type === "import_session" ? { type: "import_session", request_id, target, cwd: p.cwd,
           preset_id: b.id, cli_session: field(m.cli_session, 8192), title: session.title }
-      : branch ? { type: "make_worktree", request_id, cwd: p.cwd, branch } : null;
+      : session.worktree && (branch || donor) ? { type: "make_worktree", request_id,
+          project_id: p.id, cwd: p.cwd, branch: session.worktree, existing } : null;
     return { machine: machine.id, session, command };
   }
 }

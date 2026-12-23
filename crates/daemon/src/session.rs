@@ -102,6 +102,8 @@ pub struct Config {
     pub projects: Vec<weft_proto::ProjectLocation>,
     pub project_registration: bool,
     pub thread_deletion: bool,
+    pub thread_switch: bool,
+    pub reserved_worktrees: std::sync::Mutex<HashSet<(String, String)>>,
     pub catalog_tx: Option<mpsc::Sender<proposal::CatalogRequest>>,
     pub sessions: HashMap<String, SessionSpec>,
     /// Last archive revision observed in this machine's configuration.
@@ -169,6 +171,7 @@ pub const ARCHIVED: &str = "This thread is archived. Restore it before making ch
 
 /// A status report for the hub.
 pub struct Status {
+    pub location: Option<Arc<weft_proto::LocationRequest>>,
     pub events: Option<weft_proto::EventMarks>,
     pub id: String,
     pub state: SessionState,
@@ -258,6 +261,8 @@ pub enum Cmd {
         run_id: String,
         next: Box<SessionSpec>,
         checkout: bool,
+        selected: Option<crate::worktree::Selection>,
+        ticket: Option<String>,
         reply: oneshot::Sender<Result<String, String>>,
     },
     RunHistory(oneshot::Sender<Reply>),
@@ -315,6 +320,32 @@ pub enum Cmd {
 type PromptReply = oneshot::Sender<Result<Receipt, String>>;
 
 impl Cmd {
+    // Poll Git beside the session loop. Only the writer may inspect the
+    // ticket, current run, archive revision and queue after the check.
+    async fn confirm_checkout(mut self, issued: u64) -> Option<(u64, Self)> {
+        let Self::PrepareRun {
+            next,
+            selected: Some(tree),
+            reply,
+            ..
+        } = &mut self
+        else {
+            unreachable!()
+        };
+        let branch = next.worktree.as_deref().unwrap_or_default();
+        let result = tokio::select! {
+            _ = reply.closed() => return None,
+            result = tree.confirm(&next.root, &next.cwd, branch) => result,
+        };
+        if let Err(error) = result {
+            if let Self::PrepareRun { reply, .. } = self {
+                let _ = reply.send(Err(error));
+            }
+            return None;
+        }
+        Some((issued, self))
+    }
+
     // Only a transcript change can advance the cursor. Keep cold opens
     // and edits to the composer independent of the history writer.
     fn needs_versions(&self) -> bool {
@@ -552,6 +583,9 @@ struct Session {
     blocking: HashSet<usize>,
     submitting: HashMap<String, input::Submission>,
     catalog_turn: Option<watch::Sender<()>>,
+    queue_revision: u64,
+    location_checks: proposal::Checks,
+    location: Option<proposal::Location>,
     remote_jobs: HashMap<String, oneshot::Sender<()>>,
     remote_turn: Option<String>,
     authorizations: HashMap<String, String>,
@@ -701,6 +735,9 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             blocking: HashSet::new(),
             submitting: HashMap::new(),
             catalog_turn: None,
+            queue_revision: 0,
+            location_checks: Default::default(),
+            location: None,
             remote_jobs: HashMap::new(),
             remote_turn: None,
             authorizations: HashMap::new(),
@@ -798,6 +835,7 @@ impl Session {
     }
 
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<(u64, Cmd)>) {
+        let mut checks = futures_util::stream::FuturesUnordered::new();
         let mut config = self.shared.config.clone();
         while self.persist().await && self.exists() {
             self.items.trim(|at, id| {
@@ -835,14 +873,22 @@ impl Session {
                 _ = tokio::time::sleep_until(guide.unwrap_or(wake)), if guide.is_some() => {
                     if self.writable().is_ok() { self.steer().await; }
                 }
+                Some(check) = futures_util::StreamExt::next(&mut self.location_checks),
+                    if !self.location_checks.is_empty() => self.finish_check(check),
                 cmd = cmds.recv() => match cmd {
+                    Some((issued, cmd @ Cmd::PrepareRun { selected: Some(_), .. })) => {
+                        checks.push(cmd.confirm_checkout(issued));
+                    }
                     Some((issued, cmd)) => {
-                        if !self.check_archives().await { break; }
-                        self.issued = self.issued.min(issued);
-                        self.command(cmd).await;
+                        if !self.dispatch_command(issued, cmd).await { break; }
                     }
                     None => break,
                 },
+                Some(checked) = futures_util::StreamExt::next(&mut checks), if !checks.is_empty() => {
+                    if let Some((issued, cmd)) = checked {
+                        if !self.dispatch_command(issued, cmd).await { break; }
+                    }
+                }
                 Some(event) = next_event(&mut self.agent) => {
                     if self.writable().is_ok() { self.agent_event(event).await; }
                 }
@@ -864,7 +910,8 @@ impl Session {
                     }
                     let unwatched = self.live.idle() && self.drafts.as_ref().is_none_or(|tx| tx.receiver_count() == 0);
                     if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK
-                        && self.claude_writer.is_none() {
+                        && self.claude_writer.is_none() && checks.is_empty()
+                        && !self.location.as_mut().is_some_and(proposal::Location::waiting) {
                         break;
                     }
                 }
@@ -929,6 +976,15 @@ impl Session {
                 Err("Could not read this conversation.".into())
             }
         }
+    }
+
+    async fn dispatch_command(&mut self, issued: u64, cmd: Cmd) -> bool {
+        if !self.check_archives().await {
+            return false;
+        }
+        self.issued = self.issued.min(issued);
+        self.command(cmd).await;
+        true
     }
 
     async fn command(&mut self, mut cmd: Cmd) {
@@ -997,9 +1053,14 @@ impl Session {
                 run_id,
                 next,
                 checkout,
+                selected,
+                ticket,
                 reply,
             } => {
-                let _ = reply.send(self.prepare_run(&run_id, *next, checkout).await);
+                let _ = reply.send(
+                    self.prepare_run(&run_id, *next, checkout, selected, ticket)
+                        .await,
+                );
             }
             Cmd::RunDirectory(end, reply) => {
                 let parts = &self.meta.timeline.parts;
@@ -1530,9 +1591,13 @@ impl Session {
         if !self.in_turn() {
             if self.open.is_empty() {
                 self.activity = None;
-            } else if self.activity.is_none() {
-                // A later background snapshot can resume work without a prompt.
-                self.activity = Some(weft_common::release::ACTIVITY.read().await);
+            } else {
+                // A background snapshot can resume work without a prompt.
+                // Even a brief resume invalidates an idle switch ticket.
+                self.location = None;
+                if self.activity.is_none() {
+                    self.activity = Some(weft_common::release::ACTIVITY.read().await);
+                }
             }
         }
         if self.in_turn() && self.persist().await {
@@ -1684,7 +1749,15 @@ impl Session {
         }
         self.state = state;
         self.notify_attention();
-        self.report();
+        if !completed
+            || stopped
+            || !self.meta.queue.is_empty()
+            || !self.open.is_empty()
+            || self.writable().is_err()
+        {
+            self.location = None;
+        }
+        self.report_with_location(self.location.as_ref().map(|l| l.request.clone()));
         if self.meta.timeline.ready_wake.is_some() {
             // The clock releases this exact entry only on a live Hub.
             let _ = self.shared.store.agenda.send(Some(self.id.clone()));
@@ -2273,6 +2346,10 @@ impl Session {
     }
 
     fn report(&mut self) {
+        self.report_with_location(None);
+    }
+
+    fn report_with_location(&mut self, location: Option<Arc<weft_proto::LocationRequest>>) {
         // Blocking background requests need a sidebar mark and a
         // notification. They do not make the foreground turn interruptible.
         let state = if !self.in_turn() && !self.blocking.is_empty() {
@@ -2284,11 +2361,12 @@ impl Session {
         let background = self.background();
         let question_seq = self.request_for_notice().map(|item| item.seq);
         let latest = (state, through, background, question_seq);
-        if self.reported == Some(latest) {
+        if self.reported == Some(latest) && location.is_none() {
             return;
         }
         self.reported = Some(latest);
         let _ = self.shared.status.send(Status {
+            location,
             events: (!self.storage_failed)
                 .then(|| self.meta.timeline.events.clone())
                 .flatten(),

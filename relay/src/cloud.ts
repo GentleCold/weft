@@ -2,11 +2,11 @@
 import { DurableObject } from "cloudflare:workers";
 import qr from "qrcode-generator";
 import type {
-  ClientToHub, CloudReply, CloudRequest, DaemonToHub, HubHandshake, HubToClient, HubToDaemon, Release, Session,
+  ClientToHub, CloudReply, CloudRequest, DaemonToHub, HubHandshake, HubToClient, HubToDaemon, Release, Session, ThreadRevision,
 } from "../../app/src/proto";
 import { PROTOCOL_VERSION } from "../../app/src/proto/constants";
 import { Access, verifyProof, verifySignature } from "./access";
-import { Catalog, type Hello } from "./catalog";
+import { Catalog, retired, type Hello, type Preparation } from "./catalog";
 import { Inbox } from "./inbox";
 import { relayRequest, Room } from "./index";
 import type { RouteChanges } from "./references";
@@ -78,6 +78,9 @@ interface Waiting {
   machine: string;
   session: Session;
   previous?: string;
+  existing?: boolean | ThreadRevision;
+  locationOnly?: boolean;
+  switchThrough?: number;
   expires: number;
   timer?: ReturnType<typeof setTimeout>;
   reply?: { client: WebSocket; request: string };
@@ -283,9 +286,13 @@ export class CloudHub extends DurableObject<Env> {
       exit: exit && exit.endpoint && !machine.endpoint.isolated && !exit.endpoint.isolated && this.access.find(exit.id)
         ? { machine_id: exit.id, endpoint: exit.endpoint } : null });
     if (!grantsOnly) {
-      const preparing = [...this.waiting.values()].filter((job) => job.previous && job.machine === id)
-        .map((job) => job.session.run_id);
-      send(socket, this.catalog.config(machine, preparing));
+      const jobs = [...this.waiting.values()].filter((job) => job.machine === id);
+      const preparing = jobs.filter((job) => job.previous).map((job) => job.session.run_id);
+      const reserved: [string, string][] = [];
+      for (const { existing, session } of jobs) {
+        if (existing && session.worktree) reserved.push([session.cwd, session.worktree]);
+      }
+      send(socket, this.catalog.config(machine, preparing, reserved));
     }
   }
 
@@ -578,6 +585,7 @@ export class CloudHub extends DurableObject<Env> {
     } catch (reason) {
       const why = reason instanceof Error && reason.message;
       error = why === "archive first" ? "Archive this thread before using --purge." :
+        why === "update daemon" ? "Update the target machine's Weft server before using --purge." :
         why === "stop running sessions" ? "Thread busy." :
         "Use an available child or a thread mentioned from here. Check its archive state and connection.";
     }
@@ -638,23 +646,7 @@ export class CloudHub extends DurableObject<Env> {
           this.configure(machine);
           return send(socket, { type: "session_created", request_id: m.request_id, session_id: session.id, error: null });
         }
-        const daemon = this.machine(machine);
-        if (!daemon || this.waiting.size >= 32) throw new Error("machine offline or busy");
-        // Git checkout alone can take three minutes, plus several
-        // metadata calls. Retain the destination across Worker restarts.
-        const previous = command.type === "prepare_run" ? command.run_id : undefined;
-        if (previous && [...this.waiting.values()].some((job) => job.session.id === session.id)) {
-          throw new Error("already switching");
-        }
-        this.track(id, { machine, session, previous, expires: Date.now() + 15 * 60_000,
-          reply: { client: socket, request: m.request_id } });
-        try {
-          await this.persistJobs();
-        } catch (error) {
-          this.untrack(id);
-          throw error;
-        }
-        return send(daemon, command);
+        return await this.prepare(machine, session, command, { client: socket, request: m.request_id });
       } catch {
         return send(socket, { type: "session_created", request_id: m.request_id, session_id: null,
           error: "check machine, preset and directory" });
@@ -708,6 +700,7 @@ export class CloudHub extends DurableObject<Env> {
         return send(socket, { type: "config_saved", request_id: m.request_id, error: null });
       } catch (error) {
         const reason = error instanceof Error && error.message === "stop running sessions" ? "busy" :
+          error instanceof Error && error.message === "update daemon" ? "update_daemon" :
           error instanceof Error && error.message === "in use" ? "in_use" : "changed";
         return send(socket, { type: "config_saved", request_id: m.request_id, error: reason });
       }
@@ -738,7 +731,43 @@ export class CloudHub extends DurableObject<Env> {
   private operations(excluding?: string) {
     // No CLI conversation id, command, token or WebSocket is persisted.
     return [...this.waiting].filter(([, job]) => job.machine !== excluding)
-      .map(([id, { machine, session, previous, expires }]) => [id, { machine, session, previous, expires }]);
+      .map(([id, { machine, session, previous, expires, existing, locationOnly, switchThrough }]) =>
+        [id, { machine, session, previous, expires, existing, locationOnly, switchThrough }]);
+  }
+
+  private async prepare(
+    machine: string, session: Session, command: Preparation, reply?: Waiting["reply"], switchThrough?: number,
+  ) {
+    const id = command.request_id;
+    const daemon = this.machine(machine);
+    if (!daemon) throw new Error("machine offline or busy");
+    // Git checkout alone can take three minutes, plus several
+    // metadata calls. Retain the destination across Worker restarts.
+    const previous = command.type === "prepare_run" ? command.run_id : undefined;
+    const prior = previous ? [...this.waiting].find(([, job]) => job.session.id === session.id) : undefined;
+    if (prior) {
+      // A later completed turn invalidates its predecessor's ticket.
+      // Never displace a client request or a replay of the same turn.
+      const job = prior[1];
+      if (switchThrough === undefined || job.switchThrough === undefined || !(switchThrough > job.switchThrough) ||
+          job.previous !== previous || job.machine !== machine) throw new Error("already switching");
+      this.untrack(prior[0]);
+    } else if (this.waiting.size >= 32) throw new Error("machine offline or busy");
+    const source = "existing" in command && command.existing;
+    const existing = source && ("id" in source ? source : true) || undefined;
+    // A tune can land while either a UI or CLI checkout is being verified.
+    const locationOnly = previous && this.catalog.sessions.get(session.id)?.effort === session.effort || undefined;
+    this.track(id, { machine, session, previous, existing, locationOnly, switchThrough,
+      expires: Date.now() + 15 * 60_000, reply });
+    try {
+      await this.persistJobs();
+    } catch (error) {
+      this.untrack(id);
+      if (prior) this.track(...prior);
+      throw error;
+    }
+    if (prior) this.configure(machine);
+    return send(daemon, command);
   }
 
   private persistJobs() {
@@ -761,7 +790,7 @@ export class CloudHub extends DurableObject<Env> {
     const job = this.waiting.get(id);
     this.cancelJob(id);
     await this.persistJobs();
-    if (job?.previous) this.configure(job.machine);
+    if (job?.previous || job?.existing) this.configure(job.machine);
   }
 
   private cancelJob(id: string) {
@@ -804,6 +833,14 @@ export class CloudHub extends DurableObject<Env> {
     }
     if (m.type === "session_status") {
       const next = await this.catalog.status(machine, m);
+      if (m.location && m.state === "idle" && !m.background && m.through !== null) {
+        try {
+          const { session, command } = this.catalog.relocate(machine, m.id, m.location, random());
+          await this.prepare(machine, session, command, undefined, m.through);
+        } catch {
+          // A newer turn, archive or concurrent switch wins. Never retry a move.
+        }
+      }
       if (next) {
         for (const id of this.catalog.references.listeners(m.id, this.catalog.machines)) {
           const socket = this.machine(id);
@@ -832,13 +869,13 @@ export class CloudHub extends DurableObject<Env> {
       // collision with another registration into a purge instruction.
       const existing = this.catalog.sessions.get(id);
       if (existing && this.catalog.owner(existing) !== machine) return;
-      if (existing || owner.purged.includes(id)) return this.configure(machine);
+      if (existing || retired(owner, id)) return this.configure(machine);
       if (this.catalog.projects.has(id) || this.catalog.presets.has(id) || this.catalog.machines.has(id) ||
           [...this.waiting.values()].some((job) => job.session.id === id)) return;
       const source = this.catalog.sessions.get(m.registration.source);
       const remote = m.registration.remote !== undefined;
       if (!remote && (source ? this.catalog.owner(source) !== machine :
-          !owner.purged.includes(m.registration.source))) return;
+          !retired(owner, m.registration.source))) return;
       const now = Date.now();
       let burst = this.registrations.get(machine);
       if (!burst || now - burst.since >= 60000) {
@@ -859,7 +896,7 @@ export class CloudHub extends DurableObject<Env> {
       }
       try {
         if (thread && source) await this.catalog.registerChild(machine, source, thread);
-        else await this.catalog.commit([{ ...owner, purged: [...owner.purged, id] }]);
+        else await this.catalog.commit([{ ...owner, rejected: [...(owner.rejected ?? []), id] }]);
       } catch {
         // If storage is unavailable, retry after reconnect. A transient
         // failure must never be treated as a definitive refusal.
@@ -907,13 +944,18 @@ export class CloudHub extends DurableObject<Env> {
       if (!m.cwd || typeof m.cwd !== "string" || m.cwd.length > 8192) error = "no worktree was made";
       else session.cwd = m.cwd;
     }
+    const donor = typeof job.existing === "object" ? job.existing : undefined;
+    if ((m.type === "run_prepared" || m.type === "worktree_made") && (m.restored || donor) &&
+        (!job.existing || !this.catalog.hasCheckoutBinding(session, donor))) {
+      error = "the shared checkout is no longer available";
+    }
     if (this.catalog.owner(session) !== machine || !this.catalog.projects.has(session.project_id)) {
       error = "session destination no longer exists";
     }
     if (!error) {
       try {
         if (copied) await this.catalog.commit([session]);
-        else await this.catalog.commitChoice(session);
+        else await this.catalog.commitChoice(session, { locationOnly: job.locationOnly, existing: !!job.existing });
       } catch (failure) {
         // A committed local copy can be replayed after reconnect.
         if (copied) this.machine(machine)?.close(1011, "copy registration unavailable");
@@ -921,7 +963,7 @@ export class CloudHub extends DurableObject<Env> {
       }
     }
     this.untrack(m.request_id);
-    if (!error || job.previous) this.configure(machine);
+    if (!error || job.previous || job.existing) this.configure(machine);
     if (reply) send(reply.client, { type: "session_created", request_id: reply.request,
       session_id: error ? null : session.id, error });
     await this.persistJobs();

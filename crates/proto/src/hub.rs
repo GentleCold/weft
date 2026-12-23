@@ -33,6 +33,33 @@ pub struct ThreadRevision {
     pub archive_seen: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ExistingWorktree {
+    pub branch: String,
+    pub stamp: String,
+}
+
+/// Reusing a discovered branch must fail closed on a Hub that only
+/// recognizes the thread revision form.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum WorktreeSource {
+    Thread(ThreadRevision),
+    Existing(ExistingWorktree),
+}
+
+/// One successful main turn can ask to move its own thread locally.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LocationRequest {
+    pub run_id: String,
+    #[ts(type = "number")]
+    pub archive_seen: u64,
+    pub project_id: String,
+    pub worktree: Option<String>,
+    pub stamp: Option<String>,
+    pub ticket: String,
+}
+
 /// The Hub checks the endpoints. Only the two daemons see the random
 /// prompt id and the exact selection that produced this scope digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -187,7 +214,7 @@ pub enum ClientToHub {
         #[ts(optional)]
         effort: Option<Effort>,
         worktree: Option<String>,
-        reuse: Option<ThreadRevision>,
+        reuse: Option<WorktreeSource>,
     },
     /// Move a thread at a turn boundary. Reuse names a thread on the
     /// destination project whose checkout should be shared.
@@ -205,7 +232,7 @@ pub enum ClientToHub {
         #[ts(optional)]
         effort: Option<Effort>,
         worktree: Option<String>,
-        reuse: Option<ThreadRevision>,
+        reuse: Option<WorktreeSource>,
     },
     /// Makes a new session of the same preset, in the same directory, that
     /// begins with a copy of session `id` as it stands. The two go their
@@ -487,12 +514,18 @@ pub enum DaemonToHub {
         clis: Vec<Cli>,
         workspace: String,
         version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        worktree_discovery: Option<bool>,
     },
     /// Published only after the relay accepts the listening socket.
     RelayReady {
         listening: bool,
     },
     SessionStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        location: Option<LocationRequest>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         events: Option<crate::EventMarks>,
@@ -519,6 +552,10 @@ pub enum DaemonToHub {
     RunPrepared {
         request_id: String,
         cwd: Option<String>,
+        /// A plain installation needs a live binding at publication.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        restored: Option<bool>,
     },
     /// The machine is updating and did not start this operation.
     Updating {
@@ -528,6 +565,10 @@ pub enum DaemonToHub {
     WorktreeMade {
         request_id: String,
         cwd: Option<String>,
+        /// A plain installation needs a live binding at publication.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        restored: Option<bool>,
     },
     /// The result of a copy or import.
     SessionCopied {
@@ -651,6 +692,12 @@ pub enum HubToDaemon {
         project_registration: bool,
         #[serde(default)]
         thread_deletion: bool,
+        #[serde(default)]
+        thread_switch: bool,
+        /// Branches reserved by pending checkout reuse, including after reconnect.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reserved_worktrees: Option<Vec<(String, String)>>,
         /// Include roots with independent CLI history and no Weft session.
         projects: Vec<crate::ProjectLocation>,
         sessions: Vec<SessionSpec>,
@@ -684,12 +731,24 @@ pub enum HubToDaemon {
         request_id: String,
         id: String,
         run_id: String,
-        next: SessionSpec,
+        next: Box<SessionSpec>,
         checkout: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        existing: Option<WorktreeSource>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        ticket: Option<String>,
     },
     /// Check out `branch` in a new worktree of the repository `cwd` is in.
     /// Answered with `WorktreeMade` carrying the same `request_id`.
     MakeWorktree {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        existing: Option<WorktreeSource>,
         request_id: String,
         cwd: String,
         branch: String,

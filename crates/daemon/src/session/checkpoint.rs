@@ -160,6 +160,7 @@ impl Session {
                 "Check disk space and restart the daemon before reopening this thread."
             })?;
         self.meta = next;
+        self.location = None;
         self.agent = None;
         retire.send(LinkAction::Retire);
         // Load the new tail only after the cut and its restored questions

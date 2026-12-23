@@ -356,7 +356,7 @@ impl Launch {
                 )
             })
             .unwrap_or_default();
-        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for projects, linked threads, messages and wakes. Resolve @{{machine:ID}} by exact ID in `weft machines`.{hint}{parent}",
+        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for projects, worktree switching, linked threads, messages and wakes. Resolve @{{machine:ID}} by exact ID in `weft machines`.{hint}{parent}",
             ticket.thread, self.cwd.display(), ticket.root)
     }
 

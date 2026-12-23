@@ -164,6 +164,24 @@ the provider's usage before manually repeating an uncertain request.
   mention of an archive remains read-only. The Hub checks the
   direction, both revisions and the current link again before committing.
   An archived child grants no access to its contents through the parent link.
+- A main turn may move only its own thread to a registered local project
+  or an existing branch under that repository's `.weft/worktrees`.
+  Discovery and reuse never create a checkout or install links.
+  Files-only transfers check a linked source against its registered
+  project. For plain folders from older installations the local operator
+  can confirm the exact path and directory identity with the daemon stopped.
+  This updates only the local receipt and never grants another machine access.
+  Automatic checkout removal requires Weft's private creation inventory.
+  The machine remembers private CLI paths relative to the repository
+  while a grouped checkout still exists, so removing it does not expose
+  those paths in a later Git export.
+  A restore assigns distinct local checkout names if two branches produce
+  the same directory name. The receiver still chooses the destination.
+  After Git reuse, project import or machine recovery, the Hub withholds
+  purge commands from daemons older than 0.1.33 because they cannot
+  distinguish manual checkouts, including those in a previous run.
+  Rejections of pending registrations remain separate so older daemons
+  can finish a failed creation without receiving historical deletions.
 - New managed Git worktrees may link individual missing project skills
   under `.agents/skills` and `.claude/skills`. Edits through those links
   change files in the project. Existing checkout entries take priority.

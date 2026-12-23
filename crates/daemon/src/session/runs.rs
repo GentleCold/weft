@@ -215,6 +215,8 @@ impl Session {
         current: &str,
         next: SessionSpec,
         checkout: bool,
+        selected: Option<crate::worktree::Selection>,
+        ticket: Option<String>,
     ) -> Result<String, String> {
         self.meta.timeline.ready()?;
         if self.in_turn()
@@ -227,7 +229,9 @@ impl Session {
         {
             return Err("finish the turn, questions and queue before switching".into());
         }
-        if !tokio::fs::metadata(crate::workspace::expand_home(&next.cwd))
+        if let Some(tree) = &selected {
+            tree.check_paths(&next.root, &next.cwd).await?;
+        } else if !tokio::fs::metadata(crate::workspace::expand_home(&next.cwd))
             .await
             .is_ok_and(|m| m.is_dir())
         {
@@ -246,6 +250,34 @@ impl Session {
         if self.meta.creation.is_some() {
             return Err("Thread registration is still pending.".into());
         }
+        if let Some(ticket) = ticket {
+            let location = self
+                .location
+                .as_ref()
+                .ok_or("The requesting turn expired.")?;
+            let request = &location.request;
+            if request.ticket != ticket
+                || request.run_id != current
+                || request.archive_seen != old.archive_revision
+                || request.project_id != next.project_id
+                || request.worktree != next.worktree
+            {
+                return Err("The requested location changed.".into());
+            }
+            if let Some(checkout) = &selected {
+                if checkout.directory != location.directory || checkout.restored() {
+                    return Err("The selected checkout changed.".into());
+                }
+            } else {
+                if next.worktree.is_some()
+                    || crate::worktree::choice_identity(&next.cwd).await? != location.directory
+                {
+                    return Err("The selected directory changed.".into());
+                }
+            }
+            self.location = None;
+        }
+        self.writable()?;
         let preset = config
             .presets
             .get(&old.preset_id)

@@ -14,10 +14,13 @@
     grid-area: 1 / 1;
   }
   .workbench[data-pane="list"] > :is(.panes, .panel),
-  .workbench[data-pane="chat"] > :is(.side, .panel),
-  .workbench[data-pane="panel"] > :is(.side, .panes) {
+  .workbench[data-pane="chat"] > .panel,
+  .workbench[data-pane="panel"] > .panes {
     display: none;
   }
+  /* Keep the virtual rows and scroll extent while reading a conversation. */
+  .workbench:not([data-pane="list"]) > .side { visibility: hidden; }
+  .side-list { overflow-anchor: none; }
   .panel {
     border-left: 0;
   }

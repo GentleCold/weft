@@ -71,6 +71,9 @@ pub struct Machine {
     pub online: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub worktree_discovery: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub endpoint: Option<Endpoint>,
     #[serde(default)]
     pub project_order: Vec<String>,
@@ -85,6 +88,15 @@ pub struct Machine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub thread_defaults: Option<Vec<crate::ThreadSelection>>,
+    /// A discovered checkout requires inventory-aware cleanup, even after a downgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guarded_cleanup: Option<bool>,
+    /// Rejected proposals were never live sessions. An older daemon
+    /// still needs this acknowledgment when historical purges are paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rejected: Option<Vec<String>>,
     #[serde(default)]
     pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,

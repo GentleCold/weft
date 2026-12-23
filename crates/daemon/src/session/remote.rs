@@ -26,6 +26,7 @@ pub struct Update {
 
 impl Session {
     pub(super) fn end_remote(&mut self) {
+        self.location_checks.clear();
         self.catalog_turn = None;
         self.remote_jobs.clear();
         if let Some(turn) = self.remote_turn.take() {

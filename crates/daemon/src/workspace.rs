@@ -144,6 +144,31 @@ fn digest(data: &[u8]) -> String {
     weft_common::relay::hex(&Sha256::digest(data))
 }
 
+// Sample unknown binary formats (archives, audio, office documents) on
+// the blocking reader. Keep DEFLATE when it saves appreciable bandwidth.
+fn raw_file(mime: &str, bytes: &[u8]) -> bool {
+    if bytes.len() < 512 << 10 {
+        return false;
+    }
+    match mime {
+        "video/mp4" | "video/webm" | "application/pdf" | "image/jpeg" | "image/png"
+        | "image/webp" | "image/gif" | "image/avif" => true,
+        "application/octet-stream" => {
+            use flate2::{write::DeflateEncoder, Compression};
+            use std::io::Write;
+            let mut sample = DeflateEncoder::new(std::io::sink(), Compression::fast());
+            const PART: usize = 8192;
+            for at in [0, bytes.len() / 2, bytes.len() - PART] {
+                if sample.write_all(&bytes[at..at + PART]).is_err() {
+                    return false;
+                }
+            }
+            sample.try_finish().is_ok() && sample.total_out() >= (3 * PART * 9 / 10) as u64
+        }
+        _ => false,
+    }
+}
+
 /// A cached file can be displayed immediately. Confirm its exact bytes
 /// even for same-size replacements with an unchanged modification time.
 pub async fn read_file(
@@ -188,12 +213,7 @@ pub async fn read_file(
                 }
             });
             let changed = known.as_ref() != Some(&hash);
-            // Video codecs and most PDF streams already compress their output.
-            // Keep DEFLATE for other formats such as XML and raw bitmaps.
-            let raw = changed
-                && binary
-                && bytes.len() >= 512 << 10
-                && (mime.starts_with("video/") || mime == "application/pdf");
+            let raw = changed && binary && raw_file(mime, &bytes);
             reply = Reply::File {
                 path: path.to_string_lossy().into_owned(),
                 mime: mime.to_owned(),
@@ -563,7 +583,7 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
     // One blocking job, no per-file Git process or background download
     // of patches. The viewer still verifies the full patch when opened.
     let files = tokio::task::spawn_blocking(move || {
-        let root = Path::new(root.strip_suffix('\n').unwrap_or(&root));
+        let root = Path::new(git_line(&root));
         let mut budget = 8 * 1024 * 1024;
         let mut buffer = Vec::new();
         files
@@ -832,7 +852,7 @@ pub async fn git_diff(
     // `git status` names files from the top of the checkout, which `cwd`
     // may be below.
     let top = git(cwd, &["rev-parse", "--show-toplevel"], GIT_LIMIT).await?;
-    let top = Path::new(top.strip_suffix('\n').unwrap_or(&top));
+    let top = Path::new(git_line(&top));
     check_path(path)?;
     if let Some(base) = base {
         let patch = review::diff(top, base, commit.ok_or("missing commit")?, Some(path)).await?;
@@ -1072,6 +1092,15 @@ pub fn mime_of(path: &Path) -> Option<&'static str> {
         "webm" => "video/webm",
         _ => return None,
     })
+}
+
+/// Git paths can end in spaces or tabs. Only remove the output terminator.
+pub(crate) fn git_line(value: &str) -> &str {
+    #[cfg(windows)]
+    if let Some(line) = value.strip_suffix("\r\n") {
+        return line;
+    }
+    value.strip_suffix('\n').unwrap_or(value)
 }
 
 /// Runs git in `cwd` for at most `limit` and returns what it printed. A diff
@@ -1328,7 +1357,17 @@ async fn binary_reads_are_opt_in_and_respect_digests_and_size_limits() {
         matches!(read_file(dir.path(), "art.svg", None, true).await.unwrap(),
         Reply::File { data: Some(_), bytes, .. } if bytes.is_empty())
     );
-    for (name, expected) in [("test.MP4", "video/mp4"), ("pages.PDF", "application/pdf")] {
+    assert!(!raw_file("application/octet-stream", &sample));
+    let mut noise = sample.clone();
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut noise).unwrap();
+    assert!(raw_file("application/octet-stream", &noise));
+    for (name, expected) in [
+        ("test.MP4", "video/mp4"),
+        ("pages.PDF", "application/pdf"),
+        ("art.PNG", "image/png"),
+        ("photo.jpg", "image/jpeg"),
+        ("art.webp", "image/webp"),
+    ] {
         let path = dir.path().join(name);
         std::fs::write(&path, &sample).unwrap();
         let read = |known, binary| read_file(dir.path(), name, known, binary);

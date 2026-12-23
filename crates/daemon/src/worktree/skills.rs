@@ -82,12 +82,12 @@ pub(super) async fn install(project: &Path, top: &Path, prefix: &Path) -> anyhow
             }
         }
     }
-    if !added.links.is_empty() || !added.folders.is_empty() {
-        use tokio::io::AsyncWriteExt;
-        let path = inventory(top).await.map_err(anyhow::Error::msg)?;
-        let mut file = fs::File::create_new(path).await?;
-        file.write_all(&serde_json::to_vec(&added)?).await?;
-    }
+    // Even an empty inventory distinguishes a checkout created here from
+    // one made by hand and later discovered through Git.
+    use tokio::io::AsyncWriteExt;
+    let path = inventory(top).await.map_err(anyhow::Error::msg)?;
+    let mut file = fs::File::create_new(path).await?;
+    file.write_all(&serde_json::to_vec(&added)?).await?;
     Ok(())
 }
 
@@ -96,7 +96,6 @@ pub(super) async fn install(project: &Path, top: &Path, prefix: &Path) -> anyhow
 pub(super) async fn detach(top: &Path, tracked: &str) -> anyhow::Result<Vec<PathBuf>> {
     let path = inventory(top).await.map_err(anyhow::Error::msg)?;
     match fs::symlink_metadata(&path).await {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Ok(meta) if meta.is_file() && !crate::workspace::linked(&meta) => {}
         _ => anyhow::bail!("invalid skill inventory"),
     }
@@ -228,20 +227,20 @@ mod tests {
             "updated"
         );
         fs::write(dir.join("keep"), "dirty").await.unwrap();
-        remove(dir.clone(), "topic/test".into(), vec![]).await;
+        remove(dir.clone(), "topic/test".into(), &Default::default()).await;
         assert!(top.join(extra).is_symlink() && dir.join("keep").exists());
         assert!(top.join(shared).is_symlink());
         fs::remove_file(dir.join("keep")).await.unwrap();
         let replacement = top.join(shared);
         crate::agent::skills::unlink(&replacement).unwrap();
         fs::write(&replacement, "local changes").await.unwrap();
-        remove(dir.clone(), "topic/test".into(), vec![]).await;
+        remove(dir.clone(), "topic/test".into(), &Default::default()).await;
         assert_eq!(
             fs::read_to_string(&replacement).await.unwrap(),
             "local changes"
         );
         fs::remove_file(replacement).await.unwrap();
-        remove(dir.clone(), "topic/test".into(), vec![]).await;
+        remove(dir.clone(), "topic/test".into(), &Default::default()).await;
         assert!(!top.exists());
         assert!(root.join(extra).exists());
     }

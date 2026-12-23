@@ -468,6 +468,9 @@ pub struct QuotaWindow {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
+    Worktrees {
+        project_id: String,
+    },
     #[ts(skip)]
     #[serde(rename = "notes")]
     Retired,
@@ -519,6 +522,9 @@ pub enum MachineQuery {
         cli: Cli,
         project_id: Option<String>,
         worktree_session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        checkout: Option<crate::ExistingWorktree>,
     },
     Harness {
         cli: Cli,
@@ -793,8 +799,21 @@ pub struct MemoryFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct GitWorktree {
+    pub root: String,
+    pub stamp: String,
+    pub branch: String,
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    Worktrees {
+        entries: Vec<GitWorktree>,
+        /// Existing bound directories restored without Git metadata.
+        restored: Vec<GitWorktree>,
+    },
     Stashes {
         entries: Vec<StashPreview>,
     },

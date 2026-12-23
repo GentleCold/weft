@@ -16,7 +16,6 @@ use weft_proto::{Cli, DaemonToHub, HubToDaemon, SessionState, PROTOCOL_VERSION};
 use crate::node::Node;
 use crate::session::Status;
 use crate::store::Target;
-use crate::worktree;
 
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// The hub answers every ping, so this much silence means the link is dead.
@@ -38,6 +37,13 @@ pub struct Identity {
 // The Hub deduplicates results by its random request id.
 type Activity = tokio::sync::RwLockReadGuard<'static, ()>;
 type Answer = (DaemonToHub, Option<Activity>);
+
+fn destination(result: Result<(String, bool), String>) -> (Option<String>, Option<bool>) {
+    match result {
+        Ok((cwd, restored)) => (Some(cwd), restored.then_some(true)),
+        Err(_) => (None, None),
+    }
+}
 
 // Acquire before spawning. An updater that has committed to a restart
 // cannot run a new checkout or copy, even if it is still connected.
@@ -148,6 +154,7 @@ async fn connection(
         clis: identity.clis.clone(),
         workspace: identity.workspace.clone(),
         version: VERSION.to_string(),
+        worktree_discovery: Some(true),
     };
     identity.access.identify(&mut wire, frame(&hello)?).await?;
 
@@ -325,18 +332,19 @@ async fn connection(
                             last.retain(|id, _| config.sessions.contains_key(id));
                             for id in ids {
                                 // A session that has not reported is not running.
-                                let report = match last.get(&id) {
-                                    Some(report) => status_frame(report)?,
-                                    None => frame(&DaemonToHub::SessionStatus {
+                                if let Some(report) = last.get_mut(&id) {
+                                    send_status(&mut wire.tx, report).await?;
+                                } else {
+                                    wire.tx.send(&frame(&DaemonToHub::SessionStatus {
+                                        location: None,
                                         events: outcomes.get(&id).cloned(),
                                         id,
                                         state: SessionState::Idle,
                                         background: false,
                                         through: None,
                                         question_seq: None,
-                                    })?,
-                                };
-                                wire.tx.send(&report).await?;
+                                    })?).await?;
+                                }
                             }
                         }
                         HubToDaemon::ConfirmDeletion { request_id, challenge } => {
@@ -371,18 +379,21 @@ async fn connection(
                                 let _ = control.outgoing.send(DaemonToHub::RemoteDirectory { job, challenge, directory });
                             });
                         }
-                        HubToDaemon::PrepareRun { request_id, id, run_id, next, checkout } => {
+                        HubToDaemon::PrepareRun { request_id, id, run_id, next, checkout, existing, ticket } => {
                             node.config().preparing.lock().unwrap().insert(next.run_id.clone());
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
-                                let cwd = node.prepare_run(&id, &run_id, next, checkout).await.ok();
-                                DaemonToHub::RunPrepared { request_id, cwd }
+                                let (cwd, restored) = destination(node.prepare_run(&id, &run_id, *next, checkout,
+                                    existing, ticket).await);
+                                DaemonToHub::RunPrepared { request_id, cwd, restored }
                             });
                         }
-                        HubToDaemon::MakeWorktree { request_id, cwd, branch } => {
+                        HubToDaemon::MakeWorktree { request_id, project_id, cwd, branch, existing } => {
+                            let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
-                                let cwd = worktree::prepare(&cwd, &branch).await.ok();
-                                DaemonToHub::WorktreeMade { request_id, cwd }
+                                let (cwd, restored) = destination(node.make_worktree(project_id.as_deref().unwrap_or_default(),
+                                    &cwd, &branch, existing.as_ref()).await);
+                                DaemonToHub::WorktreeMade { request_id, cwd, restored }
                             });
                         }
                         HubToDaemon::DiscardCopy { request_id, target } => {
@@ -446,9 +457,9 @@ async fn connection(
                     answers.pending = None;
                 }
                 Some(report) = status.recv() => {
-                    let latest = last.entry(report.id.clone()).insert_entry(report);
+                    let mut latest = last.entry(report.id.clone()).insert_entry(report);
                     if synced {
-                        wire.tx.send(&status_frame(latest.get())?).await?;
+                        send_status(&mut wire.tx, latest.get_mut()).await?;
                     }
                 }
                 _ = ping.tick() => {
@@ -466,15 +477,20 @@ async fn connection(
     }
 }
 
-fn status_frame(report: &Status) -> anyhow::Result<String> {
-    frame(&DaemonToHub::SessionStatus {
+async fn send_status(tx: &mut relay::ControlWriter, report: &mut Status) -> anyhow::Result<()> {
+    let text = frame(&DaemonToHub::SessionStatus {
+        location: report.location.as_deref().cloned(),
         id: report.id.clone(),
         events: report.events.clone(),
         state: report.state,
         background: report.background,
         through: Some(report.through),
         question_seq: report.question_seq,
-    })
+    })?;
+    // Reconnect replays this status if the write fails or is cancelled.
+    tx.send(&text).await?;
+    report.location = None;
+    Ok(())
 }
 
 fn frame(message: &DaemonToHub) -> anyhow::Result<String> {

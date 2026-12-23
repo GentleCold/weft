@@ -263,6 +263,7 @@ test("full recovery validates and preserves ranked pins, including backups witho
       await assert.rejects(restore(invalid));
     }
     await restore(pin_order);
+    assert.equal(hub.machines.get(machine).guarded_cleanup, true);
     assert.deepEqual(records.get(machine).pin_order, pin_order ?? []);
     assert.deepEqual(hub.machines.get(machine).pin_order, pin_order ?? []);
   }
@@ -386,7 +387,7 @@ test("client choices commit with the thread and stay scoped to one machine and h
   await hub.commitChoice(claude);
   assert.deepEqual(defaults().map(c => [c.preset_id, c.provider_id]), [[other, undefined], [preset, provider_id]]);
   assert.deepEqual(defaults(), records.get(machine).thread_defaults);
-  assert.equal(hub.config({ id: "1".repeat(32) }, []).thread_defaults, undefined);
+  assert.equal(hub.config({ id: "1".repeat(32), purged: [] }, []).thread_defaults, undefined);
   await hub.commitChoice({ ...codex, run_id: "0".repeat(32) });
   const child = { ...create(preset), model: "temporary" };
   await hub.commit([child]);
@@ -749,4 +750,175 @@ test("only a committed outgoing mention counts and restoring invalidates deletio
   await hub.update(change({ target: archived, scope: fresh.scope }));
   assert.throws(() => change({ target: archived, purge: true }));
   assert.throws(() => change({ target: archived, scope: fresh.scope, purge: true }));
+});
+
+test("Git discovery opens a branch without requesting a new checkout or needing a donor thread", () => {
+  const { hub, machine, project, preset, parent } = catalog();
+  const host = hub.machines.get(machine);
+  const create = { type: "create_session", preset_id: preset, project_id: project, model: "sample",
+    worktree: null, reuse: { branch: "feat/test", stamp: "a".repeat(32) } };
+  assert.ok(hub.snapshot().features.includes("worktree_discovery"));
+  host.version = "0.1.32";
+  assert.throws(() => hub.start(create, "request"));
+  host.worktree_discovery = true;
+  assert.throws(() => hub.start({ ...create, worktree: "new" }, "request"));
+  assert.throws(() => hub.start({ ...create, reuse: { ...create.reuse, branch: "" } }, "request"));
+  assert.throws(() => hub.start({ ...create, reuse: { branch: "feat/test" } }, "request"));
+  assert.deepEqual(hub.start(create, "request").command, {
+    type: "make_worktree", request_id: "request", project_id: project, branch: "feat/test", cwd: parent.cwd, existing: create.reuse,
+  });
+  const edit = { ...create, type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  const change = hub.start(edit, "request");
+  assert.deepEqual(change.command.existing, create.reuse);
+  assert.equal(change.command.checkout, false);
+  assert.equal(change.command.next.worktree, "feat/test");
+  assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
+});
+
+test("legacy cross-thread choices use discovery when available and retain the donor revision", () => {
+  const { hub, machine, project, preset, parent } = catalog();
+  const donor = { ...parent, id: "f".repeat(32), worktree: "topic", cwd: "/example/.weft/worktrees/topic" };
+  const reuse = { id: donor.id, run_id: donor.run_id, archive_seen: 0 };
+  hub.sessions.set(donor.id, donor);
+  const create = { type: "create_session", preset_id: preset, project_id: project, model: "sample",
+    worktree: null, reuse };
+  assert.equal(hub.start(create, "request").command, null);
+  hub.machines.get(machine).worktree_discovery = true;
+  const edit = { ...create, type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  for (const request of [create, edit]) {
+    const { command, session } = hub.start(request, "request");
+    assert.deepEqual(command.existing, reuse);
+    assert.equal(session.cwd, parent.cwd);
+    assert.equal(session.worktree, donor.worktree);
+  }
+  assert.equal(hub.start({ ...edit, ...reuse }, "request").command.existing, undefined);
+  assert.ok(hub.hasCheckoutBinding(donor, reuse));
+  hub.sessions.set(donor.id, { ...donor, run_id: "e".repeat(32) });
+  assert.ok(!hub.hasCheckoutBinding(donor, reuse));
+});
+
+test("Windows donor validation accepts Git separators and preserves component case", () => {
+  const { hub, machine, parent } = catalog();
+  const donor = { ...parent, cwd: "C:/repo/.weft\\worktrees\\Topic", worktree: "topic" };
+  const reuse = { id: donor.id, run_id: donor.run_id, archive_seen: 0 };
+  const target = { ...donor, cwd: "C:/repo/.weft/worktrees/Topic" };
+  hub.sessions.set(donor.id, donor);
+  assert.ok(!hub.hasCheckoutBinding(target, reuse));
+  hub.machines.get(machine).os = "windows";
+  assert.ok(hub.hasCheckoutBinding(target, reuse));
+  assert.ok(!hub.hasCheckoutBinding({ ...target, cwd: target.cwd.toLowerCase() }, reuse));
+});
+
+test("a restored checkout still needs a live binding when preparation completes", () => {
+  const { hub, parent } = catalog();
+  const tree = { ...parent, worktree: "draft", cwd: "/example/.weft/worktrees/draft" };
+  const target = { ...tree, id: "b".repeat(32) };
+  const bound = (changes) => {
+    hub.sessions.set(parent.id, { ...tree, ...changes });
+    return hub.hasCheckoutBinding(target);
+  };
+  assert.equal(bound({}), true);
+  for (const change of [{ archived: "old" }, { needs_access: true }, { cwd: "/other" },
+    { project_id: "other" }, { worktree: "renamed" }]) assert.equal(bound(change), false);
+});
+
+test("project imports bind shared checkouts to one validated location", async () => {
+  const { hub, machine, parent, project, preset } = catalog();
+  hub.machines.get(machine).project_order = [];
+  hub.sessions.clear();
+  hub.projects.clear();
+  const space = { machine_id: machine, order: [],
+    projects: [{ id: project, name: "Example", cwd: "/example", created_at: 1 }],
+    presets: [{ ...hub.presets.get(preset), created_at: 1 }],
+    sessions: [{ ...parent, worktree: "topic/a", cwd: "/example/.weft/worktrees/elsewhere",
+      forked_from: null, created_at: 1, updated_at: 1 }] };
+  const install = () => hub.restore({ type: "import_project", source: "1".repeat(32), space }, true);
+  await assert.rejects(install());
+  const { createHash } = await import("node:crypto");
+  space.sessions[0].cwd = "/example/.weft/worktrees/weft-" + createHash("sha256").update("topic/a").digest("hex");
+  const shared = { ...space.sessions[0], id: "e".repeat(32), worktree: "old" };
+  const moved = { ...space.sessions[0], id: "f".repeat(32), cwd: shared.cwd + "-2" };
+  space.sessions.push(shared, moved);
+  await assert.rejects(hub.restore({ type: "import_project", source: "1".repeat(32),
+    space: { ...space, sessions: [{ ...space.sessions[0], cwd: shared.cwd + "-3" }] } }, true));
+  await install();
+  assert.equal(hub.machines.get(machine).guarded_cleanup, true);
+  assert.equal(hub.sessions.get(parent.id).cwd, space.sessions[0].cwd);
+  assert.equal(hub.sessions.get(shared.id).cwd, space.sessions[0].cwd);
+  assert.equal(hub.sessions.get(moved.id).cwd, moved.cwd);
+});
+
+test("index recovery keeps cleanup protection on the replacement machine", async () => {
+  const { hub, machine, project, parent, preset } = catalog();
+  const replacement = "1".repeat(32);
+  const old = hub.machines.get(machine);
+  old.guarded_cleanup = true;
+  hub.detach(machine).apply();
+  hub.machines.set(replacement, { id: replacement, online: true, endpoint: {}, clis: ["codex"], purged: [] });
+  const space = { machine_id: replacement, order: [],
+    projects: [{ id: project, name: "Example", cwd: parent.cwd, created_at: 1 }],
+    presets: [{ ...hub.presets.get(preset), created_at: 1 }],
+    sessions: [{ ...parent, forked_from: null, created_at: 1, updated_at: 1 }] };
+  await hub.restore({ type: "restore_space", replaces: machine, index_only: true, space }, true);
+  assert.equal(hub.machines.get(replacement).guarded_cleanup, true);
+});
+
+test("a downgraded daemon cannot purge manually created checkouts", async () => {
+  const { hub, machine, project, parent } = catalog();
+  const move = { project_id: project, worktree: "manual", ticket: "e".repeat(32), stamp: "b".repeat(32),
+    run_id: parent.run_id, archive_seen: 0 };
+  const { session } = hub.relocate(machine, parent.id, move, "request");
+  await hub.commitChoice(session, { locationOnly: true, existing: true });
+  const host = hub.machines.get(machine);
+  const stamp = "f".repeat(32);
+  const remove = { type: "delete_archived", id: parent.id, stamp };
+  hub.sessions.get(parent.id).archived = stamp;
+  host.version = "0.1.32";
+  host.purged = ["9".repeat(32)];
+  host.rejected = ["8".repeat(32)];
+  assert.deepEqual(hub.config(host, []).purged, host.rejected);
+  assert.throws(() => hub.archiveTarget(remove), /update daemon/);
+  host.worktree_discovery = true;
+  assert.deepEqual(hub.config(host, []).purged, [...host.purged, ...host.rejected]);
+  assert.equal(hub.archiveTarget(remove).session.id, parent.id);
+});
+
+test("a location-only request preserves a tune made while the daemon checks Git", async () => {
+  const { hub, machine, project, parent } = catalog();
+  const revision = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  const { session } = hub.relocate(machine, parent.id, {
+    ...revision, project_id: project, worktree: "topic/a", ticket: "e".repeat(32), stamp: "b".repeat(32),
+  }, "request");
+  await hub.update({ type: "tune_session", ...revision, effort: "high" });
+  await hub.commitChoice(session, { locationOnly: true });
+  assert.equal(hub.sessions.get(parent.id).effort, "high");
+  assert.equal(hub.sessions.get(parent.id).worktree, "topic/a");
+});
+
+test("turn-end location changes preserve the current selection and require the owning idle revision", () => {
+  const { hub, machine, project, parent } = catalog();
+  const move = { project_id: project, worktree: "topic/a", ticket: "e".repeat(32), stamp: "b".repeat(32),
+    run_id: parent.run_id, archive_seen: 0 };
+  const change = (patch = {}) => hub.relocate(machine, parent.id, { ...move, ...patch }, "request");
+  const { session, command } = change();
+  assert.deepEqual(session, { ...parent, run_id: session.run_id, worktree: move.worktree });
+  assert.notEqual(session.run_id, parent.run_id);
+  assert.equal(command.ticket, move.ticket);
+  assert.equal(command.checkout, false);
+  assert.deepEqual(command.existing, { branch: move.worktree, stamp: move.stamp });
+  assert.throws(() => change({ stamp: null }));
+  assert.throws(() => hub.relocate("f".repeat(32), parent.id, move, "request"));
+  assert.throws(() => change({ archive_seen: 1 }));
+  assert.throws(() => change({ run_id: "f".repeat(32) }));
+  assert.throws(() => change({ worktree: null }));
+  const other = "1".repeat(32);
+  hub.projects.set(other, { id: other, machine_id: "2".repeat(32), cwd: "/other" });
+  assert.throws(() => change({ project_id: other }));
+  hub.projects.get(other).machine_id = machine;
+  assert.equal(change({ project_id: other, worktree: null }).session.cwd, "/other");
+  for (const patch of [{ state: "running" }, { state: "needs_input" }, { background: true },
+    { archived: "old" }, { needs_access: true }]) {
+    hub.sessions.set(parent.id, { ...parent, ...patch });
+    assert.throws(() => change());
+  }
 });

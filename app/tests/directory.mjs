@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { directory, lineage, orderedPins, pinOrders, updatePins } from "../src/lib/directory.ts";
+import { checkoutKey } from "../src/lib/paths.ts";
+
+test("Git and Windows restore paths identify the same checkout without folding directory names", () => {
+  assert.equal(checkoutKey(String.raw`\\?\C:\repo\.weft\worktrees\topic`), checkoutKey("c:/repo/.weft/worktrees/topic"));
+  assert.equal(checkoutKey(String.raw`\\?\UNC\host\share\repo`), checkoutKey("//host/share/repo"));
+  assert.notEqual(checkoutKey("C:/repo/A"), checkoutKey("C:/repo/a"));
+  assert.notEqual(checkoutKey("/repo/a\\b"), checkoutKey("/repo/a/b"));
+});
 
 const thread = (id, project_id, created_at, pinned = true) => ({
   id, project_id, created_at, updated_at: created_at, title: "Notes", pinned, archived: null,

@@ -19,7 +19,7 @@ import {
 } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import {
-  allPanes, browseMachine, browsingMachine, confirm, dialog, fold, hasSessionWork, isFolded, narrow, opened, pane,
+  allPanes, browseMachine, browsingMachine, confirm, dialog, fold, hasSessionWork, isFolded, narrow, opened,
   rail, restoreViewer, select, selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
 } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
@@ -99,7 +99,9 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   // virtual group during a reorder must not scroll away from the grip.
   createEffect(() => {
     if (browsing() || dialog()?.kind === "shared") return null;
-    if (narrow() ? pane() !== "list" : sidebarHidden() && !rail()) return;
+    // Returning to the phone list should keep the reading position even
+    // if new activity has moved the open thread to the top.
+    if (narrow() || sidebarHidden() && !rail()) return;
     const thread = sessionOf(focus());
     if (!thread || thread.archived) return;
     if (thread.pinned || (activeProject()?.machine_id === machineId() && !isFolded(thread.project_id))) {

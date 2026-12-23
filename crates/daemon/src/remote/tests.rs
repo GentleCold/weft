@@ -163,6 +163,12 @@ fn local_and_remote_proposals_require_explicit_argument_boundaries() {
     assert_eq!(argv, ["tool", "a b", "--turn", "unchanged"]);
     assert!(parse(&["exec", "machine", "tool"]).is_err());
     assert!(parse(&["machines"]).is_ok());
+    assert!(parse(&["switch"]).is_err());
+    assert!(parse(&["switch", "--project", "Demo", "--list"]).is_ok());
+    assert!(parse(&["switch", "--worktree", "feat/test"]).is_ok());
+    assert!(parse(&["switch", "--root"]).is_ok());
+    assert!(parse(&["switch", "--root", "--worktree", "feat/test"]).is_err());
+    assert!(parse(&["switch", "--project", "Demo", "--machine", "remote"]).is_err());
     assert!(parse(&["delete"]).is_err());
     assert!(parse(&["delete", "target", "extra"]).is_err());
     for purge in [false, true] {

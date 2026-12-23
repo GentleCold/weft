@@ -15,7 +15,9 @@ pub(crate) async fn read(
     config: &crate::session::Config,
     project: Option<&str>,
     worktree: Option<&str>,
+    checkout: Option<&weft_proto::ExistingWorktree>,
 ) -> anyhow::Result<Vec<QuotaWindow>> {
+    ensure!(checkout.is_none() || project.is_some() && worktree.is_none());
     let _active = weft_common::release::ACTIVITY.try_read()?;
     tokio::time::timeout(Duration::from_secs(15), async {
         let dir = tempfile::tempdir()?;
@@ -38,6 +40,7 @@ pub(crate) async fn read(
                     Default::default(),
                 ),
                 (Some(id), tree) => {
+                    let resolved;
                     let path = if let Some(thread) = tree {
                         let spec = config
                             .available_session(thread, true)
@@ -45,12 +48,26 @@ pub(crate) async fn read(
                         ensure!(spec.project_id == id && spec.worktree.is_some());
                         &spec.cwd
                     } else {
-                        &config
+                        let project = config
                             .projects
                             .iter()
                             .find(|p| p.id == id)
-                            .context("unknown project")?
-                            .cwd
+                            .context("unknown project")?;
+                        if let Some(tree) = checkout {
+                            resolved = crate::worktree::selected(
+                                project,
+                                config,
+                                &weft_proto::WorktreeSource::Existing(tree.clone()),
+                                &tree.branch,
+                            )
+                            .await
+                            .map_err(anyhow::Error::msg)?
+                            .0
+                            .cwd;
+                            &resolved
+                        } else {
+                            &project.cwd
+                        }
                     };
                     let cwd = crate::workspace::expand_home(path);
                     let env = config

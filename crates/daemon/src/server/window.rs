@@ -278,6 +278,7 @@ struct Pace {
     fastest: Option<Duration>,
     extra: usize,
     rate: Sample,
+    fast_file: bool,
     idle_since: Option<Instant>,
 }
 
@@ -335,6 +336,7 @@ impl Pace {
             .is_some_and(|last| now.duration_since(last) >= Duration::from_secs(20))
         {
             self.fastest = None;
+            self.fast_file = false;
             self.target = None;
             self.extra -= credits.forget_permits(self.extra);
         }
@@ -356,6 +358,9 @@ impl Pace {
                 self.rate
                     .record(send, ack, bytes, self.target.unwrap_or(START), lag)
             {
+                // At the packet ceiling an estimate twice that size signals
+                // spare capacity. Grow the flight only on a responsive link.
+                self.fast_file = raw && size >= 2 * WIRE;
                 self.target = Some(size.clamp(1024, WIRE));
             }
         }
@@ -374,8 +379,16 @@ impl Pace {
         } else {
             (base.as_micros() / BLOCK_US) as usize
         };
-        let desired = target.min((512 << 10) / size).clamp(CREDITS, MAX_CREDITS);
         let credits = CREDITS + self.extra;
+        let budget = if !raw || !self.fast_file || lag >= 2 * BLOCK_US {
+            512 << 10
+        } else if lag >= BLOCK_US {
+            // Hold steady while extra blocks have filled the pipe.
+            credits * size
+        } else {
+            1 << 20
+        };
+        let desired = target.min(budget / size).clamp(CREDITS, MAX_CREDITS);
         if self.extra > 0 && (credits > desired || lag > 9 * BLOCK_US) {
             self.extra -= 1;
             0
@@ -520,15 +533,21 @@ mod tests {
             ..Pace::default()
         };
         for raw in [true, false] {
-            for _ in 0..16 {
+            // First drain blocks already in flight, then measure a full
+            // window of the new traffic class.
+            for _ in 0..2 * MAX_CREDITS {
                 while pace.pending.len() < CREDITS + pace.extra {
                     pace.pending.push_back((now, WIRE, raw));
                 }
-                now += Duration::from_millis(10);
+                now += Duration::from_millis(if raw { 4 } else { 10 });
                 pace.received(now);
-                assert!((CREDITS + pace.extra) * WIRE <= 512 << 10);
+                assert!((CREDITS + pace.extra) * WIRE <= 1 << 20);
             }
-            assert_eq!(pace.extra > 0, raw);
+            if raw {
+                assert!((CREDITS + pace.extra) * WIRE > 512 << 10);
+            } else {
+                assert_eq!(pace.extra, 0);
+            }
         }
     }
 

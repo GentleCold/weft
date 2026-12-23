@@ -29,6 +29,7 @@ impl Session {
         }
         let archived = config.archived_since(&self.id, self.issued);
         if archived {
+            self.location = None;
             self.cancel_execution().await;
             self.notify_attention();
             self.report();

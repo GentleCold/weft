@@ -10,7 +10,11 @@
 }
 .document-controls button:disabled { opacity: .4; }
 .document-controls button:not(.icon-btn) { width: 48px; padding: 2px; font-family: var(--mono); color: var(--link); }
-.document-controls input { width: 4em; padding: 2px; font-family: var(--mono); text-align: center; background: var(--tint); }
+.document-controls input[type="text"] {
+  width: 4em; min-width: 0; padding: 2px; border: 0;
+  font-family: var(--mono); text-align: center; background: var(--tint);
+}
+.document-controls input[type="text"]:focus { box-shadow: inset 0 0 0 1px var(--link); }
 .document-controls span { white-space: nowrap; }
 .document-controls .document-runtime { flex: 1; padding-left: 5px; font: 12px var(--sans); color: var(--muted); }
 .document-controls button.document-run { font: 600 13px var(--sans); }
@@ -20,7 +24,7 @@
   .document-controls:has(button) small { display: none; }
   .document-controls { justify-content: safe center; }
   .document-controls .icon-btn { width: 34px; min-height: 40px; }
-  .document-controls input { font-size: 16px; width: 3em; }
+  .document-controls input[type="text"] { font-size: 16px; width: 3em; }
 }
 @media (hover: hover) {
   .document-controls button:enabled:hover, .document-tabs button:hover { background: var(--hl-soft); }

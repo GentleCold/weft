@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, RwLock};
 use weft_proto::{Item, MachineQuery, Query, Reply, SessionSpec, Transfer};
 
 use crate::agent;
@@ -35,6 +35,23 @@ pub struct Node {
     /// Running session tasks. A task ends on its own when idle, so an entry
     /// may be closed; it is replaced on next use.
     live: Mutex<HashMap<String, session::Task>>,
+    checkouts: Mutex<HashMap<PathBuf, Weak<RwLock<()>>>>,
+    retired: Mutex<HashSet<(String, String)>>,
+    cleanup: tokio::sync::Notify,
+}
+
+type Records = HashMap<String, SessionSpec>;
+const FORMAT: u64 = 1;
+
+fn journal(data: &std::path::Path, room: &str) -> PathBuf {
+    data.join(format!("sessions-{room}.json"))
+}
+
+pub(crate) fn recorded_sessions(data: &std::path::Path, room: &str) -> anyhow::Result<Records> {
+    let (version, sessions): (u64, Records) =
+        serde_json::from_slice(&std::fs::read(journal(data, room))?)?;
+    anyhow::ensure!(version == FORMAT, "unrecognized session journal");
+    Ok(sessions)
 }
 
 impl Node {
@@ -65,6 +82,9 @@ impl Node {
             terminals: Arc::default(),
             config,
             live: Mutex::new(HashMap::new()),
+            checkouts: Default::default(),
+            retired: Default::default(),
+            cleanup: Default::default(),
         })
     }
 
@@ -81,6 +101,8 @@ impl Node {
             projects,
             project_registration,
             thread_deletion,
+            thread_switch,
+            reserved_worktrees,
             sessions,
             via,
         } = message
@@ -100,6 +122,10 @@ impl Node {
             reader: Some(self.reader.clone()),
             projects,
             thread_deletion,
+            thread_switch,
+            reserved_worktrees: Mutex::new(
+                reserved_worktrees.unwrap_or_default().into_iter().collect(),
+            ),
             catalog_tx: Some(registration.clone()),
             project_registration,
             thread_defaults: thread_defaults.unwrap_or_default(),
@@ -138,7 +164,14 @@ impl Node {
         let node = self.clone();
         tokio::spawn(async move {
             let mut checked = HashSet::new();
-            while changes.changed().await.is_ok() {
+            let mut removals = HashSet::new();
+            loop {
+                tokio::select! {
+                    result = changes.changed() => if result.is_err() { break; },
+                    _ = node.cleanup.notified() => {
+                        removals.extend(node.retired.lock().unwrap().drain());
+                    }
+                }
                 let current = changes.borrow_and_update().clone();
                 let snapshot = current.clone();
                 if !matches!(
@@ -150,14 +183,20 @@ impl Node {
                 ) {
                     tracing::warn!("could not save private CLI paths");
                 }
-                node.reconcile(&room, &current, &mut checked).await;
+                node.reconcile(&room, &current, &mut checked, &mut removals)
+                    .await;
             }
         });
     }
 
-    async fn reconcile(&self, room: &str, next: &Config, checked: &mut HashSet<String>) {
-        const FORMAT: u64 = 1;
-        let path = self.data_dir.join(format!("sessions-{room}.json"));
+    async fn reconcile(
+        &self,
+        room: &str,
+        next: &Config,
+        checked: &mut HashSet<String>,
+        removed: &mut HashSet<(String, String)>,
+    ) {
+        let path = journal(&self.data_dir, room);
         let restored = tokio::fs::read(&path).await.ok().and_then(|bytes| {
             serde_json::from_slice::<(u64, HashMap<String, SessionSpec>)>(&bytes).ok()
         });
@@ -172,7 +211,7 @@ impl Node {
             .filter(|id| !checked.contains(*id) && !next.sessions.contains_key(*id))
             .collect();
         let changed = remembered != next.sessions;
-        if !changed && pending.is_empty() {
+        if !changed && pending.is_empty() && removed.is_empty() {
             return;
         }
         remembered.extend(next.sessions.clone());
@@ -200,7 +239,6 @@ impl Node {
         } else {
             Default::default()
         };
-        let mut removed = HashSet::new();
         let still_purged = |id: &str| {
             let current = self.config.borrow();
             current.purged.contains(id) && !current.sessions.contains_key(id)
@@ -254,30 +292,11 @@ impl Node {
             }
         }
         if !removed.is_empty() {
-            let mut active = HashSet::new();
-            for timeline in history.values() {
-                for (path, _) in timeline.locations() {
-                    active.insert(workspace::expand_home(path));
-                }
-            }
-            active.extend(preparing.values().map(|r| workspace::expand_home(&r.cwd)));
-            let fresh = self.config.borrow().clone();
-            for s in remembered.values().chain(fresh.sessions.values()) {
-                active.insert(workspace::expand_home(&s.cwd));
-            }
-            active.extend(
-                fresh
-                    .projects
-                    .iter()
-                    .map(|project| workspace::expand_home(&project.cwd)),
-            );
-            // A bulk purge must not fork a git process for every thread at once.
-            for (cwd, branch) in removed {
-                let cwd = workspace::expand_home(&cwd);
-                if !active.contains(&cwd) {
-                    worktree::remove(cwd, branch, active.iter().cloned().collect()).await;
-                }
-            }
+            let active = remembered
+                .values()
+                .map(|s| workspace::expand_home(&s.cwd))
+                .collect();
+            self.remove_checkouts(removed, active).await;
         }
         if !changed {
             return;
@@ -295,23 +314,184 @@ impl Node {
         }
     }
 
-    pub(crate) async fn retire_checkout(&self, cwd: &str, branch: String) {
-        let Ok(history) = self.shared.store.locations().await else {
-            return;
-        };
-        let Ok(preparing) = self.shared.store.registrations().await else {
-            return;
+    // Failed preparations must report their decision even when a
+    // reservation or an unavailable journal prevents immediate removal.
+    pub(crate) fn retire_checkout(&self, cwd: String, branch: String) {
+        self.retired.lock().unwrap().insert((cwd, branch));
+        self.cleanup.notify_one();
+    }
+
+    // Every linked checkout shares its repository's Git common directory.
+    fn checkout_lock(&self, repo: PathBuf) -> Arc<RwLock<()>> {
+        let mut locks = self.checkouts.lock().unwrap();
+        if let Some(lock) = locks.get(&repo).and_then(Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(RwLock::new(()));
+        locks.insert(repo, Arc::downgrade(&lock));
+        lock
+    }
+
+    // A bulk purge needs one journal scan per configuration. Release the
+    // checkout lock between removals so interactive reuse can proceed.
+    async fn remove_checkouts(
+        &self,
+        removed: &mut HashSet<(String, String)>,
+        active: HashSet<PathBuf>,
+    ) {
+        let mut changes = self.config.subscribe();
+        let mut checked = None;
+        let mut paths = HashSet::new();
+        let mut batch = std::mem::take(removed).into_iter();
+        while let Some((path, branch)) = batch.next() {
+            let cwd = workspace::expand_home(&path);
+            let Ok(repo) = worktree::repository(&cwd).await else {
+                continue;
+            };
+            let lock = self.checkout_lock(repo);
+            loop {
+                let _guard = lock.write().await;
+                let current = changes.borrow_and_update().clone();
+                let projects: Vec<_> = current
+                    .reserved_worktrees
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, name)| name == &branch)
+                    .map(|(project, _)| project.clone())
+                    .collect();
+                if worktree::reserved(&cwd, &projects).await {
+                    // Revisit this checkout on the next configuration. A
+                    // pending transfer must not hold up unrelated purges.
+                    removed.insert((path, branch));
+                    break;
+                }
+                // A complete run can fit inside a wait or an earlier removal.
+                if checked
+                    .as_ref()
+                    .is_none_or(|old| !Arc::ptr_eq(old, &current))
+                {
+                    let Ok((history, preparing)) = tokio::try_join!(
+                        self.shared.store.locations(),
+                        self.shared.store.registrations()
+                    ) else {
+                        // The session rows are already gone. Retain the
+                        // remaining work until references can be verified.
+                        removed.insert((path, branch));
+                        removed.extend(batch);
+                        return;
+                    };
+                    paths.clone_from(&active);
+                    paths.extend(
+                        history
+                            .values()
+                            .flat_map(|t| t.locations().map(|(path, _)| path))
+                            .chain(preparing.values().map(|p| p.cwd.as_str()))
+                            .chain(current.sessions.values().map(|s| s.cwd.as_str()))
+                            .chain(current.projects.iter().map(|p| p.cwd.as_str()))
+                            .map(workspace::expand_home),
+                    );
+                    checked = Some(current);
+                }
+                if changes.has_changed().unwrap_or(false) {
+                    continue;
+                }
+                if !paths.contains(&cwd) {
+                    worktree::remove(cwd, branch, &paths).await;
+                }
+                break;
+            }
+        }
+    }
+
+    // If cleanup won, recheck Git only after removal. Otherwise the
+    // reservation protects the checkout until the Hub publishes a decision.
+    async fn existing_worktree(
+        &self,
+        project_id: &str,
+        cwd: &str,
+        branch: &str,
+        source: &weft_proto::WorktreeSource,
+    ) -> Result<(String, worktree::Selection), String> {
+        if !self
+            .config()
+            .projects
+            .iter()
+            .any(|p| p.id == project_id && p.cwd == cwd)
+        {
+            return Err("Unknown project.".into());
+        }
+        // A plain installation can have neither Git nor a repository.
+        let guard = match worktree::repository(&workspace::expand_home(cwd)).await {
+            Ok(repo) => Some(self.checkout_lock(repo).read_owned().await),
+            Err(_) => None,
         };
         let current = self.config();
-        let paths = history
-            .values()
-            .flat_map(|t| t.locations().map(|(path, _)| path))
-            .chain(preparing.values().map(|p| p.cwd.as_str()))
-            .chain(current.sessions.values().map(|s| s.cwd.as_str()))
-            .chain(current.projects.iter().map(|p| p.cwd.as_str()))
-            .map(workspace::expand_home)
-            .collect();
-        worktree::remove(workspace::expand_home(cwd), branch, paths).await;
+        let project = current
+            .projects
+            .iter()
+            .find(|p| p.id == project_id && p.cwd == cwd)
+            .ok_or("Unknown project.")?;
+        current
+            .reserved_worktrees
+            .lock()
+            .unwrap()
+            .insert((cwd.to_owned(), branch.to_owned()));
+        let (tree, selected) = worktree::selected(project, &current, source, branch).await?;
+        if tree.branch != branch || guard.is_none() && !selected.restored() {
+            return Err("Invalid worktree destination.".into());
+        }
+        Ok((tree.cwd, selected))
+    }
+
+    // Re-read the current binding after asynchronous checkout preparation.
+    // The Hub also checks its authoritative catalog before publication.
+    fn checked_destination(
+        &self,
+        project_id: &str,
+        root: &str,
+        cwd: String,
+        branch: Option<&str>,
+        selected: Option<&worktree::Selection>,
+    ) -> Result<(String, bool), String> {
+        let Some(tree) = selected else {
+            return Ok((cwd, false));
+        };
+        let config = self.config();
+        if !config
+            .projects
+            .iter()
+            .any(|p| p.id == project_id && p.cwd == root)
+            || tree.restored()
+                && !config.sessions.values().any(|s| {
+                    s.project_id == project_id
+                        && s.cwd == cwd
+                        && s.worktree.as_deref() == branch
+                        && !s.archived
+                        && !s.needs_access
+                })
+        {
+            return Err("The selected checkout is no longer available.".into());
+        }
+        Ok((cwd, tree.restored()))
+    }
+
+    pub async fn make_worktree(
+        &self,
+        project_id: &str,
+        root: &str,
+        branch: &str,
+        existing: Option<&weft_proto::WorktreeSource>,
+    ) -> Result<(String, bool), String> {
+        let Some(source) = existing else {
+            return Ok((worktree::prepare(root, branch).await?, false));
+        };
+        let (cwd, tree) = self
+            .existing_worktree(project_id, root, branch, source)
+            .await?;
+        tree.confirm(root, &cwd, branch).await?;
+        self.checked_destination(project_id, root, cwd, Some(branch), Some(&tree))
     }
 
     /// What the hub last told this machine.
@@ -359,13 +539,26 @@ impl Node {
         run_id: &str,
         mut next: SessionSpec,
         checkout: bool,
-    ) -> Result<String, String> {
+        existing: Option<weft_proto::WorktreeSource>,
+        ticket: Option<String>,
+    ) -> Result<(String, bool), String> {
         let config = self.config();
         let current = config.available_session(id, true)?;
         if next.archived || next.id != id || current.run_id != run_id {
             return Err("The thread changed. Review its current workspace first.".into());
         }
-        if checkout {
+        let mut selected = None;
+        if let Some(source) = existing {
+            if checkout {
+                return Err("Invalid worktree destination.".into());
+            }
+            let branch = next.worktree.as_deref().ok_or("missing branch")?;
+            let (cwd, directory) = self
+                .existing_worktree(&next.project_id, &next.root, branch, &source)
+                .await?;
+            next.cwd = cwd;
+            selected = Some(directory);
+        } else if checkout {
             if !self.ask(id, Cmd::SnapshotReady).await? {
                 return Err("finish the turn first".into());
             }
@@ -386,17 +579,26 @@ impl Node {
                 run_id: run_id.to_owned(),
                 next: Box::new(next.clone()),
                 checkout,
+                selected: selected.clone(),
+                ticket: ticket.clone(),
                 reply,
             })
             .await
             .and_then(|value| value)
         };
-        if result.is_err() && checkout {
-            if let Some(branch) = next.worktree {
-                self.retire_checkout(&next.cwd, branch).await;
+        if let Err(error) = result {
+            if let Some(branch) = next.worktree.filter(|_| checkout) {
+                self.retire_checkout(next.cwd, branch);
             }
+            return Err(error);
         }
-        result
+        self.checked_destination(
+            &next.project_id,
+            &next.root,
+            result?,
+            next.worktree.as_deref(),
+            selected.as_ref(),
+        )
     }
 
     /// Import an independent snapshot of a CLI conversation into the project.
@@ -846,6 +1048,15 @@ impl Node {
                 .usage(self.config(), boundaries, project_id)
                 .await
                 .map_err(|_| "Could not read usage. Refresh and try again.".to_string()),
+            MachineQuery::Worktrees { project_id } => {
+                let config = self.config();
+                match config.projects.iter().find(|p| p.id == project_id) {
+                    Some(project) => worktree::choices(project, &config, None)
+                        .await
+                        .map(|(entries, restored)| Reply::Worktrees { entries, restored }),
+                    None => Err("Unknown project.".into()),
+                }
+            }
             MachineQuery::Retired => Err("This operation is no longer supported.".into()),
             MachineQuery::Archive { index, action } => {
                 self.transfers
@@ -878,11 +1089,13 @@ impl Node {
                 cli,
                 project_id,
                 worktree_session,
+                checkout,
             } => agent::quota::read(
                 cli,
                 &self.config(),
                 project_id.as_deref(),
                 worktree_session.as_deref(),
+                checkout.as_ref(),
             )
             .await
             .map(|windows| Reply::AccountQuota { windows })

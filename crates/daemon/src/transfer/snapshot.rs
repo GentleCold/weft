@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use super::MAX_BYTES;
-use crate::workspace::linked;
+use crate::workspace::{git_line, linked};
 
 mod index;
 
@@ -214,39 +214,232 @@ fn repository(root: &Path) -> Result<Option<&Path>> {
         };
         ensure!(!linked(&meta), "linked Git metadata is not supported");
         if !meta.is_dir() {
-            ensure!(
-                meta.is_file() && meta.len() < MAX_HEADER,
-                "invalid Git worktree marker"
-            );
-            let line = fs::read_to_string(&marker)?;
-            let dir = ancestor
-                .join(
-                    line.trim_end()
-                        .strip_prefix("gitdir: ")
-                        .context("invalid Git marker")?,
-                )
-                .canonicalize()?;
-            let back = dir.join("gitdir");
-            ensure!(
-                back.is_file() && back.metadata()?.len() < MAX_HEADER,
-                "external Git directories cannot be migrated"
-            );
-            ensure!(
-                dir.join(fs::read_to_string(back)?.trim_end())
-                    .canonicalize()?
-                    == marker.canonicalize()?,
-                "Git worktree belongs to a different directory"
-            );
+            crate::worktree::administration(ancestor)?;
         }
         let top = git(root, &["rev-parse", "--show-toplevel"])?;
         let top = String::from_utf8(top.stdout)?;
         ensure!(
-            Path::new(top.trim_end()).canonicalize()? == ancestor,
+            Path::new(git_line(&top)).canonicalize()? == ancestor,
             "Git root does not match the project"
         );
         return Ok(Some(ancestor));
     }
     Ok(None)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn detects_repository_with_a_trailing_space() {
+    tokio::task::spawn_blocking(|| {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().canonicalize().unwrap().join("checkout ");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "--template="]).unwrap();
+        assert_eq!(repository(&repo).unwrap(), Some(repo.as_path()));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
+    tokio::task::spawn_blocking(|| -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().canonicalize()?;
+        let root = dir.join("repo");
+        let dir = dir.join("data");
+        fs::create_dir(&dir)?;
+        fs::create_dir(&root)?;
+        git(&root, &["init", "--template="])?;
+        let commit = |cwd: &Path| {
+            git(
+                cwd,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "test",
+                ],
+            )
+        };
+        commit(&root)?;
+        let group = ".weft/worktrees/features/.weft/worktrees/search";
+        git(&root, &["worktree", "add", "-b", "example", group])?;
+        let tree = root.join(group);
+        let home = tree.join("private-home");
+        fs::create_dir(&home)?;
+        fs::write(home.join("sample"), b"private fixture")?;
+        git(&tree, &["add", "private-home/sample"])?;
+        commit(&tree)?;
+        git(&tree, &["checkout", "--detach"])?;
+        let before = super::exclusions::remember(&dir, [])?;
+        let (_, frozen) = pack(
+            &root,
+            &dir,
+            &mut tempfile::tempfile()?,
+            &before,
+            Source::Project,
+        )?;
+        let frozen = frozen.context("missing parent repository")?;
+        let checkout = || -> Result<_> {
+            pack(
+                &tree,
+                &dir,
+                &mut tempfile::tempfile()?,
+                &before,
+                Source::Checkout {
+                    parent: &root,
+                    frozen: Some(frozen.path()),
+                },
+            )
+        };
+        assert!(checkout()?.0.git);
+        commit(&tree)?;
+        assert!(checkout()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("checkout commit missing"));
+        git(&tree, &["checkout", "example"])?;
+        let orphan = root.join(".weft/worktrees/new");
+        git(
+            &root,
+            &["worktree", "add", "--detach", ".weft/worktrees/new"],
+        )?;
+        git(&orphan, &["checkout", "--orphan", "first"])?;
+        fs::write(orphan.join("draft.txt"), "work in progress")?;
+        let mut first = tempfile::tempfile()?;
+        let (draft, _) = pack(
+            &orphan,
+            &dir,
+            &mut first,
+            &before,
+            Source::Checkout {
+                parent: &root,
+                frozen: Some(&root),
+            },
+        )?;
+        assert!(!draft.git && draft.files == 1);
+        let copy = root.with_file_name("copy");
+        fs::create_dir(&copy)?;
+        git(&copy, &["init", "--template="])?;
+        fs::create_dir_all(copy.join(".git/info"))?;
+        fs::write(copy.join(".git/info/exclude"), ".weft/\n")?;
+        let restored = copy.join(".weft/worktrees/first");
+        fs::create_dir_all(&restored)?;
+        first.rewind()?;
+        extract(
+            &mut first,
+            &restored,
+            &HashSet::new(),
+            Some(&copy),
+            &restored,
+        )?;
+        let mut second = tempfile::tempfile()?;
+        let (copied, _) = pack(&restored, &dir, &mut second, &before, Source::Plain)?;
+        assert!(!copied.git && copied.files == 1);
+        commit(&copy)?;
+        let child = ".weft/worktrees/first/nested";
+        git(&copy, &["worktree", "add", "--detach", child])?;
+        fs::remove_file(copy.join(child).join(".git"))?;
+        let mut rejected = tempfile::tempfile()?;
+        assert!(pack(&restored, &dir, &mut rejected, &before, Source::Plain).is_err());
+        let result = root.with_file_name("second");
+        fs::create_dir(&result)?;
+        second.rewind()?;
+        extract(&mut second, &result, &HashSet::new(), None, &result)?;
+        assert_eq!(
+            fs::read_to_string(result.join("draft.txt"))?,
+            "work in progress"
+        );
+        git(
+            &root,
+            &["worktree", "remove", "--force", ".weft/worktrees/new"],
+        )?;
+        super::exclusions::remember(&dir, [home])?;
+        git(&root, &["worktree", "remove", group])?;
+        fs::create_dir(&orphan)?;
+        fs::write(orphan.join("unrelated.txt"), "not a checkout")?;
+        assert!(pack(
+            &orphan,
+            &dir,
+            &mut tempfile::tempfile()?,
+            &before,
+            Source::Checkout {
+                parent: &root,
+                frozen: Some(&root)
+            }
+        )
+        .is_err());
+        fs::remove_file(orphan.join("unrelated.txt"))?;
+        fs::remove_dir(&orphan)?;
+        commit(&copy)?;
+        let replaced = root.join(group);
+        git(
+            &copy,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "foreign",
+                replaced.to_str().unwrap(),
+            ],
+        )?;
+        fs::write(replaced.join("other.txt"), "unrelated project")?;
+        assert!(pack(
+            &replaced,
+            &dir,
+            &mut tempfile::tempfile()?,
+            &before,
+            Source::Checkout {
+                parent: &root,
+                frozen: Some(&root)
+            }
+        )
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("checkout repository changed"));
+        git(
+            &copy,
+            &["worktree", "remove", "--force", replaced.to_str().unwrap()],
+        )?;
+        assert!(
+            pack(
+                &root,
+                &dir,
+                &mut tempfile::tempfile()?,
+                &before,
+                Source::Project
+            )?
+            .0
+            .git
+        );
+        let paths = super::exclusions::remember(&dir, [])?;
+        assert!(!paths
+            .project(&root)?
+            .contains(Path::new("search/private-home")));
+        assert!(paths.project(&root)?.contains(Path::new("private-home")));
+        assert!(
+            !pack(
+                &root,
+                &dir,
+                &mut tempfile::tempfile()?,
+                &paths,
+                Source::Project
+            )?
+            .0
+            .git
+        );
+        Ok(())
+    })
+    .await?
 }
 
 fn current_branch(root: &Path) -> Result<Option<String>> {
@@ -374,7 +567,7 @@ fn history(
     data: &Path,
     include: &impl Fn(&str) -> bool,
     out: &mut impl Write,
-) -> Result<Option<u64>> {
+) -> Result<Option<(u64, tempfile::TempDir)>> {
     let frozen = tempfile::tempdir_in(data)?;
     // Inspection failures, including Git's time and output limits, leave
     // the working files available without emitting a repository record.
@@ -394,7 +587,64 @@ fn history(
     bundle.rewind()?;
     header(out, &Record::Repository { branch, bytes })?;
     copy(&mut bundle, out, bytes)?;
-    Ok(Some(bytes))
+    Ok(Some((bytes, frozen)))
+}
+
+// The frozen repository borrows the source object store. Object existence
+// alone cannot establish that the bundle actually includes a detached HEAD.
+fn bundled(frozen: &Path, branch: Option<&str>, head: &str) -> Result<bool> {
+    if let Some(name) = branch {
+        ensure!(name.starts_with("refs/heads/"), "invalid checkout branch");
+        return Ok(revision(frozen, name)? == head);
+    }
+    let remaining = git(
+        frozen,
+        &[
+            "rev-list",
+            "--max-count=1",
+            head,
+            "--not",
+            "--branches",
+            "--tags",
+            "HEAD",
+        ],
+    )?;
+    Ok(remaining.stdout.is_empty())
+}
+
+pub(super) fn verify_checkout(repository: Option<&Path>, parent: &Path) -> Result<()> {
+    let repo = repository.context("checkout metadata is missing")?;
+    ensure!(
+        repo.join(".git").is_file() && !parent.starts_with(repo),
+        "checkout repository changed"
+    );
+    // A historical path can be reused by a different repository.
+    // Reciprocal worktree markers alone only prove its own identity.
+    let common = |cwd: &Path| -> Result<PathBuf> {
+        let output = git(
+            cwd,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        Ok(Path::new(git_line(std::str::from_utf8(&output.stdout)?)).canonicalize()?)
+    };
+    ensure!(
+        common(repo)? == common(parent)?,
+        "checkout repository changed"
+    );
+    Ok(())
+}
+
+pub(crate) fn check_checkout(root: &Path, parent: &Path) -> Result<()> {
+    verify_checkout(repository(root)?, parent)
+}
+
+pub(crate) enum Source<'a> {
+    Project,
+    Checkout {
+        parent: &'a Path,
+        frozen: Option<&'a Path>,
+    },
+    Plain,
 }
 
 pub(crate) fn pack(
@@ -402,8 +652,8 @@ pub(crate) fn pack(
     data: &Path,
     file: &mut File,
     exclusions: &super::exclusions::Paths,
-    checkout: Option<bool>,
-) -> Result<Stats> {
+    source: Source<'_>,
+) -> Result<(Stats, Option<tempfile::TempDir>)> {
     ensure!(
         !root
             .iter()
@@ -417,7 +667,29 @@ pub(crate) fn pack(
     );
     let mut homes = exclusions.project(root)?;
     let mut out = BufWriter::new(file);
-    let repository = repository(root)?;
+    // Restored files from an unborn branch have no Git metadata.
+    // The enclosing repository excludes the entire worktree directory.
+    let repository = match source {
+        Source::Plain => {
+            // Receipts identify directories, not their current Git ownership.
+            // Recheck before walking a snapshot without Git's exclude rules.
+            let project = root
+                .ancestors()
+                .nth(3)
+                .context("invalid restored checkout")?;
+            let cwd = root.to_str().context("invalid restored checkout")?;
+            ensure!(
+                tokio::runtime::Handle::current()
+                    .block_on(crate::worktree::restored_folder(project, cwd)),
+                "the restored checkout changed"
+            );
+            None
+        }
+        _ => repository(root)?,
+    };
+    if let Source::Checkout { parent, .. } = &source {
+        verify_checkout(repository, parent)?;
+    }
     let mut stats = Stats {
         files: 0,
         skipped: 0,
@@ -440,20 +712,31 @@ pub(crate) fn pack(
                     .ancestors()
                     .any(|part| homes.contains(part)))
     };
+    let mut repository_refs = None;
     if stats.git {
-        if let Some(parent_has_git) = checkout {
+        if let Source::Checkout { frozen, .. } = source {
             // All linked checkouts borrow the one validated pack. Never
             // export another object store from a path inside a project.
-            if parent_has_git && root.join(".git").is_file() {
+            // An orphan checkout has files but no commit to link yet.
+            let linked = root.join(".git").is_file()
+                && !git(root, &["rev-parse", "--revs-only", "HEAD^{commit}"])?
+                    .stdout
+                    .is_empty();
+            if let Some(parent) = frozen.filter(|_| linked) {
                 let branch = current_branch(root)?;
                 let head = revision(root, "HEAD^{commit}")?;
+                ensure!(
+                    bundled(parent, branch.as_deref(), &head)?,
+                    "checkout commit missing from snapshot; save it on a branch and retry"
+                );
                 header(&mut out, &Record::Checkout { branch, head })?;
             } else {
                 stats.git = false;
                 stats.skipped += 1;
             }
-        } else if let Some(bytes) = history(root, data, &include, &mut out)? {
+        } else if let Some((bytes, frozen)) = history(root, data, &include, &mut out)? {
             size = bytes;
+            repository_refs = Some(frozen);
         } else {
             stats.git = false;
             stats.skipped += 1;
@@ -591,7 +874,7 @@ pub(crate) fn pack(
     }
     header(&mut out, &Record::End)?;
     out.flush()?;
-    Ok(stats)
+    Ok((stats, repository_refs))
 }
 
 fn copy(input: &mut impl Read, out: &mut impl Write, bytes: u64) -> Result<()> {
@@ -689,7 +972,7 @@ fn relocate(parent: &Path, root: &Path, destination: &Path) -> Result<()> {
     let contents = fs::read_to_string(&marker)?;
     let pointer = Path::new(
         contents
-            .trim_end()
+            .trim_end_matches(['\r', '\n'])
             .strip_prefix("gitdir: ")
             .context("invalid Git link")?,
     );

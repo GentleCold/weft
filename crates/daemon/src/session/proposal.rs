@@ -317,18 +317,11 @@ pub(crate) fn selection(
     })
 }
 
-fn thread(
-    config: &Config,
-    spec: &SessionSpec,
-    target: Option<String>,
-    options: Options,
-    start: Start,
-) -> anyhow::Result<Plan> {
-    let name = target.as_ref().unwrap_or(&spec.project_id);
+fn local_project(config: &Config, name: &str) -> anyhow::Result<ProjectLocation> {
     let mut candidates = config
         .projects
         .iter()
-        .filter(|p| &p.id == name || &p.name == name);
+        .filter(|p| p.id == name || p.name == name);
     let project = candidates
         .next()
         .context("choose a registered project on this machine")?
@@ -337,6 +330,116 @@ fn thread(
         candidates.next().is_none(),
         "ambiguous project name, use its id"
     );
+    Ok(project)
+}
+
+// The writer polls these along with agent events, stops and client input.
+// Keep the submission order even if a second Git probe finishes first.
+pub(super) type Checks =
+    futures_util::stream::FuturesOrdered<futures_util::future::BoxFuture<'static, Checked>>;
+
+pub(super) struct Checked {
+    request: Request,
+    queue_revision: u64,
+    result: anyhow::Result<(ProjectLocation, Destination)>,
+}
+
+enum Destination {
+    List(Vec<String>),
+    Move {
+        cwd: String,
+        directory: crate::worktree::ChoiceIdentity,
+        unchanged: bool,
+    },
+}
+
+async fn resolve(
+    config: Arc<Config>,
+    id: &str,
+    issued: u64,
+    action: &Action,
+) -> anyhow::Result<(ProjectLocation, Destination)> {
+    let Action::Switch {
+        project,
+        list,
+        root,
+        worktree,
+    } = action
+    else {
+        unreachable!()
+    };
+    ensure!(
+        *list as u8 + *root as u8 + worktree.is_some() as u8 <= 1
+            && (*list || *root || project.is_some() || worktree.is_some()),
+        "choose one destination"
+    );
+    let current = config
+        .available_at(id, issued, true)
+        .map_err(anyhow::Error::msg)?;
+    let project = local_project(&config, project.as_deref().unwrap_or(&current.project_id))?;
+    let destination = if *list {
+        let trees = crate::worktree::list(&project.cwd)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        Destination::List(trees.into_iter().map(|tree| tree.branch).collect())
+    } else {
+        ensure!(
+            config.thread_switch,
+            "Update the Hub to support weft switch."
+        );
+        let (cwd, directory) = match worktree {
+            Some(branch) => crate::worktree::existing(&project.cwd, branch)
+                .await
+                .map_err(anyhow::Error::msg)?,
+            None => (
+                project.cwd.clone(),
+                crate::worktree::choice_identity(&project.cwd)
+                    .await
+                    .map_err(anyhow::Error::msg)?,
+            ),
+        };
+        // Git and a restored thread can spell the same Windows directory
+        // differently. Compare identities here, outside the session writer.
+        let unchanged = current.project_id == project.id
+            && current.worktree == *worktree
+            && crate::worktree::choice_identity(&current.cwd)
+                .await
+                .as_ref()
+                == Ok(&directory);
+        Destination::Move {
+            cwd,
+            directory,
+            unchanged,
+        }
+    };
+    Ok((project, destination))
+}
+
+pub(super) struct Location {
+    pub request: Arc<weft_proto::LocationRequest>,
+    pub directory: crate::worktree::ChoiceIdentity,
+    released: Option<Instant>,
+}
+
+impl Location {
+    // The status queue and reconnect buffer hold the other reference
+    // until the write succeeds. Leave time for the Hub's 15-minute job
+    // after that, without keeping the CLI process itself alive.
+    pub(super) fn waiting(&mut self) -> bool {
+        Arc::strong_count(&self.request) > 1
+            || self.released.get_or_insert_with(Instant::now).elapsed()
+                < Duration::from_secs(15 * 60)
+    }
+}
+
+fn thread(
+    config: &Config,
+    spec: &SessionSpec,
+    target: Option<String>,
+    options: Options,
+    start: Start,
+) -> anyhow::Result<Plan> {
+    let project = local_project(config, target.as_deref().unwrap_or(&spec.project_id))?;
     let Options {
         harness,
         account,
@@ -452,19 +555,130 @@ impl Session {
         }
     }
 
+    pub(super) fn finish_check(&mut self, checked: Checked) {
+        let Checked {
+            request,
+            queue_revision,
+            result,
+        } = checked;
+        if request.reply.is_closed() {
+            return;
+        }
+        let result = self.accept_location(&request, queue_revision, result);
+        let _ = request.reply.send(result.map_err(|e| e.to_string()));
+    }
+
+    fn accept_location(
+        &mut self,
+        request: &Request,
+        queue_revision: u64,
+        result: anyhow::Result<(ProjectLocation, Destination)>,
+    ) -> anyhow::Result<Value> {
+        self.authorize_proposal(&request.run, &request.proof, request.label.as_deref())?;
+        self.writable().map_err(anyhow::Error::msg)?;
+        let (project, destination) = result?;
+        let config = self.shared.config.borrow().clone();
+        let current = config
+            .available_at(&self.id, self.issued, true)
+            .map_err(anyhow::Error::msg)?;
+        ensure!(
+            config.projects.contains(&project),
+            "The requested project changed."
+        );
+        let (cwd, directory, unchanged) = match destination {
+            Destination::List(branches) => {
+                return Ok(json!({ "project": project.id, "branches": branches,
+                "current_project": current.project_id, "current": current.worktree, "cwd": current.cwd }))
+            }
+            Destination::Move {
+                cwd,
+                directory,
+                unchanged,
+            } => (cwd, directory, unchanged),
+        };
+        ensure!(
+            config.thread_switch,
+            "Update the Hub to support weft switch."
+        );
+        ensure!(
+            self.meta.queue.is_empty() && self.queue_revision == queue_revision,
+            "Finish queued messages before switching."
+        );
+        let Action::Switch { worktree, .. } = &request.action else {
+            unreachable!()
+        };
+        let worktree = worktree.clone();
+        let result = json!({ "pending": !unchanged, "project": project.id, "cwd": cwd, "worktree": worktree,
+            "status": if unchanged { "Current location, no switch pending." } else {
+                "Pending until this turn succeeds with no queue or background tasks. Check the location next turn."
+            } });
+        let stamp = worktree
+            .as_deref()
+            .map(|branch| directory.stamp(branch))
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
+        self.location = (!unchanged).then(|| Location {
+            released: None,
+            request: Arc::new(weft_proto::LocationRequest {
+                run_id: current.run_id.clone(),
+                archive_seen: current.archive_revision,
+                project_id: project.id,
+                worktree,
+                stamp,
+                ticket: weft_common::new_id(),
+            }),
+            directory,
+        });
+        Ok(result)
+    }
+
     pub(super) async fn propose(&mut self, request: Request) {
+        if let Err(error) =
+            self.authorize_proposal(&request.run, &request.proof, request.label.as_deref())
+        {
+            let _ = request.reply.send(Err(error.to_string()));
+            return;
+        }
+        if let Action::Switch { list, .. } = &request.action {
+            if !*list && !self.meta.queue.is_empty() {
+                let _ = request
+                    .reply
+                    .send(Err("Finish queued messages before switching.".into()));
+                return;
+            }
+            // A blocked first check also holds the later ordered replies.
+            // Bound both in-flight Git processes and buffered results.
+            if self.location_checks.len() >= 4 {
+                let _ = request
+                    .reply
+                    .send(Err("Worktree checks are busy. Retry shortly.".into()));
+                return;
+            }
+            let queue_revision = self.queue_revision;
+            let config = self.shared.config.borrow().clone();
+            let id = self.id.clone();
+            let issued = self.issued;
+            self.location_checks.push_back(Box::pin(async move {
+                let mut request = request;
+                let result = tokio::select! {
+                    _ = request.reply.closed() => Err(anyhow::anyhow!(CANCELLED)),
+                    result = resolve(config, &id, issued, &request.action) => result,
+                };
+                Checked {
+                    request,
+                    queue_revision,
+                    result,
+                }
+            }));
+            return;
+        }
         let Request {
             action,
             deletion,
             run,
-            proof,
-            label,
             reply,
+            ..
         } = request;
-        if let Err(error) = self.authorize_proposal(&run, &proof, label.as_deref()) {
-            let _ = reply.send(Err(error.to_string()));
-            return;
-        }
         if matches!(
             action,
             Action::Machines
@@ -708,7 +922,7 @@ impl Session {
                     },
                 );
                 if let Some((cwd, branch)) = checkout {
-                    node.retire_checkout(&cwd, branch).await;
+                    node.retire_checkout(cwd, branch);
                 }
                 return;
             }
@@ -980,6 +1194,32 @@ mod tests {
         let retry = register_project(view, source(), path, Some("ignored".into()), &turn).await;
         assert_eq!(retry.unwrap(), project);
         assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn eviction_waits_for_switch_transmission_and_the_hub_decision() {
+        let root = tempfile::tempdir().unwrap();
+        let mut location = Location {
+            directory: crate::worktree::choice_identity(root.path().to_str().unwrap())
+                .await
+                .unwrap(),
+            released: None,
+            request: Arc::new(weft_proto::LocationRequest {
+                run_id: "run".into(),
+                project_id: "project".into(),
+                archive_seen: 0,
+                ticket: "ticket".into(),
+                worktree: None,
+                stamp: None,
+            }),
+        };
+        let unsent = location.request.clone();
+        assert!(location.waiting());
+        assert!(location.released.is_none());
+        drop(unsent);
+        assert!(location.waiting());
+        location.released = Some(Instant::now() - Duration::from_secs(901));
+        assert!(!location.waiting());
     }
 
     #[tokio::test]

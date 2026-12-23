@@ -47,6 +47,43 @@ prompt. Each edits page identifies its prompt. Ignore unscoped pages
 from older daemons to keep unrelated patches out of the summary.
 
 Clients send the on-demand account quota query to daemons from 0.1.32.
+From 0.1.33, clients query the daemon for local Git worktrees by registered
+project ID. The daemon advertises `worktree_discovery` at registration and
+the Hub advertises the matching feature to clients. Reuse accepts a thread revision or a discovered branch
+with a stamp identifying the selected directory and branch. Older
+Hubs reject a branch in place of a revision. With discovery, a revision
+from an older client must still match the source thread and checkout at
+preparation and publication. Keeping the current thread's own location does
+not require a lookup. The daemon resolves and verifies
+the checkout again before use. A live main turn can request a location change
+on its own thread. Only a successful, idle turn reports that request to the
+Hub. The Hub checks owner and revision and uses the usual two-phase run
+switch. The writer checks the turn and directory identity before saving the
+previous checkpoint. The request expires on rewind or when another turn starts.
+Git discovery supplies the branch and checkout path over the device channel.
+On transfer, index current checkouts before earlier run directories so a
+reused branch still resolves to the current folder. Earlier copies receive
+distinct restore paths. The receiver records its naming choice in the
+installation receipt. Project copies requiring alternate names need a
+Hub that advertises thread switching. If a checkout was renamed, the project layout can
+bind multiple source threads to one folder regardless of their recorded
+branch names. Copied directories without Git metadata require a live binding
+and a local installation receipt. The daemon verifies the folder again
+after Git validation. Before publishing either a new thread or a switch,
+the Hub rechecks the live project, path and branch binding reported by
+the daemon for a plain installation. Plain checkouts require a receipt with
+the installed path and filesystem identity. Earlier receipts still support
+installation checks but cannot establish plain checkout ownership for reuse.
+When copying again, enumerate a verified plain checkout independently of
+the parent repository's Git excludes. Keep the usual private file exclusions.
+Before exporting a linked checkout, verify that its Git common directory
+matches the selected repository. Scheduled wakes recheck the receipt and
+directory identity of a plain installation and reject a change of checkout type.
+The Hub preserves reservations for a project's
+branch across reconnects.
+Cleanup checks them under the same per-repository lock as checkout validation. A move
+keeps the latest effort even when another client tunes it during preparation.
+
 The thread form selects the registered project or existing worktree.
 The daemon resolves its native CLI home, including restored locations.
 Machine settings use the machine login. The adapter runs outside the project with provider
@@ -525,7 +562,9 @@ must pass the separate 16 MiB multipart check.
 Flag 4 carries a complete block. Its JSON header ends at the first line
 feed. In a daemon reply, the `chunk` header precedes up to 60 KiB of raw
 DEFLATE. A client can opt into raw file blocks with `read_file.binary`.
-For PDFs, MP4 and WebM files of at least 512 KiB, the daemon sends up to
+For files of at least 512 KiB, send PDFs, compressed images, MP4 and WebM
+directly. Sample other binary formats on the blocking reader and keep
+DEFLATE for compressible content, including text. The daemon sends up to
 60 KiB per block on the request lane with `file_size` set to the total length.
 PDFs use the open connection to avoid a second handshake for small files. The final raw block
 sets `last`. A normal file reply follows with metadata, SHA-256 and no
