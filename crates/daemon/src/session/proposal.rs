@@ -643,6 +643,14 @@ impl Session {
                     .send(Err("Finish queued messages before switching.".into()));
                 return;
             }
+            // A blocked first check also holds the later ordered replies.
+            // Bound both in-flight Git processes and buffered results.
+            if self.location_checks.len() >= 4 {
+                let _ = request
+                    .reply
+                    .send(Err("Worktree checks are busy. Retry shortly.".into()));
+                return;
+            }
             let queue_revision = self.queue_revision;
             let config = self.shared.config.borrow().clone();
             let id = self.id.clone();

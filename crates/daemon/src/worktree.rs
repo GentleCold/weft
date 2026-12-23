@@ -373,7 +373,7 @@ pub async fn choices(
             && only.is_none_or(|wanted| wanted == branch)
             && !branches.contains(branch)
             && !trees.iter().any(|t| Path::new(&t.cwd).starts_with(&s.cwd))
-            && restored_folder(&root, &s.cwd).await
+            && plain_folder(&root, &s.cwd).await
         {
             bindings
                 .entry(s.cwd.as_str())
@@ -415,7 +415,39 @@ pub async fn choices(
     Ok((entries, restored))
 }
 
+// A previously installed folder can become a group for another branch.
+// A branch-filtered lookup must still reject that registered descendant.
 async fn restored_folder(root: &Path, cwd: &str) -> bool {
+    if !plain_folder(root, cwd).await {
+        return false;
+    }
+    if matches!(tokio::fs::try_exists(root.join(".git")).await, Ok(false)) {
+        return true;
+    }
+    let Ok(entries) = inventory(root).await else {
+        return false;
+    };
+    let Ok(path) = identity(cwd).await else {
+        return false;
+    };
+    for record in entries.split("\0\0") {
+        if let Some(dir) = record
+            .split('\0')
+            .next()
+            .and_then(|s| s.strip_prefix("worktree "))
+        {
+            if tokio::fs::canonicalize(dir)
+                .await
+                .is_ok_and(|p| p.starts_with(&path.path))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+async fn plain_folder(root: &Path, cwd: &str) -> bool {
     let path = crate::workspace::expand_home(cwd);
     let Ok(prefix) = path.strip_prefix(root) else {
         return false;
@@ -968,6 +1000,14 @@ mod tests {
         run(&["worktree", "add", "--force", "duplicate", "feat/test"]);
         assert!(selection.confirm(cwd, target, "feat/test").await.is_err());
         run(&["worktree", "remove", "duplicate"]);
+        let plain = root.join(".weft/worktrees/plain");
+        std::fs::create_dir(&plain).unwrap();
+        let plain = plain.to_str().unwrap();
+        assert!(restored_folder(&root, plain).await);
+        let child = ".weft/worktrees/plain/child";
+        run(&["worktree", "add", "-b", "child", child]);
+        assert!(!restored_folder(&root, plain).await);
+        run(&["worktree", "remove", child]);
         let git_dir = project.join(".git");
         run(&["-C", cwd, "init", "--template="]);
         assert!(selection.confirm(cwd, target, "feat/test").await.is_err());
