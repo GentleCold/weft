@@ -446,7 +446,7 @@ pub async fn choices(
 
 // A previously installed folder can become a group for another branch.
 // A branch-filtered lookup must still reject that registered descendant.
-async fn restored_folder(root: &Path, cwd: &str) -> bool {
+pub(crate) async fn restored_folder(root: &Path, cwd: &str) -> bool {
     if !plain_folder(root, cwd).await {
         return false;
     }

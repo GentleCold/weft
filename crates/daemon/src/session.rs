@@ -1591,9 +1591,13 @@ impl Session {
         if !self.in_turn() {
             if self.open.is_empty() {
                 self.activity = None;
-            } else if self.activity.is_none() {
-                // A later background snapshot can resume work without a prompt.
-                self.activity = Some(weft_common::release::ACTIVITY.read().await);
+            } else {
+                // A background snapshot can resume work without a prompt.
+                // Even a brief resume invalidates an idle switch ticket.
+                self.location = None;
+                if self.activity.is_none() {
+                    self.activity = Some(weft_common::release::ACTIVITY.read().await);
+                }
             }
         }
         if self.in_turn() && self.persist().await {

@@ -315,6 +315,12 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
         let mut second = tempfile::tempfile()?;
         let copied = pack(&restored, &dir, &mut second, &before, Source::Plain)?;
         assert!(!copied.git && copied.files == 1);
+        commit(&copy)?;
+        let child = ".weft/worktrees/first/nested";
+        git(&copy, &["worktree", "add", "--detach", child])?;
+        fs::remove_file(copy.join(child).join(".git"))?;
+        let mut rejected = tempfile::tempfile()?;
+        assert!(pack(&restored, &dir, &mut rejected, &before, Source::Plain).is_err());
         let result = root.with_file_name("second");
         fs::create_dir(&result)?;
         second.rewind()?;
@@ -611,7 +617,21 @@ pub(crate) fn pack(
     // Restored files from an unborn branch have no Git metadata.
     // The enclosing repository excludes the entire worktree directory.
     let repository = match source {
-        Source::Plain => None,
+        Source::Plain => {
+            // Receipts identify directories, not their current Git ownership.
+            // Recheck before walking a snapshot without Git's exclude rules.
+            let project = root
+                .ancestors()
+                .nth(3)
+                .context("invalid restored checkout")?;
+            let cwd = root.to_str().context("invalid restored checkout")?;
+            ensure!(
+                tokio::runtime::Handle::current()
+                    .block_on(crate::worktree::restored_folder(project, cwd)),
+                "the restored checkout changed"
+            );
+            None
+        }
         _ => repository(root)?,
     };
     if let Source::Checkout { parent, .. } = &source {
