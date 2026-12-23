@@ -164,43 +164,50 @@ export type DraftMarks = Record<string, DraftMark>;
 const [draftMarks, setDraftMarks] = createSignal<DraftMarks>({});
 export { draftMarks };
 
-// The cached directory races the first live draft and tray reads. They
-// settle independently, including empty results that leave no mark.
-let freshTrays: Set<string> | undefined = new Set();
+type MarkChange = { draft?: boolean; synced?: number; local?: number };
+
+function updatedMark(owner: string, old: DraftMark | undefined, change: MarkChange): DraftMark {
+  if (old?.owner !== owner) old = undefined;
+  const draft = change.draft ?? old?.draft ?? false;
+  const local = change.local ?? old?.local ?? 0;
+  const synced = change.synced ?? (old ? old.stashes - old.local : 0);
+  return { owner, draft, local, stashes: local + synced };
+}
+
+// While the encrypted directory opens, retain only fields already observed.
+// A local tray can load offline without knowing the synchronized count.
+let openingMarks: Map<string, MarkChange & { owner: string }> | undefined = new Map();
 export function restoreDraftMarks(saved: DraftMarks) {
-  const fresh = freshTrays;
-  freshTrays = undefined;
+  const opening = openingMarks;
+  openingMarks = undefined;
   setDraftMarks((current) => {
     const next = { ...current };
     for (const [id, mark] of Object.entries(saved)) {
-      const held = tracks.get(id);
-      const owner = draftMachine(id) ?? current[id]?.owner;
-      if (owner && owner !== mark.owner) continue;
-      const updated = held?.draftBase !== undefined || held?.unsentDraft != null;
-      const draft = updated ? !!current[id]?.draft : mark.draft;
-      const counts = fresh?.has(id) ? current[id] : mark;
-      const { stashes = 0, local = 0 } = counts ?? {};
-      if (draft || stashes) next[id] = { owner: mark.owner, draft, stashes, local };
+      const change = opening?.get(id);
+      const owner = change?.owner ?? draftMachine(id) ?? mark.owner;
+      if (owner !== mark.owner) continue;
+      const merged = updatedMark(owner, mark, change ?? {});
+      if (merged.draft || merged.stashes) next[id] = merged;
     }
     return next;
   });
 }
 
-export function markComposer(id: string, owner: string, change: { draft?: boolean; synced?: number; local?: number }) {
-  if (change.synced !== undefined) freshTrays?.add(id);
+export function markComposer(id: string, owner: string, change: MarkChange) {
+  if (openingMarks) {
+    const earlier = openingMarks.get(id);
+    openingMarks.set(id, { ...(earlier?.owner === owner ? earlier : {}), ...change, owner });
+  }
   setDraftMarks((marks) => {
-    const old = marks[id]?.owner === owner ? marks[id] : undefined;
-    const draft = change.draft ?? old?.draft ?? false;
-    // An offline tray knows about local saves only. Do not erase the
-    // previous synchronized count when it cannot reach the machine.
-    const local = change.local ?? old?.local ?? 0;
-    const stashes = local + (change.synced ?? (old ? old.stashes - old.local : 0));
-    if (old?.draft === draft && old.stashes === stashes && old.local === local) return marks;
-    if (!draft && !stashes && !marks[id]) return marks;
-    const next = { ...marks };
-    if (draft || stashes) next[id] = { owner, draft, stashes, local };
-    else delete next[id];
-    return next;
+    const old = marks[id];
+    const next = updatedMark(owner, old, change);
+    if (old?.owner === owner && old.draft === next.draft && old.stashes === next.stashes &&
+        old.local === next.local) return marks;
+    if (next.draft || next.stashes) return { ...marks, [id]: next };
+    if (!old) return marks;
+    const copy = { ...marks };
+    delete copy[id];
+    return copy;
   });
 }
 
@@ -1957,6 +1964,7 @@ export function closeAll(): void {
   tracks.clear();
   clearAnswers();
   setDraftIds([]);
+  openingMarks?.clear();
   setDraftMarks({});
   setContent((draft) => {
     draft.wakes = {};

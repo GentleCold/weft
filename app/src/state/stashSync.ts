@@ -107,7 +107,8 @@ async function readTray(id: string, owner: string | undefined, current: () => bo
     ...remote.map((entry) => ({ ...entry, owner, local: undefined })),
   ];
   if (owner) {
-    markComposer(id, owner, { local: entries.length - remote.length, synced: online ? remote.length : undefined });
+    const local = entries.length - remote.length;
+    markComposer(id, owner, online ? { local, synced: remote.length } : { local });
   }
   return entries;
 }

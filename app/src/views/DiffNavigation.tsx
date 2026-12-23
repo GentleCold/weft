@@ -71,7 +71,9 @@ export function diffNavigation(
   });
   const jump = async (token: Pick) => {
     clear();
-    if (!token.row.isConnected) return;
+    // The source position belongs to this immutable patch. Its DOM row
+    // may already have scrolled out of the window when the user presses F12.
+    if (!active() || !figure().isConnected) return;
     const { before, name, line, column } = token;
     const snapshot = before ? diff.parent : commit;
     const missing = () => { report(t.git.noDefinition); setMiss(name); };

@@ -12,7 +12,7 @@ import { createLoad } from "../lib/load";
 import type { FileDiff, PatchSource } from "../proto";
 import { query } from "../state/sessions";
 import { diffWindow } from "./diffWindow";
-import { findBar } from "./FindBar";
+import { findBar, type findState } from "./FindBar";
 import { diffContext } from "./DiffContext";
 import { diffNavigation, type DiffSource } from "./DiffNavigation";
 import { BusyDots, IconButton } from "./ui";
@@ -65,6 +65,7 @@ export function Delta(props: { added: number; removed: number; total?: boolean }
 }
 
 interface DiffProps {
+  find?: ReturnType<typeof findState>;
   active?: boolean;
   diff: FileDiff;
   sessionId?: string;
@@ -158,7 +159,7 @@ function Patch(props: DiffProps): JSX.Element {
   const length = () => rows().length;
   const { start, visible, mount } = diffWindow(rows, active, () => body);
   const find = findBar(() => matches().length, () => navigation?.clear(),
-    () => figure.focus({ preventScroll: true }), () => anchor().index);
+    () => figure.focus({ preventScroll: true }), () => anchor().index, props.find);
   const navigation = review && diffNavigation(review, () => figure, active, find.open);
   if (navigation) createEffect(() => props.split, navigation.clear);
   const matches = createMemo(() => patchHits(rows(), find.needle()));

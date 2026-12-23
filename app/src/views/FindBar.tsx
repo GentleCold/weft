@@ -1,18 +1,26 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 
 import { HIT_LIMIT } from "../lib/find";
 import { currentVisit } from "../state/ui";
 import { t } from "../strings";
 import { Icon, IconButton } from "./ui";
 
-/** One find bar per reader. The reader owns matching and scrolling. */
-export function findBar(
-  count: () => number, prepare: () => void, restore: () => void, anchored?: () => number,
-) {
+// A refreshed Git revision replaces its rows and navigation requests,
+// but the find query and caret belong to the file.
+export function findState() {
   const [opened, show] = createSignal(false);
   const [text, setText] = createSignal("");
   // Even the sole match can be off-screen when the reader presses Enter.
   const [request, reveal] = createSignal({ index: 0 });
+  return { opened, show, text, setText, request, reveal, editing: undefined as HTMLInputElement | undefined };
+}
+
+/** One find bar per reader. The reader owns matching and scrolling. */
+export function findBar(
+  count: () => number, prepare: () => void, restore: () => void, anchored?: () => number,
+  state = findState(),
+) {
+  const { opened, show, text, setText, request, reveal } = state;
   const position = () => Math.min(anchored?.() ?? request().index, Math.max(0, count() - 1));
   let field!: HTMLInputElement;
   const change = (value: string) => {
@@ -31,13 +39,21 @@ export function findBar(
       }
     });
   };
-  const close = () => show(false);
+  const close = () => { state.editing = undefined; show(false); };
   const dismiss = () => { close(); restore(); };
   const step = (delta: number) => {
     const length = count();
     if (length) reveal({ index: (position() + delta + length) % length });
   };
   function Controls() {
+    onSettled(() => {
+      const old = state.editing;
+      if (!old || old === field || !field || !field.getClientRects().length) return;
+      state.editing = undefined;
+      if (document.activeElement !== document.body && document.activeElement !== old) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(old.selectionStart, old.selectionEnd);
+    });
     return <>
       <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={() => open()}>
         <Icon name="search" />
@@ -56,6 +72,11 @@ export function findBar(
             }
           }}>
           <input ref={field} type="text" aria-label={t.git.find} placeholder={t.git.find} maxlength={256}
+            onFocus={() => { state.editing = field; }}
+            onBlur={() => {
+              // Removing a focused input can fire blur before it is detached.
+              queueMicrotask(() => { if (state.editing === field && field.isConnected) state.editing = undefined; });
+            }}
             value={text()} onInput={(event) => change(event.currentTarget.value)} />
           <Show when={text()}>
             <small role="status">
