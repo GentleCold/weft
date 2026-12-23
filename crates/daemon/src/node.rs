@@ -404,7 +404,7 @@ impl Node {
             .lock()
             .unwrap()
             .insert((cwd.to_owned(), branch.to_owned()));
-        let (tree, selected) = worktree::selected(project, &current, stamp).await?;
+        let (tree, selected) = worktree::selected(project, &current, stamp, Some(branch)).await?;
         if tree.branch != branch || guard.is_none() && !selected.restored {
             return Err("Invalid worktree destination.".into());
         }
@@ -961,7 +961,7 @@ impl Node {
             MachineQuery::Worktrees { project_id } => {
                 let config = self.config();
                 match config.projects.iter().find(|p| p.id == project_id) {
-                    Some(project) => worktree::choices(project, &config)
+                    Some(project) => worktree::choices(project, &config, None)
                         .await
                         .map(|(entries, restored)| Reply::Worktrees { entries, restored }),
                     None => Err("Unknown project.".into()),

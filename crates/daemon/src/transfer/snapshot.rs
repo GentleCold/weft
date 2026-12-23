@@ -214,29 +214,7 @@ fn repository(root: &Path) -> Result<Option<&Path>> {
         };
         ensure!(!linked(&meta), "linked Git metadata is not supported");
         if !meta.is_dir() {
-            ensure!(
-                meta.is_file() && meta.len() < MAX_HEADER,
-                "invalid Git worktree marker"
-            );
-            let line = fs::read_to_string(&marker)?;
-            let dir = ancestor
-                .join(
-                    git_line(&line)
-                        .strip_prefix("gitdir: ")
-                        .context("invalid Git marker")?,
-                )
-                .canonicalize()?;
-            let back = dir.join("gitdir");
-            ensure!(
-                back.is_file() && back.metadata()?.len() < MAX_HEADER,
-                "external Git directories cannot be migrated"
-            );
-            ensure!(
-                dir.join(git_line(&fs::read_to_string(back)?))
-                    .canonicalize()?
-                    == marker.canonicalize()?,
-                "Git worktree belongs to a different directory"
-            );
+            crate::worktree::administration(ancestor)?;
         }
         let top = git(root, &["rev-parse", "--show-toplevel"])?;
         let top = String::from_utf8(top.stdout)?;

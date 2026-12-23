@@ -44,6 +44,10 @@ pub(crate) fn checkout_location(path: &Path) -> Option<(&Path, &Path)> {
 /// Git owns the list of linked checkouts. A directory name alone is
 /// ambiguous (e.g. topic-a and topic/a) and may point outside the project.
 pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
+    scan(directory, None).await
+}
+
+async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, String> {
     let project = crate::workspace::expand_home(directory);
     let top = match line(&project, &["rev-parse", "--show-toplevel"]).await {
         Ok(top) => PathBuf::from(top),
@@ -67,16 +71,18 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
             continue;
         };
         let root = Path::new(path);
-        if fields.clone().any(|s| s.starts_with("prunable")) || !checkout(&home, root).await {
+        if fields.clone().any(|s| s.starts_with("prunable")) {
             continue;
         }
         let Some(branch) = fields.find_map(|s| s.strip_prefix("branch refs/heads/")) else {
             continue;
         };
         // The Hub limits fields using JavaScript string lengths.
-        if branch.encode_utf16().count() > 512
+        if only.is_some_and(|wanted| branch != wanted)
+            || branch.encode_utf16().count() > 512
             || branch.contains('\u{fffd}')
             || path.contains('\u{fffd}')
+            || !checkout(&home, root, &common).await
         {
             continue;
         }
@@ -87,30 +93,9 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
             {
                 continue;
             }
-            // An obsolete registration can still point at a directory
-            // occupied by a different checkout. Ask that checkout directly.
-            let Ok(info) = line(
-                root,
-                &[
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-common-dir",
-                    "--symbolic-full-name",
-                    "HEAD",
-                ],
-            )
-            .await
-            else {
-                continue;
-            };
-            let Some(dir) = info.strip_suffix(&format!("refs/heads/{branch}")) else {
-                continue;
-            };
-            if tokio::fs::canonicalize(crate::workspace::git_line(dir))
-                .await
-                .as_ref()
-                .ok()
-                != Some(&common)
+            // A symbolic branch can be valid before its first commit.
+            if line(root, &["symbolic-ref", "--quiet", "HEAD"]).await
+                != Ok(format!("refs/heads/{branch}"))
             {
                 continue;
             }
@@ -142,17 +127,56 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
     Ok(entries)
 }
 
+// Both the snapshot reader and live discovery require the two markers
+// of a linked worktree to point to each other. Resolve relative links
+// from their respective directories, including Git's relative worktrees.
+pub(crate) fn administration(root: &Path) -> anyhow::Result<PathBuf> {
+    use crate::workspace::{git_line, linked};
+    use anyhow::{ensure, Context};
+    use std::fs;
+    let read = |path: &Path| -> anyhow::Result<String> {
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_file() && !linked(&meta) && meta.len() < 32 * 1024,
+            "invalid Git worktree marker"
+        );
+        Ok(fs::read_to_string(path)?)
+    };
+    let marker = root.join(".git");
+    let line = read(&marker)?;
+    let dir = root
+        .join(
+            git_line(&line)
+                .strip_prefix("gitdir: ")
+                .context("invalid Git marker")?,
+        )
+        .canonicalize()?;
+    let back = read(&dir.join("gitdir"))?;
+    ensure!(
+        dir.join(git_line(&back)).canonicalize()? == marker.canonicalize()?,
+        "Git worktree belongs to a different directory"
+    );
+    Ok(dir)
+}
+
 // Grouping directories are allowed, but no part of a registered checkout
 // may be reached through a link or through another checkout.
-async fn checkout(home: &Path, root: &Path) -> bool {
+async fn checkout(home: &Path, root: &Path, common: &Path) -> bool {
     let Some(group) = root.strip_prefix(home).ok().and_then(Path::parent) else {
         return false;
     };
-    (group.as_os_str().is_empty() || inside(home, group).await.is_some())
-        && plain_directory(root).await
-        && tokio::fs::symlink_metadata(root.join(".git"))
-            .await
-            .is_ok_and(|m| m.is_file() && !crate::workspace::linked(&m))
+    if !group.as_os_str().is_empty() && inside(home, group).await.is_none()
+        || !plain_directory(root).await
+    {
+        return false;
+    }
+    let root = root.to_owned();
+    let admins = common.join("worktrees");
+    tokio::task::spawn_blocking(move || {
+        administration(&root).is_ok_and(|dir| dir.parent() == Some(&admins))
+    })
+    .await
+    .unwrap_or(false)
 }
 
 async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
@@ -178,7 +202,7 @@ async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
 }
 
 pub async fn existing(directory: &str, branch: &str) -> Result<(String, Identity), String> {
-    let tree = list(directory)
+    let tree = scan(directory, Some(branch))
         .await?
         .into_iter()
         .find(|t| t.branch == branch)
@@ -233,8 +257,9 @@ pub async fn selected(
     project: &weft_proto::ProjectLocation,
     config: &crate::session::Config,
     stamp: &str,
+    only: Option<&str>,
 ) -> Result<(GitWorktree, Selection), String> {
-    let (entries, restored) = choices(project, config).await?;
+    let (entries, restored) = choices(project, config, only).await?;
     for (trees, plain) in [(entries, false), (restored, true)] {
         if let Some(tree) = trees.into_iter().find(|tree| tree.stamp == stamp) {
             let selected = Selection::check(&project.cwd, &tree, plain).await?;
@@ -271,8 +296,12 @@ pub async fn reserved(cwd: &Path, projects: &[String]) -> bool {
 pub async fn choices(
     project: &weft_proto::ProjectLocation,
     config: &crate::session::Config,
+    only: Option<&str>,
 ) -> Result<(Vec<GitWorktree>, Vec<GitWorktree>), String> {
-    let entries = list(&project.cwd).await;
+    let entries = scan(&project.cwd, only).await;
+    if only.is_some() && entries.as_ref().is_ok_and(|found| !found.is_empty()) {
+        return Ok((entries?, Vec::new()));
+    }
     let root = tokio::fs::canonicalize(crate::workspace::expand_home(&project.cwd))
         .await
         .map_err(|e| e.to_string())?;
@@ -290,6 +319,7 @@ pub async fn choices(
         if s.project_id == project.id
             && !s.archived
             && !s.needs_access
+            && only.is_none_or(|wanted| wanted == branch)
             && !branches.contains(branch)
             && !trees.iter().any(|t| Path::new(&t.cwd).starts_with(&s.cwd))
             && restored_folder(&root, &s.cwd).await
@@ -493,7 +523,8 @@ pub(crate) async fn verify(
         }
     }
     let root = PathBuf::from(line(cwd, &["rev-parse", "--show-toplevel"]).await?);
-    if !checkout(&home, &root).await {
+    let common = repository(&project).await?;
+    if !checkout(&home, &root, &common).await {
         return Err(changed.into());
     }
     let root = tokio::fs::canonicalize(root)
@@ -505,7 +536,7 @@ pub(crate) async fn verify(
     {
         return Err(changed.into());
     }
-    if repository(&project).await? != repository(cwd).await? {
+    if common != repository(cwd).await? {
         return Err(changed.into());
     }
     Ok(())
@@ -713,7 +744,16 @@ mod tests {
         let original = std::fs::read(&marker).unwrap();
         std::fs::copy(root.join(".weft/worktrees/feat-test/.git"), &marker).unwrap();
         assert_eq!(list(cwd).await.unwrap().len(), 1);
+        run(&["worktree", "add", "--force", "duplicate", "custom/path"]);
+        std::fs::copy(root.join("duplicate/.git"), &marker).unwrap();
+        assert!(resolve(cwd, "custom/path").await.is_err());
+        run(&["worktree", "remove", "duplicate"]);
         std::fs::write(marker, original).unwrap();
+        let orphan = ".weft/worktrees/unborn";
+        run(&["worktree", "add", "--detach", orphan]);
+        run(&["-C", orphan, "checkout", "--orphan", "first"]);
+        assert!(resolve(root.to_str().unwrap(), "first").await.is_ok());
+        run(&["worktree", "remove", "--force", orphan]);
         let grouped = ".weft/worktrees/features/search";
         run(&["worktree", "add", "-b", "feature/search", grouped]);
         let actual = resolve(cwd, "feature/search").await.unwrap();

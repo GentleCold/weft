@@ -54,7 +54,7 @@ pub(crate) async fn read(
                             .find(|p| p.id == id)
                             .context("unknown project")?;
                         if let Some(stamp) = stamp {
-                            resolved = crate::worktree::selected(project, config, stamp)
+                            resolved = crate::worktree::selected(project, config, stamp, None)
                                 .await
                                 .map_err(anyhow::Error::msg)?
                                 .0
