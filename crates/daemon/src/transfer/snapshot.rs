@@ -292,6 +292,7 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
             &mut first,
             &before,
             Source::Checkout {
+                parent: &root,
                 parent_has_git: true,
             },
         )?;
@@ -328,6 +329,37 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
         )?;
         super::exclusions::remember(&dir, [home])?;
         git(&root, &["worktree", "remove", group])?;
+        commit(&copy)?;
+        let replaced = root.join(group);
+        git(
+            &copy,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "foreign",
+                replaced.to_str().unwrap(),
+            ],
+        )?;
+        fs::write(replaced.join("other.txt"), "unrelated project")?;
+        assert!(pack(
+            &replaced,
+            &dir,
+            &mut tempfile::tempfile()?,
+            &before,
+            Source::Checkout {
+                parent: &root,
+                parent_has_git: true
+            }
+        )
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("checkout repository changed"));
+        git(
+            &copy,
+            &["worktree", "remove", "--force", replaced.to_str().unwrap()],
+        )?;
         assert!(
             pack(
                 &root,
@@ -506,9 +538,12 @@ fn history(
     Ok(Some(bytes))
 }
 
-pub(crate) enum Source {
+pub(crate) enum Source<'a> {
     Project,
-    Checkout { parent_has_git: bool },
+    Checkout {
+        parent: &'a Path,
+        parent_has_git: bool,
+    },
     Plain,
 }
 
@@ -517,7 +552,7 @@ pub(crate) fn pack(
     data: &Path,
     file: &mut File,
     exclusions: &super::exclusions::Paths,
-    source: Source,
+    source: Source<'_>,
 ) -> Result<Stats> {
     ensure!(
         !root
@@ -538,6 +573,21 @@ pub(crate) fn pack(
         Source::Plain => None,
         _ => repository(root)?,
     };
+    if let (Some(repo), Source::Checkout { parent, .. }) = (repository, &source) {
+        // A historical path can be reused by a different repository.
+        // Reciprocal worktree markers alone only prove its own identity.
+        let common = |cwd: &Path| -> Result<PathBuf> {
+            let output = git(
+                cwd,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?;
+            Ok(Path::new(git_line(std::str::from_utf8(&output.stdout)?)).canonicalize()?)
+        };
+        ensure!(
+            common(repo)? == common(parent)?,
+            "checkout repository changed"
+        );
+    }
     let mut stats = Stats {
         files: 0,
         skipped: 0,
@@ -561,7 +611,7 @@ pub(crate) fn pack(
                     .any(|part| homes.contains(part)))
     };
     if stats.git {
-        if let Source::Checkout { parent_has_git } = source {
+        if let Source::Checkout { parent_has_git, .. } = source {
             // All linked checkouts borrow the one validated pack. Never
             // export another object store from a path inside a project.
             // An orphan checkout has files but no commit to link yet.

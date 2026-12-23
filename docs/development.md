@@ -71,6 +71,9 @@ the installed path and filesystem identity. Earlier receipts still support
 installation checks but cannot establish plain checkout ownership for reuse.
 When copying again, enumerate a verified plain checkout independently of
 the parent repository's Git excludes. Keep the usual private file exclusions.
+Before exporting a linked checkout, verify that its Git common directory
+matches the selected repository. Scheduled wakes recheck the receipt and
+directory identity of a plain installation and reject a change of checkout type.
 The Hub preserves reservations for a project's
 branch across reconnects.
 Cleanup checks them under the same per-repository lock as checkout validation. A move

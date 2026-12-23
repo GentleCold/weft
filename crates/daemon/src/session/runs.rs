@@ -249,8 +249,11 @@ impl Session {
             return Err("Thread registration is still pending.".into());
         }
         if let Some(ticket) = ticket {
-            let location = self.location.take().ok_or("The requesting turn expired.")?;
-            let request = location.request;
+            let location = self
+                .location
+                .as_ref()
+                .ok_or("The requesting turn expired.")?;
+            let request = &location.request;
             if request.ticket != ticket
                 || request.run_id != current
                 || request.archive_seen != old.archive_revision
@@ -271,6 +274,7 @@ impl Session {
                 }
                 self.writable()?;
             }
+            self.location = None;
         }
         if let Some(checkout) = selected {
             checkout

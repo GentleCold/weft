@@ -80,6 +80,7 @@ interface Waiting {
   previous?: string;
   existing?: boolean;
   locationOnly?: boolean;
+  switchThrough?: number;
   expires: number;
   timer?: ReturnType<typeof setTimeout>;
   reply?: { client: WebSocket; request: string };
@@ -730,30 +731,41 @@ export class CloudHub extends DurableObject<Env> {
   private operations(excluding?: string) {
     // No CLI conversation id, command, token or WebSocket is persisted.
     return [...this.waiting].filter(([, job]) => job.machine !== excluding)
-      .map(([id, { machine, session, previous, expires, existing, locationOnly }]) =>
-        [id, { machine, session, previous, expires, existing, locationOnly }]);
+      .map(([id, { machine, session, previous, expires, existing, locationOnly, switchThrough }]) =>
+        [id, { machine, session, previous, expires, existing, locationOnly, switchThrough }]);
   }
 
-  private async prepare(machine: string, session: Session, command: Preparation, reply?: Waiting["reply"]) {
+  private async prepare(
+    machine: string, session: Session, command: Preparation, reply?: Waiting["reply"], switchThrough?: number,
+  ) {
     const id = command.request_id;
     const daemon = this.machine(machine);
-    if (!daemon || this.waiting.size >= 32) throw new Error("machine offline or busy");
+    if (!daemon) throw new Error("machine offline or busy");
     // Git checkout alone can take three minutes, plus several
     // metadata calls. Retain the destination across Worker restarts.
     const previous = command.type === "prepare_run" ? command.run_id : undefined;
-    if (previous && [...this.waiting.values()].some((job) => job.session.id === session.id)) {
-      throw new Error("already switching");
-    }
+    const prior = previous ? [...this.waiting].find(([, job]) => job.session.id === session.id) : undefined;
+    if (prior) {
+      // A later completed turn invalidates its predecessor's ticket.
+      // Never displace a client request or a replay of the same turn.
+      const job = prior[1];
+      if (switchThrough === undefined || job.switchThrough === undefined || !(switchThrough > job.switchThrough) ||
+          job.previous !== previous || job.machine !== machine) throw new Error("already switching");
+      this.untrack(prior[0]);
+    } else if (this.waiting.size >= 32) throw new Error("machine offline or busy");
     const existing = "existing" in command && !!command.existing || undefined;
     // A tune can land while either a UI or CLI checkout is being verified.
     const locationOnly = previous && this.catalog.sessions.get(session.id)?.effort === session.effort || undefined;
-    this.track(id, { machine, session, previous, existing, locationOnly, expires: Date.now() + 15 * 60_000, reply });
+    this.track(id, { machine, session, previous, existing, locationOnly, switchThrough,
+      expires: Date.now() + 15 * 60_000, reply });
     try {
       await this.persistJobs();
     } catch (error) {
       this.untrack(id);
+      if (prior) this.track(...prior);
       throw error;
     }
+    if (prior) this.configure(machine);
     return send(daemon, command);
   }
 
@@ -823,7 +835,7 @@ export class CloudHub extends DurableObject<Env> {
       if (m.location && m.state === "idle" && !m.background && m.through !== null) {
         try {
           const { session, command } = this.catalog.relocate(machine, m.id, m.location, random());
-          await this.prepare(machine, session, command);
+          await this.prepare(machine, session, command, undefined, m.through);
         } catch {
           // A newer turn, archive or concurrent switch wins. Never retry a move.
         }

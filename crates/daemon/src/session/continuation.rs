@@ -120,9 +120,7 @@ impl Session {
                 let config = self.shared.config.borrow().clone();
                 let spec = config.available_session(&self.id, true)?;
                 let path = self
-                    .check_while_running(crate::worktree::identity(&spec.cwd))
-                    .await?;
-                self.check_while_running(Self::verify_directory(spec, &path))
+                    .check_while_running(crate::worktree::wake_directory(&config.data_dir, spec))
                     .await?;
                 self.check_wake_run(run)?;
                 let when = if watch.is_some() {
@@ -214,8 +212,12 @@ impl Session {
             .get(id)
             .cloned()
             .ok_or("Review the wake in the current workspace before running it.")?;
-        self.check_while_running(Self::verify_directory(spec, &path))
+        let current = self
+            .check_while_running(crate::worktree::wake_directory(&config.data_dir, spec))
             .await?;
+        if current != path {
+            return Err("The wake directory changed. Review its location first.".into());
+        }
         self.check_wake_run(&spec.run_id)?;
         Ok(path)
     }

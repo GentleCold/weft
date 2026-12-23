@@ -255,8 +255,8 @@ pub(crate) fn restored_checkouts(
     Ok(found)
 }
 
-#[test]
-fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<()> {
+#[tokio::test]
+async fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().canonicalize()?;
     let db = Connection::open(root.join("daemon.db"))?;
@@ -273,14 +273,28 @@ fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<()> {
     let tree = &paths[1];
     std::fs::create_dir_all(tree)?;
     let cwd = tree.to_string_lossy().to_string();
+    let spec = serde_json::from_value(serde_json::json!({
+        "id":"test", "run_id":"run", "project_id":"project", "preset_id":"preset",
+        "root":root, "cwd":tree, "worktree":"test", "archived":false
+    }))?;
     let scan = || restored_checkouts(&root, &[super::directory(&cwd)?]);
     assert!(scan()?.is_empty());
     let receipt = local_layout(&layout, &paths, &paths)?;
     db.execute("INSERT INTO archive_receipts VALUES (?1, '{}')", [receipt])?;
     assert!(scan()?.contains(tree));
+    let wake = crate::worktree::wake_directory(&root, &spec)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_ne!(
+        wake,
+        crate::worktree::identity(&cwd)
+            .await
+            .map_err(anyhow::Error::msg)?
+    );
     std::fs::rename(tree, root.join("moved"))?;
     std::fs::create_dir(tree)?;
     assert!(scan()?.is_empty());
+    assert!(crate::worktree::wake_directory(&root, &spec).await.is_err());
     db.execute(
         "INSERT INTO archive_receipts VALUES (?1, ?2)",
         [

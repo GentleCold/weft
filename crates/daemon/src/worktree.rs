@@ -472,6 +472,8 @@ pub async fn prepare(directory: &str, branch: &str) -> Result<String, String> {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Identity {
     path: PathBuf,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plain_wake: bool,
     #[cfg(unix)]
     node: (u64, u64),
     #[cfg(windows)]
@@ -518,6 +520,7 @@ pub(crate) async fn identity(dir: &str) -> Result<Identity, String> {
     }
     Ok(Identity {
         path,
+        plain_wake: false,
         #[cfg(unix)]
         node: {
             use std::os::unix::fs::MetadataExt;
@@ -526,6 +529,37 @@ pub(crate) async fn identity(dir: &str) -> Result<Identity, String> {
         #[cfg(windows)]
         created: std::os::windows::fs::MetadataExt::creation_time(&meta),
     })
+}
+
+// A wake must never cross between a Git branch and a plain installation,
+// even if the directory itself survives that change.
+pub(crate) async fn wake_directory(
+    data: &Path,
+    spec: &weft_proto::SessionSpec,
+) -> Result<Identity, String> {
+    let mut dir = identity(&spec.cwd).await?;
+    let Some(branch) = spec.worktree.as_deref() else {
+        return Ok(dir);
+    };
+    let project = identity(&spec.root).await?;
+    if restored_folder(&project.path, &spec.cwd).await {
+        let data = data.to_owned();
+        let cwd = spec.cwd.clone();
+        let restored = tokio::task::spawn_blocking(move || {
+            let installed = crate::archive::directory(&cwd)?;
+            crate::archive::restored_checkouts(&data, &[installed])
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        if !restored.contains(&dir.path) || identity(&spec.cwd).await? != dir {
+            return Err("The installed checkout changed. Review the wake location.".into());
+        }
+        dir.plain_wake = true;
+    } else {
+        verify_git(&project.path, &dir.path, branch).await?;
+    }
+    Ok(dir)
 }
 
 pub(crate) async fn verify(

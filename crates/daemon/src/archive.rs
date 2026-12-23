@@ -589,6 +589,7 @@ pub fn pack(
             }
             None => snapshot::Source::Project,
             Some(tree) => snapshot::Source::Checkout {
+                parent: &source.paths[tree.parent],
                 parent_has_git: repositories[tree.parent],
             },
         };
