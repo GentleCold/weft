@@ -20,8 +20,13 @@ export function diffWindow(
   const first = () => Math.min(range().first, Math.max(0, blocks() - 1));
   const start = () => first() * size;
   const visible = createMemo(() => rows().slice(start(), range().end * size));
+  let mounting = false;
   const mount = (index: number) => {
     if (index >= start() && index < start() + visible().length) return;
+    // Replacing the mounted rows can temporarily clamp scrollTop. Ignore
+    // that scroll until the caller positions the new row in the next frame.
+    if (!mounting) requestAnimationFrame(() => { mounting = false; });
+    mounting = true;
     const block = Math.floor(index / size);
     setRange({ first: Math.max(0, block - 1), end: block + 2 });
   };
@@ -63,7 +68,7 @@ export function diffWindow(
       if (delta) for (let i = end + 1; i <= last; i++) tops[i] += delta;
     };
     const follow = () => {
-      if (!room.clientHeight || !lines.clientWidth) return;
+      if (mounting || !room.clientHeight || !lines.clientWidth) return;
       const top = room.getBoundingClientRect().top - lines.getBoundingClientRect().top;
       let low = Math.max(0, lowerBound(tops, top) - 2);
       let high = Math.min(last, lowerBound(tops, top + room.clientHeight) + 1);

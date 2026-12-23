@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { HIT_LIMIT, patchHits, threadPage } from "../src/lib/find.ts";
 import { diffOffsets } from "../src/lib/diffContext.ts";
 import { parseDiff, splitRows } from "../src/lib/diff.ts";
-import { symbolGesture } from "../src/lib/symbols.ts";
+import { patchWord, symbolGesture } from "../src/lib/symbols.ts";
 
 test("releasing the modifier before the mouse cannot turn a jump into a plain click", () => {
   globalThis.document = { documentElement: { hasAttribute: () => false } };
@@ -84,4 +84,23 @@ test("a refreshed patch preserves measurements only for compatible blocks", () =
   next[0].left.text = "@@ -0,0 +1,12 @@";
   next[5].left.text = "edited";
   assert.deepEqual(diffOffsets(next, 4, old).tops, [0, 120, 200, 370]);
+});
+
+test("diff word motions cross unmounted groups, wrap, and keep the side of a paired change", () => {
+  const rows = [
+    { left: { before: 1, text: "old" }, right: { after: 1, text: "first next" } },
+    ...Array.from({ length: 500 }, (_, i) => ({ right: { after: i + 2, text: "1234" } })),
+    { right: { after: 502, text: "last" } },
+  ];
+  const old = patchWord(rows, true, false).token;
+  assert.equal(old.before, true);
+  const first = patchWord(rows, true, false, old).token;
+  assert.equal(first.name, "first");
+  const next = patchWord(rows, true, false, first).token;
+  const last = patchWord(rows, true, false, next);
+  assert.equal(last.index, 501);
+  assert.equal(last.token.name, "last");
+  assert.deepEqual(patchWord(rows, true, true, last.token).token, next);
+  assert.deepEqual(patchWord(rows, true, false, last.token).token, old);
+  assert.equal(patchWord([], false, false), undefined);
 });

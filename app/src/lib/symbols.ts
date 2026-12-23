@@ -1,3 +1,5 @@
+import type { DiffRow } from "./diffContext";
+
 const identifier = /[$_\p{ID_Start}][$\p{ID_Continue}]*/gu;
 
 export type SymbolPosition = { name: string; line: number; column: number };
@@ -26,6 +28,36 @@ export function identifierAt(text: string, offset: number) {
   for (const match of text.matchAll(identifier)) {
     if (match.index > offset) break;
     if (match.index + match[0].length >= offset) return { name: match[0], column: match.index };
+  }
+}
+
+export type PatchPosition = { line: number; before: boolean; column?: number };
+
+/** Visit source cells in display order, including both sides of a split row.
+ * Line coordinates survive scrolling, remounts and expanded context. */
+export function patchWord(rows: DiffRow[], split: boolean, backward: boolean, from?: PatchPosition) {
+  const width = split ? 2 : 1;
+  const length = rows.length * width;
+  if (!length) return;
+  const row = from ? rows.findIndex(({ left, right }) =>
+    (from.before ? left?.before : (split ? right : left)?.after) === from.line) : -1;
+  const start = row < 0 ? (backward ? length - 1 : 0) : row * width + Number(split && !from?.before);
+  for (let i = 0; i <= length; i++) {
+    const cell = (start + (backward ? length - i : i)) % length;
+    const index = Math.floor(cell / width);
+    const line = cell % width ? rows[index].right : rows[index].left;
+    if (!line) continue;
+    const before = split ? cell % width === 0 : !line.after;
+    const number = before ? line.before : line.after;
+    if (!number) continue;
+    const words = line.text.matchAll(identifier);
+    for (const word of backward ? Array.from(words).reverse() : words) {
+      if (!i && row >= 0 && from?.column !== undefined &&
+          (backward ? word.index >= from.column : word.index <= from.column)) continue;
+      if (word[0].length <= 256) {
+        return { index, token: { name: word[0], line: number, column: word.index, before } };
+      }
+    }
   }
 }
 

@@ -91,20 +91,46 @@ export function followStashes() {
 
 // After a change the directory owns the refresh. A composer can reuse
 // the result, but leaving the thread must not cancel the badge update.
-const refreshing = new Map<string, Promise<TrayEntry[]>>();
+const refreshing = new Map<string, {
+  owner?: string;
+  result: Promise<TrayEntry[]>;
+  repeat: () => void;
+}>();
 function refreshTray(id: string, owner: string | undefined) {
-  const job: Promise<TrayEntry[]> = readTray(id, owner, () => refreshing.get(id) === job).finally(() => {
-    if (refreshing.get(id) === job) refreshing.delete(id);
+  const prior = refreshing.get(id);
+  if (prior && prior.owner === owner) {
+    prior.repeat();
+    return prior.result;
+  }
+  // Saves can finish while a preview read is pending. Existing subscribers
+  // follow the last read in the burst, even after their composer closes.
+  let again = false;
+  const collect = async () => {
+    for (;;) {
+      again = false;
+      try {
+        const entries = await readTray(id, owner, () => !again);
+        if (!again) return entries;
+      } catch (error) {
+        if (!again) throw error;
+      }
+    }
+  };
+  const result = collect().finally(() => {
+    if (refreshing.get(id)?.result === result) refreshing.delete(id);
   });
-  refreshing.set(id, job);
-  return job;
+  refreshing.set(id, { owner, result, repeat: () => { again = true; } });
+  return result;
 }
 
 export function createTray(id: string) {
   let mounted = true;
   onCleanup(() => { mounted = false; });
-  const rows = createLoad((_, signal) => refreshing.get(id) ??
-    readTray(id, draftMachine(id), () => !signal.aborted, signal));
+  const rows = createLoad((_, signal) => {
+    const job = refreshing.get(id);
+    const owner = draftMachine(id);
+    return job && job.owner === owner ? job.result : readTray(id, owner, () => !signal.aborted, signal);
+  });
   const refresh = (owner: string | undefined) => {
     const job = refreshTray(id, owner);
     if (mounted) rows.reload();

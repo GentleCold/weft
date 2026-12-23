@@ -14,12 +14,11 @@ export function findState() {
   const [request, reveal] = createSignal({ index: 0 });
   let shown: { index: number } | undefined;
   // A new revision refreshes highlights. Only a new command moves the viewport.
-  const consume = () => {
-    if (shown === request()) return false;
-    shown = request();
-    return true;
+  const pending = () => shown !== request();
+  const consume = () => { shown = request(); };
+  return {
+    opened, show, text, setText, request, reveal, pending, consume, editing: undefined as HTMLInputElement | undefined,
   };
-  return { opened, show, text, setText, request, reveal, consume, editing: undefined as HTMLInputElement | undefined };
 }
 
 /** One find bar per reader. The reader owns matching and scrolling. */
@@ -27,7 +26,7 @@ export function findBar(
   count: () => number, prepare: () => void, restore: () => void, anchored?: () => number,
   state = findState(),
 ) {
-  const { opened, show, text, setText, request, reveal } = state;
+  const { opened, show, text, setText, request, reveal, pending, consume } = state;
   const position = () => Math.min(anchored?.() ?? request().index, Math.max(0, count() - 1));
   let field!: HTMLInputElement;
   const change = (value: string) => {
@@ -99,5 +98,5 @@ export function findBar(
     </>;
   }
   const needle = () => opened() ? text() : "";
-  return { opened, request, consume: state.consume, needle, position, open, close, step, Controls };
+  return { opened, request, pending, consume, needle, position, open, close, step, Controls };
 }

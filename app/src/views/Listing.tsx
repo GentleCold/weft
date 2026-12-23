@@ -56,15 +56,15 @@ export function Listing(props: {
   let lookup: AbortController | undefined;
   const cancel = () => { request++; lookup?.abort(); lookup = undefined; };
   onCleanup(cancel);
-  const clear = () => {
+  const invalidate = () => {
     cancel();
     setHits(undefined);
     setMessage("");
     setNotice("");
     setMiss(undefined);
-    setTerm("");
     pick(undefined);
   };
+  const clear = () => { invalidate(); setTerm(""); };
   const jump = (hit: LineHit) => {
     clear();
     const base = { kind: "file" as const, sessionId: props.sessionId, commit: props.commit };
@@ -207,7 +207,7 @@ export function Listing(props: {
     event.preventDefault();
   };
   // Find survives revalidation, but symbol positions belong to one source.
-  createEffect(() => props.text, clear);
+  createEffect(() => props.text, invalidate);
   const ready = createMemo(() => !!props.text);
   createEffect(() => ready() && props.target, (target) => {
     if (!target || !target.line || listing.closest("[hidden]")) return;
@@ -246,7 +246,8 @@ export function Listing(props: {
       if (!room || !active) return;
       listing.querySelector("mark.active")?.classList.remove("active");
       active.classList.add("active");
-      if (!find.consume()) return;
+      if (!find.pending()) return;
+      find.consume();
       const box = active.getBoundingClientRect();
       const outer = room.getBoundingClientRect();
       room.scrollTop += box.top - outer.top - room.clientHeight * .45;

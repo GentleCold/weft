@@ -161,7 +161,9 @@ function Patch(props: DiffProps): JSX.Element {
   const { start, visible, mount } = diffWindow(rows, active, () => body, props.viewport);
   const find = findBar(() => matches().length, () => navigation?.clear(),
     () => figure.focus({ preventScroll: true }), () => anchor().index, props.find);
-  const navigation = review && diffNavigation(review, () => figure, active, find.open);
+  const navigation = review && diffNavigation(review, () => figure, active, find.open, {
+    rows, split: () => !!props.split, mount, visible,
+  });
   if (navigation) createEffect(() => props.split, navigation.clear);
   const matches = createMemo(() => patchHits(rows(), find.needle()));
   // Paired rows and expanded context reuse their source line objects.
@@ -183,7 +185,7 @@ function Patch(props: DiffProps): JSX.Element {
   let selection: Range | undefined;
   createEffect(() => find.opened() && find.request(), (action) => {
     const hit = action && untrack(current);
-    if (!hit || !find.consume()) return;
+    if (!hit || !find.pending()) return;
     mount(hit.row);
     let frame: number;
     const scroll = () => {
@@ -207,6 +209,7 @@ function Patch(props: DiffProps): JSX.Element {
       if (box.left < viewport.left || box.right > viewport.right) {
         lines.scrollLeft += box.left - viewport.left - viewport.width * .4;
       }
+      find.consume();
     };
     frame = requestAnimationFrame(scroll);
     return () => cancelAnimationFrame(frame);
