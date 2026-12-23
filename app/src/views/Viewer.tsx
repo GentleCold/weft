@@ -109,9 +109,15 @@ export function findInReader(reader: HTMLElement) {
   if (!target) return;
   const page = reader.querySelector<HTMLElement>(".patch-page");
   let path = page?.dataset.patchPath;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const pending = reader.querySelector<HTMLInputElement>(".pending-find")!;
   let switched = false;
+  let composing = false;
   const attempt = () => {
-    if (!current() || modal() || !reader.matches(".focused") || !target.isConnected) return true;
+    if (pending.hidden ? !current() : document.activeElement !== pending) return true;
+    if (modal() || !reader.matches(".focused") || !target.isConnected) return true;
+    if (composing) return false;
     if (list && visiblePatch(list) !== target) return true;
     path ??= page?.dataset.patchPath;
     if (path !== page?.dataset.patchPath) return true;
@@ -147,13 +153,28 @@ export function findInReader(reader: HTMLElement) {
   const stop = () => {
     observer.disconnect();
     list?.removeEventListener("wheel", stop);
-    window.clearTimeout(timer);
+    controller.abort();
+    pending.hidden = true;
+    pending.value = "";
   };
-  const observer = new MutationObserver(() => { if (attempt()) stop(); });
-  const timer = window.setTimeout(stop, 30_000);
+  const resume = () => { if (!signal.aborted && attempt()) stop(); };
+  const observer = new MutationObserver(resume);
   list?.addEventListener("wheel", stop, { passive: true });
   observer.observe(target, { childList: true, subtree: true, attributeFilter: ["data-patch-path", "data-no-find"] });
   if (attempt()) stop();
+  else {
+    // Capture typing immediately, even when the previous focus was a composer.
+    pending.hidden = false;
+    pending.focus({ preventScroll: true });
+    pending.addEventListener("blur", stop, { signal });
+    pending.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      stop();
+    }, { signal });
+    pending.addEventListener("compositionstart", () => { composing = true; }, { signal });
+    pending.addEventListener("compositionend", () => { composing = false; queueMicrotask(resume); }, { signal });
+  }
   return stop;
 }
 
@@ -242,6 +263,8 @@ export function Viewer(props: { covered: boolean }): JSX.Element {
               <section class={{ "dock-view": true, focused: one === viewing() }} hidden={!visible()}
                 id={"reader-" + at()} data-slot={slot()} aria-label={nameOf(one).name} role="tabpanel"
                 onPointerDown={() => focusView(one)} onFocusIn={() => focusView(one)}>
+                <input class="pending-find" hidden type="text" maxlength={256} placeholder={t.git.find}
+                  aria-label={t.git.find} />
                 <Switch>
                   <Match when={one.kind === "file" && one} keyed>
                     {(file) => (

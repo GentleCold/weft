@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import { diffOffsets, type DiffOffsets, type DiffRow } from "../lib/diffContext";
 import { lowerBound } from "../lib/list";
@@ -14,6 +14,25 @@ export interface DiffViewport {
 export function diffWindow(
   rows: () => DiffRow[], active: () => boolean, element: () => HTMLElement, viewport?: DiffViewport,
 ) {
+  // Pin a growing drag only until pointer release. A completed review
+  // quote already has its own source coordinates in Review.
+  let drag: AbortController | undefined;
+  const release = () => { drag?.abort(); drag = undefined; };
+  onCleanup(release);
+  const begin = (event: PointerEvent) => {
+    release();
+    if (event.button || event.ctrlKey || event.metaKey) return;
+    const { signal } = drag = new AbortController();
+    for (const name of ["pointerup", "pointercancel", "blur"]) {
+      window.addEventListener(name, release, { capture: name !== "blur", signal });
+    }
+  };
+  let gutter: { row: DiffRow; side: string } | undefined;
+  const takeGutter = () => {
+    const held = gutter;
+    gutter = undefined;
+    return held;
+  };
   const size = 64;
   const blocks = () => Math.ceil(rows().length / size);
   const [range, setRange] = createSignal(viewport?.range ?? { first: 0, end: 3 });
@@ -74,7 +93,7 @@ export function diffWindow(
       let high = Math.min(last, lowerBound(tops, top + room.clientHeight) + 1);
       // Keep the native range intact as the reader extends it past the
       // window. Once released, the next scroll sheds the extra rows.
-      const selection = window.getSelection();
+      const selection = drag && window.getSelection();
       if (selection && !selection.isCollapsed && selection.containsNode(lines, true)) {
         const block = (node: Node | null, fallback: number) => {
           if (!node || node === lines || !lines.contains(node)) return fallback;
@@ -86,6 +105,16 @@ export function diffWindow(
         high = Math.max(high, block(range.endContainer, end - 1) + 1);
       }
       if (low === from && high === end) return;
+      const button = document.activeElement;
+      if (button instanceof HTMLButtonElement && button.dataset.side && lines.contains(button)) {
+        const item = button.closest(".diff-pair") ?? button.closest(".diff-line");
+        const index = Array.prototype.indexOf.call(lines.children, item);
+        const block = from + Math.floor(index / size);
+        if (index >= 0 && (block < low || block >= high)) {
+          lines.closest("figure")?.focus({ preventScroll: true });
+          gutter = { row: shown[index], side: button.dataset.side };
+        }
+      }
       if (high === last && room.scrollTop + room.clientHeight >= room.scrollHeight - 1) {
         bottom = room.scrollTop;
       } else if (low < from && high > from) {
@@ -109,5 +138,5 @@ export function diffWindow(
       room.removeEventListener("scroll", follow);
     };
   });
-  return { start, visible, mount };
+  return { start, visible, mount, begin, takeGutter };
 }

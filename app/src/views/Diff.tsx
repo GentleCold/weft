@@ -38,14 +38,13 @@ function focusLine(row: Element | null, side: string, step: -1 | 0 | 1 = 0): boo
 }
 
 // The figure is the only tab stop for line numbers.
-function lineKey(figure: HTMLElement, event: KeyboardEvent): boolean {
-  if (event.shiftKey || !event.key.startsWith("Arrow")) return false;
-  const target = event.target as HTMLElement;
+function lineKey(figure: HTMLElement, key: string, target: HTMLElement): boolean {
+  if (!key.startsWith("Arrow")) return false;
   if (target !== figure && !target.matches("button.diff-no")) return false;
   const lines = figure.querySelector(".diff-lines");
   if (!lines) return false;
-  const vertical = event.key === "ArrowDown" || event.key === "ArrowUp";
-  const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+  const vertical = key === "ArrowDown" || key === "ArrowUp";
+  const forward = key === "ArrowDown" || key === "ArrowRight";
   const row = target.closest(".diff-lines > *");
   if (!vertical) return focusLine(row, forward ? "after" : "before");
   const next = forward ? (row ? row.nextElementSibling : lines.firstElementChild)
@@ -158,7 +157,7 @@ function Patch(props: DiffProps): JSX.Element {
     props.split ? splitRows(parsed().lines) : parsed().lines.map((left) => ({ left })));
   const rows = createMemo<DiffRow[]>(() => context?.rows(baseRows()) ?? baseRows());
   const length = () => rows().length;
-  const { start, visible, mount } = diffWindow(rows, active, () => body, props.viewport);
+  const { start, visible, mount, begin, takeGutter } = diffWindow(rows, active, () => body, props.viewport);
   const find = findBar(() => matches().length, () => navigation?.clear(),
     () => figure.focus({ preventScroll: true }), () => anchor().index, props.find);
   const navigation = review && diffNavigation(review, () => figure, active, find.open, {
@@ -304,7 +303,24 @@ function Patch(props: DiffProps): JSX.Element {
     const key = event.key;
     const before = performance.now() < until ? chord : "";
     chord = "";
-    if (lineKey(figure, event)) {
+    const held = takeGutter();
+    if (held && event.target === figure && !event.shiftKey && (key.startsWith("Arrow") || key === "Enter")) {
+      const index = rows().indexOf(held.row);
+      if (index >= 0) {
+        event.preventDefault();
+        mount(index);
+        requestAnimationFrame(() => {
+          if (document.activeElement !== figure || !active()) return;
+          const row = body.children[index - start()];
+          const button = row?.querySelector<HTMLButtonElement>(`button[data-side="${held.side}"]`);
+          if (!button) return;
+          if (key === "Enter") button.click();
+          else if (!lineKey(figure, key, button)) focusLine(row, held.side, 0);
+        });
+        return;
+      }
+    }
+    if (!event.shiftKey && lineKey(figure, key, event.target as HTMLElement)) {
       navigation?.clear();
       return event.preventDefault();
     }
@@ -337,7 +353,11 @@ function Patch(props: DiffProps): JSX.Element {
     <figure class="diff" ref={figure} data-path={props.diff.path} tabindex={props.onLine ? 0 : -1}
       aria-label={props.diff.path} onKeyDown={navigate}
       aria-description={props.onLine ? (review ? `${t.git.lineKeys} · ${t.git.diffKeys}` : t.git.lineKeys) : undefined}
-      onPointerDown={navigation?.press} onClick={navigation?.click}>
+      onBlur={() => { takeGutter(); }} onPointerDown={(event) => {
+        takeGutter();
+        if (body.contains(event.target as Node)) begin(event);
+        navigation?.press(event);
+      }} onClick={navigation?.click}>
       <figcaption>
         <Show when={props.onOpen} fallback={<span class="diff-path">{props.diff.path}</span>}>
           <button type="button" class="diff-path" title={props.diff.path} onClick={() => props.onOpen?.()}>

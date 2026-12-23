@@ -173,6 +173,10 @@ export function Workbench(): JSX.Element {
         field?.select();
         return !!field;
       };
+      if (event.target instanceof HTMLInputElement && event.target.classList.contains("pending-find")) {
+        event.target.select();
+        return;
+      }
       cancelFind?.();
       // On desktop an expanded reader covers the chats, but the directory
       // and a docked panel can still be used beside it.

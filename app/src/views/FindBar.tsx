@@ -33,7 +33,7 @@ export function findBar(
     setText(value);
     reveal({ index: 0 });
   };
-  const open = (initial?: string) => {
+  const open = (initial?: string, caret?: [number | null, number | null]) => {
     prepare();
     if (initial !== undefined) change(initial);
     else if (!opened()) reveal({ index: request().index });
@@ -42,7 +42,8 @@ export function findBar(
     requestAnimationFrame(() => {
       if (current() && field?.isConnected && field.getClientRects().length) {
         field.focus();
-        field.select();
+        if (caret) field.setSelectionRange(...caret);
+        else field.select();
       }
     });
   };
@@ -62,7 +63,12 @@ export function findBar(
       field.setSelectionRange(old.selectionStart, old.selectionEnd);
     });
     return <>
-      <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={() => open()}>
+      <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={() => {
+        const input = document.activeElement;
+        if (input instanceof HTMLInputElement && input.classList.contains("pending-find") && input.value) {
+          open(input.value, [input.selectionStart, input.selectionEnd]);
+        } else open();
+      }}>
         <Icon name="search" />
       </button>
       <Show when={opened()}>

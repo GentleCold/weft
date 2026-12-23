@@ -132,9 +132,9 @@ export function createTray(id: string) {
     return job && job.owner === owner ? job.result : readTray(id, owner, () => !signal.aborted, signal);
   });
   const refresh = (owner: string | undefined) => {
-    const job = refreshTray(id, owner);
+    // An owner change may make this a background-only read.
+    void refreshTray(id, owner).catch(() => {});
     if (mounted) rows.reload();
-    else void job.catch(() => {});
   };
   return { ...rows, refresh };
 }

@@ -125,7 +125,17 @@ export function Search(props: { onClose: () => void; sessionId?: string }): JSX.
     }
     const { signal } = current = new AbortController();
     setBusy(true);
-    const show = (value: Found) => { if (!signal.aborted) setFound(value); };
+    const show = (value: Found) => {
+      if (signal.aborted) return;
+      const more = before !== undefined && results.querySelector<HTMLButtonElement>(".older-matches:focus");
+      const start = more && results.querySelectorAll(".found-row").length;
+      setFound(value);
+      if (more && start) requestAnimationFrame(() => {
+        if (signal.aborted || document.activeElement !== more && document.activeElement !== document.body) return;
+        const buttons = results.querySelectorAll<HTMLButtonElement>(".found-row");
+        (buttons[start] ?? buttons[start - 1] ?? field).focus();
+      });
+    };
     const search = thread ? findThread(thread, needle, signal, before).then(show) :
       where === "code" ? findLines(target, needle, signal).then(show) : findMessages(needle, signal, show);
     void search.catch((error) => {
@@ -320,8 +330,8 @@ export function Search(props: { onClose: () => void; sessionId?: string }): JSX.
                         )}
                       </For>
                       <Show when={messages().before}>{(before) =>
-                        <button class="row-line" type="button" disabled={busy()}
-                          onClick={() => run(messages().needle, "messages", before())}>
+                        <button class="row-line older-matches" type="button" aria-disabled={busy() ? "true" : undefined}
+                          onClick={() => { if (!busy()) run(messages().needle, "messages", before()); }}>
                           {busy() ? t.search.looking : t.search.older}
                         </button>
                       }</Show>
