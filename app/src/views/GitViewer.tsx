@@ -259,12 +259,44 @@ function FilePatch(props: {
       next.revision === previous.revision && next.root === previous.root && next.deleted === previous.deleted &&
       next.truncated === previous.truncated ? previous : next;
   });
-  // WebKit can reset the scroll offset while detaching a focused input.
-  // Reapply it once the replacement patch has its virtual padding.
+  // A refreshed block above the viewport can lose its measured height.
+  // Remember the visible source line relative to the reader, with the
+  // pixel offset as a fallback if that line leaves the patch.
   let room!: HTMLDivElement;
   let top = 0;
-  createEffect(snapshot, () => {
-    if (top) queueMicrotask(() => { if (room.isConnected) room.scrollTop = top; });
+  let anchor: { selector: string; offset: number } | undefined;
+  const remember = () => {
+    if (!room.clientHeight) return;
+    top = room.scrollTop;
+    anchor = undefined;
+    const lines = room.querySelector(".diff-lines")?.children;
+    if (!top || !lines?.length) return;
+    const edge = room.getBoundingClientRect().top;
+    const header = room.querySelector("figcaption")?.getBoundingClientRect().bottom ?? edge;
+    let lo = 0, hi = lines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (lines[mid].getBoundingClientRect().bottom <= header) lo = mid + 1;
+      else hi = mid;
+    }
+    const row = lines[lo];
+    const cell = row?.matches(".diff-line") ? row : row?.querySelector("[data-after], [data-before]");
+    if (!cell) return;
+    const side = cell.hasAttribute("data-after") ? "after" : "before";
+    const number = cell.getAttribute("data-" + side);
+    if (number) anchor = {
+      selector: `.diff-line[data-${side}="${number}"]`,
+      offset: cell.getBoundingClientRect().top - edge,
+    };
+  };
+  createEffect(() => props.active && snapshot(), (diff) => {
+    if (diff && top) queueMicrotask(() => {
+      if (!room.clientHeight) return;
+      const line = anchor && room.querySelector(anchor.selector);
+      if (anchor && line) {
+        room.scrollTop += line.getBoundingClientRect().top - room.getBoundingClientRect().top - anchor.offset;
+      } else room.scrollTop = top;
+    });
   });
   const open = (line?: number, before = false) => {
     const diff = snapshot();
@@ -273,7 +305,7 @@ function FilePatch(props: {
     props.open(revision ? path : joinPath(diff.root, path), line, revision);
   };
   return (
-    <div class="dock-scroll viewer-diffs" ref={room} onScroll={() => { top = room.scrollTop; }}
+    <div class="dock-scroll viewer-diffs" ref={room} onScroll={remember}
       onPointerDown={props.pan} tabindex="0" aria-label={t.viewer.pan}>
       <Show when={load.problem()}>{(error) => <p class="hint problem" data-no-find>{error()}
         <button class="link" type="button" onClick={load.reload}>{t.attach.retry}</button>
