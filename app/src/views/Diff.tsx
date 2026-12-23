@@ -11,7 +11,7 @@ import { markdownPath } from "../lib/filetypes";
 import { createLoad } from "../lib/load";
 import type { FileDiff, PatchSource } from "../proto";
 import { query } from "../state/sessions";
-import { diffWindow } from "./diffWindow";
+import { diffWindow, type DiffViewport } from "./diffWindow";
 import { findBar, type findState } from "./FindBar";
 import { diffContext } from "./DiffContext";
 import { diffNavigation, type DiffSource } from "./DiffNavigation";
@@ -66,6 +66,7 @@ export function Delta(props: { added: number; removed: number; total?: boolean }
 
 interface DiffProps {
   find?: ReturnType<typeof findState>;
+  viewport?: DiffViewport;
   active?: boolean;
   diff: FileDiff;
   sessionId?: string;
@@ -157,7 +158,7 @@ function Patch(props: DiffProps): JSX.Element {
     props.split ? splitRows(parsed().lines) : parsed().lines.map((left) => ({ left })));
   const rows = createMemo<DiffRow[]>(() => context?.rows(baseRows()) ?? baseRows());
   const length = () => rows().length;
-  const { start, visible, mount } = diffWindow(rows, active, () => body);
+  const { start, visible, mount } = diffWindow(rows, active, () => body, props.viewport);
   const find = findBar(() => matches().length, () => navigation?.clear(),
     () => figure.focus({ preventScroll: true }), () => anchor().index, props.find);
   const navigation = review && diffNavigation(review, () => figure, active, find.open);

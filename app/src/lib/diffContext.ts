@@ -18,15 +18,22 @@ export interface DiffOffsets {
 // source lines. Carry measured heights across refreshes of the same blocks.
 export function diffOffsets(items: DiffRow[], size: number, previous?: DiffOffsets): DiffOffsets {
   const tops = [0];
-  const same = (index: number) => {
-    const before = previous?.items[index];
-    const row = items[index];
-    return before && before.left === row.left && before.right === row.right && before.gap === row.gap;
+  // A hunk's line count changes even when a new line is far below the fold.
+  const same = (a?: DiffLine, b?: DiffLine) =>
+    a === b || a?.kind === b?.kind && (a?.kind === "hunk" || a?.text === b?.text);
+  // A working-copy refresh re-parses even unchanged groups of wrapped lines.
+  const compatible = (start: number, end: number) => {
+    if (!previous || Math.min(start + size, previous.items.length) !== end) return false;
+    for (let i = start; i < end; i++) {
+      const a = previous.items[i], b = items[i];
+      if (!same(a.left, b.left) || !same(a.right, b.right) || !!a.gap !== !!b.gap) return false;
+    }
+    return true;
   };
   for (let i = 0; i < items.length; i += size) {
     const end = Math.min(i + size, items.length);
     const block = i / size;
-    const kept = previous && same(i) && same(end - 1) && Math.min(i + size, previous.items.length) === end;
+    const kept = previous && compatible(i, end);
     const height = kept ? previous.tops[block + 1] - previous.tops[block] : (end - i) * 20;
     tops.push(tops[block] + height);
   }

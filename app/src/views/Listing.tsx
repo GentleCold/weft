@@ -256,14 +256,19 @@ export function Listing(props: {
     });
     return () => cancelAnimationFrame(frame);
   });
+  // A cached source can be shorter than the revision we jumped from.
+  // Wait for the requested line, but never replay a completed command.
+  const movement = createMemo(() => cursor() ?? (props.line && { mode: "target" as const }));
+  let handled: ReturnType<typeof movement>;
   createEffect(
-    () => ready() && (cursor() ?? (props.line && { mode: "target" as const })),
+    () => ready() && !missing() && movement(),
     (target) => {
-      if (!target || target.mode === "click") return;
+      if (!target || target === handled || target.mode === "click") return;
       const { mode } = target;
       const frame = requestAnimationFrame(() => {
         // A search started during decoding supersedes the original line
         // jump. Check after deferred writes, without replaying on close.
+        handled = target;
         if (mode === "target" && find.needle()) return;
         const mark = listing.querySelector<HTMLElement>(".viewer-mark");
         const room = listing.closest<HTMLElement>(".dock-scroll");

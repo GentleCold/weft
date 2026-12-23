@@ -75,3 +75,13 @@ test("resolving a trailing context gap retains measured padding in a long wrappe
   const split = rows.map((row) => ({ ...row, right: row.left }));
   assert.deepEqual(diffOffsets(split, 4, old).tops, [0, 80, 160, 180]);
 });
+
+test("a refreshed patch preserves measurements only for compatible blocks", () => {
+  const items = Array.from({ length: 12 }, (_, i) => ({ left: { kind: "add", text: "wrapped " + i } }));
+  items[0] = { left: { kind: "hunk", text: "@@ -0,0 +1,11 @@" } };
+  const old = { items, tops: [0, 120, 310, 480] };
+  const next = structuredClone(items);
+  next[0].left.text = "@@ -0,0 +1,12 @@";
+  next[5].left.text = "edited";
+  assert.deepEqual(diffOffsets(next, 4, old).tops, [0, 120, 200, 370]);
+});

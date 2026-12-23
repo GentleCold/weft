@@ -225,6 +225,7 @@ function FilePatch(props: {
     sessionId: props.sessionId, path: props.path, commit: props.commit, read: props.read,
   }));
   const find = findState();
+  const viewport = {};
   const load = createLoad(read.load, { initial: read.data, active: commit ? () => props.active : undefined });
   // A reviewed file can outlive the patch cache. Keep just the digest of
   // what was reviewed, and verify it whenever the patch is read again.
@@ -280,7 +281,7 @@ function FilePatch(props: {
         {(diff) => <>
           <Show when={diff.truncated}><p class="hint">{t.git.clipped}</p></Show>
           <Show when={diff.patch || diff.truncated} fallback={<p class="hint" data-no-find>{t.git.changedOnly}</p>}>
-            <Diff find={find} diff={{ path, patch: diff.patch }} split={props.split}
+            <Diff find={find} viewport={viewport} diff={{ path, patch: diff.patch }} split={props.split}
               onOpen={() => open(undefined, diff.deleted)}
               git={{ sessionId, path, commit, diff, open: props.open }} active={props.active}
               onLine={open} reviewed={valid()}
