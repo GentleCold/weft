@@ -2,7 +2,7 @@
 // of the project the user is in. A message found is gone to; a line found
 // opens its file there.
 
-import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { threadPage } from "../lib/find";
@@ -203,15 +203,19 @@ export function Search(props: { onClose: () => void; sessionId?: string }): JSX.
     return now.files.length === 0 && now.lines.length === 0;
   };
 
-  const go = (id: string, itemId?: string) => {
+  // Restore the opener's focus before navigation chooses the next find scope.
+  const leave = () => {
     props.onClose();
+    flush();
+  };
+  const go = (id: string, itemId?: string) => {
+    leave();
     if (itemId) seek(id, itemId);
     else select(id);
   };
   const open = (path: string, line?: number) => {
     if (!sessionId) return;
-    // The file shows in the viewer; the search opens again with what it found.
-    props.onClose();
+    leave();
     view({ kind: "file", sessionId, path, line });
   };
 
