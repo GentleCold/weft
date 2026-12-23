@@ -36,6 +36,8 @@ pub struct Node {
     /// may be closed; it is replaced on next use.
     live: Mutex<HashMap<String, session::Task>>,
     checkouts: Mutex<HashMap<PathBuf, Weak<RwLock<()>>>>,
+    retired: Mutex<HashSet<(String, String)>>,
+    cleanup: tokio::sync::Notify,
 }
 
 impl Node {
@@ -67,6 +69,8 @@ impl Node {
             config,
             live: Mutex::new(HashMap::new()),
             checkouts: Default::default(),
+            retired: Default::default(),
+            cleanup: Default::default(),
         })
     }
 
@@ -147,7 +151,13 @@ impl Node {
         tokio::spawn(async move {
             let mut checked = HashSet::new();
             let mut removals = HashSet::new();
-            while changes.changed().await.is_ok() {
+            loop {
+                tokio::select! {
+                    result = changes.changed() => if result.is_err() { break; },
+                    _ = node.cleanup.notified() => {
+                        removals.extend(node.retired.lock().unwrap().drain());
+                    }
+                }
                 let current = changes.borrow_and_update().clone();
                 let snapshot = current.clone();
                 if !matches!(
@@ -291,15 +301,11 @@ impl Node {
         }
     }
 
-    pub(crate) async fn retire_checkout(&self, cwd: &str, branch: String) {
-        let mut changes = self.config.subscribe();
-        let mut removed = HashSet::from([(cwd.to_owned(), branch)]);
-        loop {
-            self.remove_checkouts(&mut removed, HashSet::new()).await;
-            if removed.is_empty() || changes.changed().await.is_err() {
-                return;
-            }
-        }
+    // Failed preparations must report their decision even when a
+    // reservation or an unavailable journal prevents immediate removal.
+    pub(crate) fn retire_checkout(&self, cwd: String, branch: String) {
+        self.retired.lock().unwrap().insert((cwd, branch));
+        self.cleanup.notify_one();
     }
 
     // Every linked checkout shares its repository's Git common directory.
@@ -520,7 +526,7 @@ impl Node {
         };
         if result.is_err() && checkout {
             if let Some(branch) = next.worktree {
-                self.retire_checkout(&next.cwd, branch).await;
+                self.retire_checkout(next.cwd, branch);
             }
         }
         result

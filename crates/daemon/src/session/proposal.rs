@@ -911,7 +911,7 @@ impl Session {
                     },
                 );
                 if let Some((cwd, branch)) = checkout {
-                    node.retire_checkout(&cwd, branch).await;
+                    node.retire_checkout(cwd, branch);
                 }
                 return;
             }

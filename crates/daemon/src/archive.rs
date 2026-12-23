@@ -583,10 +583,11 @@ pub fn pack(
     for (index, root) in source.paths.iter().enumerate() {
         let mut temp = tempfile::tempfile_in(data)?;
         let kind = match &source.layout.folders[index] {
-            None => snapshot::Source::Project,
-            Some(_) if plain.contains(root) && !root.join(".git").try_exists()? => {
+            // A files-only copy can select an installed checkout as its root.
+            _ if plain.contains(root) && !root.join(".git").try_exists()? => {
                 snapshot::Source::Plain
             }
+            None => snapshot::Source::Project,
             Some(tree) => snapshot::Source::Checkout {
                 parent_has_git: repositories[tree.parent],
             },

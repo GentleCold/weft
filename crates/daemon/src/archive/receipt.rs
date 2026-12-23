@@ -292,6 +292,54 @@ fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn files_only_copy_of_a_restored_checkout_keeps_its_draft() -> Result<()> {
+    tokio::task::spawn_blocking(|| -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().canonicalize()?;
+        let project = dir.join("repo");
+        let data = dir.join("daemon");
+        std::fs::create_dir(&project)?;
+        std::fs::create_dir(&data)?;
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "--template="])
+            .current_dir(&project)
+            .output()?;
+        ensure!(init.status.success());
+        std::fs::create_dir_all(project.join(".git/info"))?;
+        std::fs::write(project.join(".git/info/exclude"), ".weft/\n")?;
+        let mut layout = super::Layout::default();
+        layout.folders.extend([
+            None,
+            Some(super::layout::Checkout {
+                parent: 0,
+                branch: "draft".into(),
+            }),
+        ]);
+        let paths = layout.paths(&project, true)?;
+        let tree = &paths[1];
+        std::fs::create_dir_all(tree)?;
+        std::fs::write(tree.join("draft.txt"), "copy me")?;
+        let db = Connection::open(data.join("daemon.db"))?;
+        crate::store::schema(&db)?;
+        db.execute(
+            "INSERT INTO archive_receipts(digest,required,layout) VALUES ('test','{}',?1)",
+            [local_layout(&layout, &paths, &paths)?],
+        )?;
+        let config = crate::session::Config {
+            data_dir: data,
+            ..Default::default()
+        };
+        let roots = [tree.to_string_lossy().into_owned()];
+        let (stats, _, _) =
+            super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None)?;
+        assert_eq!(stats.files, 1);
+        assert!(!stats.git);
+        Ok(())
+    })
+    .await?
+}
+
 /// The first directory is always the newly published root. Its file
 /// identity locates the installed layout before a retry can verify the
 /// identities of all its checkouts and the complete installation receipt.
