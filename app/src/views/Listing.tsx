@@ -34,6 +34,7 @@ export function Listing(props: {
   target?: Extract<Viewing, { kind: "file" }>;
 }): JSX.Element {
   const [term, setTerm] = createSignal("");
+  const [displayed, setDisplayed] = createSignal(untrack(() => props.text));
   // A visit to the same line still needs to reveal it after a manual scroll.
   type Cursor = { line: number; column: number; mode: "target" | "jump" | "move" | "click" };
   const [cursor, point] = createSignal<Cursor | undefined>((previous) => {
@@ -50,7 +51,7 @@ export function Listing(props: {
   const [miss, setMiss] = createSignal<SymbolPosition>();
   const gesture = symbolGesture();
   const find = findBar(() => matches()?.count ?? 0, () => clear(), () => listing.focus({ preventScroll: true }));
-  const matches = createMemo(() => find.needle() ? findText(props.text, find.needle()) : null);
+  const matches = createMemo(() => find.needle() ? findText(displayed(), find.needle()) : null);
   let request = 0;
   let origin = 1;
   let lookup: AbortController | undefined;
@@ -151,8 +152,8 @@ export function Listing(props: {
       )}</For>
     </Show>
   );
-  const code = createMemo(() => matches()?.html ?? highlightCode(props.text, fileType(props.path).language));
-  const rows = createMemo(() => props.text.replace(/\n$/, "").split("\n"));
+  const code = createMemo(() => matches()?.html ?? highlightCode(displayed(), fileType(props.path).language));
+  const rows = createMemo(() => displayed().replace(/\n$/, "").split("\n"));
   const lineCount = () => rows().length;
   const numbers = createMemo(() => Array.from({ length: lineCount() }, (_, at) => at + 1).join("\n"));
   let listing!: HTMLDivElement;
@@ -207,8 +208,8 @@ export function Listing(props: {
     event.preventDefault();
   };
   // Find survives revalidation, but symbol positions belong to one source.
-  createEffect(() => props.text, invalidate);
-  const ready = createMemo(() => !!props.text);
+  createEffect(() => displayed(), invalidate);
+  const ready = createMemo(() => !!displayed());
   createEffect(() => ready() && props.target, (target) => {
     if (!target || !target.line || listing.closest("[hidden]")) return;
     clear();
@@ -222,22 +223,24 @@ export function Listing(props: {
     const symbol = untrack(() => takeSymbol(target));
     if (symbol && focus) untrack(() => search(symbol.name, symbol.line, symbol.column, true));
   });
-  // Highlighting loads asynchronously. Replacing the text nodes during a
-  // selection would discard the quote just as a review comment is started.
-  createEffect(code, (html) => {
-    const paint = () => {
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && selection.containsNode(source, true)) return false;
-      source.innerHTML = html;
-      return true;
+  // Keep the gutter, matches and cursor on the selected revision. Syntax
+  // highlighting can also arrive late and must not detach selected nodes.
+  const whenUnselected = (apply: () => void) => {
+    const selected = () => {
+      const range = window.getSelection();
+      return range && !range.isCollapsed && range.containsNode(source, true);
     };
-    if (paint()) return;
+    if (!selected()) return apply();
     const changed = () => {
-      if (paint()) document.removeEventListener("selectionchange", changed);
+      if (selected()) return;
+      document.removeEventListener("selectionchange", changed);
+      apply();
     };
     document.addEventListener("selectionchange", changed);
     return () => document.removeEventListener("selectionchange", changed);
-  });
+  };
+  createEffect(() => props.text, (value) => whenUnselected(() => { setDisplayed(value); }));
+  createEffect(code, (html) => whenUnselected(() => { source.innerHTML = html; }));
   createEffect(() => matches() && [find.request(), find.position(), matches()] as const, (target) => {
     if (!target) return;
     const frame = requestAnimationFrame(() => {
@@ -324,7 +327,7 @@ export function Listing(props: {
           <button type="button" onClick={() => search(token().name, token().line, token().column)}>{t.git.byName}</button>
         </div>
       }</Show>
-      <Show when={props.text && missing()}>
+      <Show when={displayed() && missing()}>
         <p class="hint problem" role="status">{t.viewer.lineMissing(requested()!)}</p>
       </Show>
       <Show when={hits()}>{(found) => (
