@@ -797,6 +797,18 @@ test("legacy cross-thread choices use discovery when available and retain the do
   assert.ok(!hub.hasCheckoutBinding(donor, reuse));
 });
 
+test("Windows donor validation accepts Git separators and preserves component case", () => {
+  const { hub, machine, parent } = catalog();
+  const donor = { ...parent, cwd: "C:/repo/.weft\\worktrees\\Topic", worktree: "topic" };
+  const reuse = { id: donor.id, run_id: donor.run_id, archive_seen: 0 };
+  const target = { ...donor, cwd: "C:/repo/.weft/worktrees/Topic" };
+  hub.sessions.set(donor.id, donor);
+  assert.ok(!hub.hasCheckoutBinding(target, reuse));
+  hub.machines.get(machine).os = "windows";
+  assert.ok(hub.hasCheckoutBinding(target, reuse));
+  assert.ok(!hub.hasCheckoutBinding({ ...target, cwd: target.cwd.toLowerCase() }, reuse));
+});
+
 test("a restored checkout still needs a live binding when preparation completes", () => {
   const { hub, parent } = catalog();
   const tree = { ...parent, worktree: "draft", cwd: "/example/.weft/worktrees/draft" };

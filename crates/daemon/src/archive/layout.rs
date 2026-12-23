@@ -192,6 +192,14 @@ impl Source {
                     .block_on(crate::worktree::historical_group(&paths[parent], &path))
                     .map_err(anyhow::Error::msg)?
             {
+                // A restored folder can still hold drafts beside a newer
+                // checkout. Do not silently detach that installation.
+                let candidate = super::directory(&cwd)?;
+                ensure!(
+                    candidate.0 == path
+                        && super::restored_checkouts(&config.data_dir, &[candidate])?.is_empty(),
+                    "a restored checkout now contains another worktree"
+                );
                 continue;
             }
             let pos = if let Some(&at) = known.get(&path) {

@@ -3,6 +3,7 @@ import type {
   LocationRequest, ThreadRevision, ThreadSelection,
 } from "../../app/src/proto";
 import { pinOrders, updatePins } from "../../app/src/lib/directory";
+import { checkoutKey } from "../../app/src/lib/paths";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
 import { digest, random, type Vault } from "./vault";
 import { Remote } from "./remote";
@@ -748,11 +749,14 @@ export class Catalog {
   }
 
   hasCheckoutBinding(session: Session, source?: ThreadRevision) {
+    const owner = this.owner(session);
+    const windows = owner && this.machines.get(owner)?.os === "windows";
     for (const row of this.sessions.values()) {
       if (source && (source.id !== row.id || source.run_id !== row.run_id ||
           source.archive_seen !== (row.archive_revision ?? 0))) continue;
-      if (row.project_id === session.project_id && row.cwd === session.cwd && row.worktree &&
-          row.worktree === session.worktree && !row.archived && !row.needs_access) return true;
+      if (row.project_id !== session.project_id || !row.worktree || row.worktree !== session.worktree ||
+          row.archived || row.needs_access) continue;
+      if (row.cwd === session.cwd || windows && checkoutKey(row.cwd) === checkoutKey(session.cwd)) return true;
     }
     return false;
   }
