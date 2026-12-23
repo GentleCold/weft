@@ -48,6 +48,20 @@ pub(super) fn owner(
     resolved: &Path,
     projects: &HashMap<PathBuf, usize>,
 ) -> Result<Option<usize>> {
+    // A project installed inside a linked checkout has an enclosing Git
+    // marker. Prefer its own direct checkout boundary. The packer still
+    // requires a matching installation receipt or verified Git ownership.
+    if let Some(home) = recorded.parent().filter(|p| p.ends_with(".weft/worktrees")) {
+        let base = home.parent().and_then(Path::parent).context(INVALID)?;
+        let project = base.canonicalize()?;
+        if let Some(&parent) = projects.get(&project) {
+            ensure!(
+                project.join(recorded.strip_prefix(base)?) == resolved,
+                INVALID
+            );
+            return Ok(Some(parent));
+        }
+    }
     let (repo, suffix) = if let Some(found) = crate::worktree::checkout_location(recorded) {
         found
     } else {
@@ -393,6 +407,22 @@ fn rejects_redirected_checkout_paths_even_within_one_repository() {
     assert!(owner(&redirected, &destination, &projects).is_err());
     let unrelated = HashMap::from([(root.join("other"), 0)]);
     assert_eq!(owner(&redirected, &destination, &unrelated).unwrap(), None);
+}
+
+#[test]
+fn installed_project_inside_a_linked_checkout_owns_its_plain_directory() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let outer = root.join(".weft/worktrees/outer");
+    let project = outer.join("copy");
+    let plain = project.join(".weft/worktrees/draft");
+    std::fs::create_dir_all(&plain)?;
+    std::fs::create_dir(root.join(".git"))?;
+    std::fs::write(outer.join(".git"), "gitdir: example")?;
+    let projects = HashMap::from([(project, 0)]);
+    assert_eq!(owner(&plain, &plain, &projects)?, Some(0));
+    assert!(owner(&plain, &outer, &projects).is_err());
+    Ok(())
 }
 
 #[test]
