@@ -482,19 +482,21 @@ async fn registered_roots(root: &Path, cached: Option<&str>) -> Result<Vec<PathB
         fresh = inventory(root).await?;
         &fresh
     };
-    let mut occupied = Vec::new();
-    for record in entries.split("\0\0") {
-        if let Some(dir) = record
-            .split('\0')
-            .next()
-            .and_then(|s| s.strip_prefix("worktree "))
-        {
-            if let Ok(path) = tokio::fs::canonicalize(dir).await {
-                occupied.push(path);
-            }
-        }
-    }
-    Ok(occupied)
+    // Git keeps missing worktrees until pruning. Resolve existing parents
+    // in one blocking job and retain the suffix even when a disk is offline.
+    let paths: Vec<_> = entries
+        .split("\0\0")
+        .filter_map(|row| row.split('\0').next()?.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|dir| crate::transfer::exclusions::resolve_home(dir).map_err(|e| e.to_string()))
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 async fn plain_folder(root: &Path, cwd: &str) -> bool {
@@ -1071,7 +1073,12 @@ mod tests {
         let occupied = registered_roots(&root, Some(&raw)).await.unwrap();
         assert!(occupied.iter().any(|p| p.starts_with(plain)));
         assert!(!restored_folder(&root, plain).await);
+        let parked = root.join("parked");
+        std::fs::rename(root.join(child), &parked).unwrap();
+        assert!(!restored_folder(&root, plain).await);
+        std::fs::rename(&parked, root.join(child)).unwrap();
         run(&["worktree", "remove", child]);
+        assert!(restored_folder(&root, plain).await);
         let git_dir = project.join(".git");
         run(&["-C", cwd, "init", "--template="]);
         assert!(selection.confirm(cwd, target, "feat/test").await.is_err());
