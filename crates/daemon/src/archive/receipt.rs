@@ -250,6 +250,21 @@ pub(crate) fn confirm_checkout(
     );
     let db =
         Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // More than one older receipt may mention the same project. Never
+    // replace a confirmed identity or authorize its replacement via another.
+    let key = dir
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("invalid checkout path"))?;
+    let mut saved = db.prepare(
+        "SELECT entry.value FROM archive_receipts, json_each(layout, '$.confirmed') AS entry
+         WHERE entry.key = ?1",
+    )?;
+    for entry in saved.query_map([key], |row| row.get::<_, String>(0))? {
+        ensure!(
+            serde_json::from_str::<super::FileId>(&entry?)? == id,
+            "the confirmed directory has been replaced"
+        );
+    }
     let mut query = db.prepare(
         "SELECT rowid, layout, json_extract(required, '$.history') FROM archive_receipts
          WHERE layout IS NOT NULL AND json_type(layout,'$.plain') IS NULL",
@@ -287,9 +302,14 @@ pub(crate) fn confirm_checkout(
         {
             continue;
         }
-        local["confirmed"][dir
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("invalid checkout path"))?] = serde_json::to_value(id)?;
+        if local
+            .get("confirmed")
+            .and_then(|dirs| dirs.get(key))
+            .is_some()
+        {
+            return Ok(());
+        }
+        local["confirmed"][key] = serde_json::to_value(id)?;
         db.execute(
             "UPDATE archive_receipts SET layout=?1 WHERE rowid=?2",
             rusqlite::params![serde_json::to_string(&local)?, row.get::<_, i64>(0)?],
@@ -443,6 +463,7 @@ async fn files_only_copy_of_a_restored_checkout_keeps_its_draft() -> Result<()> 
         )?;
         assert!(confirm_checkout(&data, tree, &Default::default()).is_err());
         confirm_checkout(&data, tree, &config.sessions)?;
+        confirm_checkout(&data, tree, &config.sessions)?;
         assert_eq!(
             super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None)?
                 .0
@@ -450,6 +471,10 @@ async fn files_only_copy_of_a_restored_checkout_keeps_its_draft() -> Result<()> 
             1
         );
         std::fs::rename(tree, dir.join("old"))?;
+        std::fs::create_dir(tree)?;
+        assert!(confirm_checkout(&data, tree, &config.sessions).is_err());
+        assert!(restored_checkouts(&data, &[super::directory(&roots[0])?])?.is_empty());
+        std::fs::remove_dir(tree)?;
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.join("old"), tree)?;
