@@ -53,7 +53,7 @@ pub(crate) fn checkout_location(path: &Path) -> Option<(&Path, &Path)> {
 /// Git owns the list of linked checkouts. A directory name alone is
 /// ambiguous (e.g. topic-a and topic/a) and may point outside the project.
 pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
-    scan(directory, None).await
+    Ok(scan(directory, None).await?.0)
 }
 
 async fn inventory(project: &Path) -> Result<String, String> {
@@ -91,26 +91,28 @@ fn unique_branches<'a>(
     trees
 }
 
-async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, String> {
+// Keep the complete registrations alongside the selectable branches.
+// Detached or ambiguous checkouts still occupy their parent directories.
+async fn scan(directory: &str, only: Option<&str>) -> Result<(Vec<GitWorktree>, String), String> {
     let project = crate::workspace::expand_home(directory);
     let top = match line(&project, &["rev-parse", "--show-toplevel"]).await {
         Ok(top) => PathBuf::from(top),
-        Err(e) if e.contains("not a git repository") => return Ok(Vec::new()),
+        Err(e) if e.contains("not a git repository") => return Ok(Default::default()),
         Err(e) => return Err(e),
     };
     let mut home = top;
     for part in HOME {
         home.push(part);
         if !plain_directory(&home).await {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
     }
-    let (prefix, common, entries) = tokio::try_join!(
+    let (prefix, common, registrations) = tokio::try_join!(
         line(&project, &["rev-parse", "--show-prefix"]),
         repository(&project),
         inventory(&project),
     )?;
-    let trees = unique_branches(&entries, only);
+    let trees = unique_branches(&registrations, only);
     let mut entries = Vec::new();
     for (branch, root) in trees {
         let Some(root) = root else { continue };
@@ -135,7 +137,7 @@ async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, S
             });
         }
     }
-    Ok(entries)
+    Ok((entries, registrations))
 }
 
 // Both the snapshot reader and live discovery require the two markers
@@ -217,6 +219,7 @@ async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
 pub async fn existing(directory: &str, branch: &str) -> Result<(String, Identity), String> {
     let tree = scan(directory, Some(branch))
         .await?
+        .0
         .into_iter()
         .find(|t| t.branch == branch)
         .ok_or("No matching worktree. Check the project and branch with weft switch --list.")?;
@@ -350,9 +353,9 @@ pub async fn choices(
     config: &crate::session::Config,
     only: Option<&str>,
 ) -> Result<(Vec<GitWorktree>, Vec<GitWorktree>), String> {
-    let entries = scan(&project.cwd, only).await;
-    if only.is_some() && entries.as_ref().is_ok_and(|found| !found.is_empty()) {
-        return Ok((entries?, Vec::new()));
+    let discovery = scan(&project.cwd, only).await;
+    if only.is_some() && discovery.as_ref().is_ok_and(|(trees, _)| !trees.is_empty()) {
+        return Ok((discovery?.0, Vec::new()));
     }
     let root = tokio::fs::canonicalize(crate::workspace::expand_home(&project.cwd))
         .await
@@ -360,7 +363,10 @@ pub async fn choices(
     // A snapshot can omit Git history. Initializing Git later does not
     // register its plain directories. Prefer a discovered branch to any
     // stale thread reference with the same name or path.
-    let trees = entries.as_deref().unwrap_or_default();
+    let trees = discovery
+        .as_ref()
+        .map(|(trees, _)| trees.as_slice())
+        .unwrap_or_default();
     let branches: std::collections::HashSet<_> = trees.iter().map(|s| s.branch.as_str()).collect();
     let mut bindings = std::collections::BTreeMap::new();
     for s in config.sessions.values() {
@@ -372,7 +378,6 @@ pub async fn choices(
             && !s.needs_access
             && only.is_none_or(|wanted| wanted == branch)
             && !branches.contains(branch)
-            && !trees.iter().any(|t| Path::new(&t.cwd).starts_with(&s.cwd))
             && plain_folder(&root, &s.cwd).await
         {
             bindings
@@ -394,12 +399,29 @@ pub async fn choices(
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?
     };
+    let occupied = if confirmed.is_empty() {
+        Vec::new()
+    } else {
+        let cached = discovery
+            .as_ref()
+            .ok()
+            .map(|(_, raw)| raw.as_str())
+            .filter(|raw| !raw.is_empty());
+        registered_roots(&root, cached).await?
+    };
     let mut restored = Vec::new();
     for (cwd, branch) in bindings {
         if !confirmed.contains(Path::new(cwd)) {
             continue;
         }
-        let stamp = identity(cwd).await?.choice_stamp(branch, true)?;
+        let directory = identity(cwd).await?;
+        if occupied
+            .iter()
+            .any(|path| path.starts_with(&directory.path))
+        {
+            continue;
+        }
+        let stamp = directory.choice_stamp(branch, true)?;
         restored.push(GitWorktree {
             root: cwd.to_owned(),
             branch: branch.to_owned(),
@@ -408,9 +430,9 @@ pub async fn choices(
         });
     }
     // Plain snapshots also work without Git installed.
-    let entries = match entries {
+    let entries = match discovery {
         Err(_) if !restored.is_empty() => Vec::new(),
-        result => result?,
+        result => result?.0,
     };
     Ok((entries, restored))
 }
@@ -421,30 +443,51 @@ async fn restored_folder(root: &Path, cwd: &str) -> bool {
     if !plain_folder(root, cwd).await {
         return false;
     }
-    if matches!(tokio::fs::try_exists(root.join(".git")).await, Ok(false)) {
-        return true;
-    }
-    let Ok(entries) = inventory(root).await else {
+    let Ok(directory) = identity(cwd).await else {
         return false;
     };
-    let Ok(path) = identity(cwd).await else {
-        return false;
+    registered_roots(root, None).await.is_ok_and(|occupied| {
+        !occupied
+            .iter()
+            .any(|path| path.starts_with(&directory.path))
+    })
+}
+
+async fn registered_roots(root: &Path, cached: Option<&str>) -> Result<Vec<PathBuf>, String> {
+    let fresh;
+    let entries = if let Some(raw) = cached {
+        raw
+    } else {
+        // Standalone snapshots can be installed without Git.
+        let mut repository = false;
+        for parent in root.ancestors() {
+            if tokio::fs::try_exists(parent.join(".git"))
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                repository = true;
+                break;
+            }
+        }
+        if !repository {
+            return Ok(Vec::new());
+        }
+        fresh = inventory(root).await?;
+        &fresh
     };
+    let mut occupied = Vec::new();
     for record in entries.split("\0\0") {
         if let Some(dir) = record
             .split('\0')
             .next()
             .and_then(|s| s.strip_prefix("worktree "))
         {
-            if tokio::fs::canonicalize(dir)
-                .await
-                .is_ok_and(|p| p.starts_with(&path.path))
-            {
-                return false;
+            if let Ok(path) = tokio::fs::canonicalize(dir).await {
+                occupied.push(path);
             }
         }
     }
-    true
+    Ok(occupied)
 }
 
 async fn plain_folder(root: &Path, cwd: &str) -> bool {
@@ -1006,6 +1049,12 @@ mod tests {
         assert!(restored_folder(&root, plain).await);
         let child = ".weft/worktrees/plain/child";
         run(&["worktree", "add", "-b", "child", child]);
+        assert!(!restored_folder(&root, plain).await);
+        run(&["-C", child, "checkout", "--detach"]);
+        let (visible, raw) = scan(root.to_str().unwrap(), Some("child")).await.unwrap();
+        assert!(visible.is_empty());
+        let occupied = registered_roots(&root, Some(&raw)).await.unwrap();
+        assert!(occupied.iter().any(|p| p.starts_with(plain)));
         assert!(!restored_folder(&root, plain).await);
         run(&["worktree", "remove", child]);
         let git_dir = project.join(".git");
