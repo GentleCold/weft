@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.33 - 2026-12-23
+
+### Features
+
+- **worktrees**: Discover checkouts and switch the current thread from the CLI
+
 ## 0.1.32 - 2026-12-22
 
 ### Features
