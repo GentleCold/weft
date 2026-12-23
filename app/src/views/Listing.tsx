@@ -208,7 +208,8 @@ export function Listing(props: {
   };
   // Find survives revalidation, but symbol positions belong to one source.
   createEffect(() => props.text, clear);
-  createEffect(() => props.text && props.target, (target) => {
+  const ready = createMemo(() => !!props.text);
+  createEffect(() => ready() && props.target, (target) => {
     if (!target || !target.line || listing.closest("[hidden]")) return;
     clear();
     // A line target can predate the reader's find request while the
@@ -237,7 +238,7 @@ export function Listing(props: {
     document.addEventListener("selectionchange", changed);
     return () => document.removeEventListener("selectionchange", changed);
   });
-  createEffect(() => matches() && [matches(), find.position()] as const, (target) => {
+  createEffect(() => matches() && [find.request(), find.position(), matches()] as const, (target) => {
     if (!target) return;
     const frame = requestAnimationFrame(() => {
       const room = listing.closest<HTMLElement>(".dock-scroll");
@@ -245,6 +246,7 @@ export function Listing(props: {
       if (!room || !active) return;
       listing.querySelector("mark.active")?.classList.remove("active");
       active.classList.add("active");
+      if (!find.consume()) return;
       const box = active.getBoundingClientRect();
       const outer = room.getBoundingClientRect();
       room.scrollTop += box.top - outer.top - room.clientHeight * .45;
@@ -255,7 +257,7 @@ export function Listing(props: {
     return () => cancelAnimationFrame(frame);
   });
   createEffect(
-    () => props.text && (cursor() ?? (props.line && { mode: "target" as const })),
+    () => ready() && (cursor() ?? (props.line && { mode: "target" as const })),
     (target) => {
       if (!target || target.mode === "click") return;
       const { mode } = target;

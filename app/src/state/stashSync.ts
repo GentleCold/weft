@@ -1,6 +1,7 @@
 // Pending snapshots survive a restart. Only the owning machine can
 // receive them. All accepted saves and removals use the same immutable key.
-import { createEffect } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
+import { createLoad } from "../lib/load";
 import { pendingStashThreads } from "../lib/cache";
 import type { Attachment } from "../proto";
 import { hub, sessionOf, targetOf } from "./hub";
@@ -80,8 +81,7 @@ export function followStashes() {
         else if (await flushStashes(id) && current) {
           // The composer can be closed when an offline save goes through.
           // Refresh both counts from the same deduplicated tray.
-          const owner = target.machineId;
-          await readTray(id, owner, () => current && targetOf(id)?.machineId === owner).catch(() => {});
+          await refreshTray(id, target.machineId).catch(() => {});
         }
       }
     }).catch(() => {}); // The tray surfaces storage errors and allows retry.
@@ -89,16 +89,35 @@ export function followStashes() {
   });
 }
 
-export function tray(id: string, signal: AbortSignal) {
-  const owner = draftMachine(id);
-  return readTray(id, owner, () => !signal.aborted && owner === draftMachine(id), signal);
+// After a change the directory owns the refresh. A composer can reuse
+// the result, but leaving the thread must not cancel the badge update.
+const refreshing = new Map<string, Promise<TrayEntry[]>>();
+function refreshTray(id: string, owner: string | undefined) {
+  const job: Promise<TrayEntry[]> = readTray(id, owner, () => refreshing.get(id) === job).finally(() => {
+    if (refreshing.get(id) === job) refreshing.delete(id);
+  });
+  refreshing.set(id, job);
+  return job;
+}
+
+export function createTray(id: string) {
+  let mounted = true;
+  onCleanup(() => { mounted = false; });
+  const rows = createLoad((_, signal) => refreshing.get(id) ??
+    readTray(id, draftMachine(id), () => !signal.aborted, signal));
+  const refresh = (owner: string | undefined) => {
+    const job = refreshTray(id, owner);
+    if (mounted) rows.reload();
+    else void job.catch(() => {});
+  };
+  return { ...rows, refresh };
 }
 
 async function readTray(id: string, owner: string | undefined, current: () => boolean, signal?: AbortSignal) {
   const pending = (await listStashes(id)).filter((row) => row.owner === owner);
   const online = owner && targetOf(id)?.machineId === owner && content.daemons[owner] === "online";
   const remote = online ? await previews(id, signal) : [];
-  if (!current()) throw new Error("machine changed");
+  if (!current() || owner !== (draftMachine(id) ?? targetOf(id)?.machineId)) throw new Error("machine changed");
   const saved = new Set(remote.map((entry) => entry.key));
   const entries = [
     ...pending.filter((row) => !saved.has(stashKey(row))).map((row) => ({
@@ -113,4 +132,4 @@ async function readTray(id: string, owner: string | undefined, current: () => bo
   return entries;
 }
 
-export type TrayEntry = Awaited<ReturnType<typeof tray>>[number];
+export type TrayEntry = Awaited<ReturnType<typeof readTray>>[number];

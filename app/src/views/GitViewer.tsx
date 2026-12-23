@@ -258,6 +258,13 @@ function FilePatch(props: {
       next.revision === previous.revision && next.root === previous.root && next.deleted === previous.deleted &&
       next.truncated === previous.truncated ? previous : next;
   });
+  // WebKit can reset the scroll offset while detaching a focused input.
+  // Reapply it once the replacement patch has its virtual padding.
+  let room!: HTMLDivElement;
+  let top = 0;
+  createEffect(snapshot, () => {
+    if (top) queueMicrotask(() => { if (room.isConnected) room.scrollTop = top; });
+  });
   const open = (line?: number, before = false) => {
     const diff = snapshot();
     if (!diff || before && !diff.parent) return;
@@ -265,7 +272,8 @@ function FilePatch(props: {
     props.open(revision ? path : joinPath(diff.root, path), line, revision);
   };
   return (
-    <div class="dock-scroll viewer-diffs" onPointerDown={props.pan} tabindex="0" aria-label={t.viewer.pan}>
+    <div class="dock-scroll viewer-diffs" ref={room} onScroll={() => { top = room.scrollTop; }}
+      onPointerDown={props.pan} tabindex="0" aria-label={t.viewer.pan}>
       <Show when={load.problem()}>{(error) => <p class="hint problem">{error()} <button class="link" type="button"
         onClick={load.reload}>{t.attach.retry}</button></p>}</Show>
       <Show when={snapshot()} keyed fallback={!load.problem() && <p class="hint"><BusyDots /> {path}</p>}>

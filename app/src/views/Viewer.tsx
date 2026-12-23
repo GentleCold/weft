@@ -116,7 +116,8 @@ export function findInReader(reader: HTMLElement) {
     path ??= page?.dataset.patchPath;
     if (path !== page?.dataset.patchPath) return true;
     const tree = target.querySelector<HTMLInputElement>(
-      ".snapshot input[type=search], .patch-browser:not([hidden]) .patch-away ~ .patch-files input[type=search]",
+      ".snapshot input[type=search], .patch-browser:not([hidden]) :is(.patch-files:focus-within, " +
+      ".patch-away ~ .patch-files) input[type=search]",
     );
     if (tree) {
       tree.focus();

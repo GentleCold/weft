@@ -182,7 +182,7 @@ function Patch(props: DiffProps): JSX.Element {
   let selection: Range | undefined;
   createEffect(() => find.opened() && find.request(), (action) => {
     const hit = action && untrack(current);
-    if (!hit) return;
+    if (!hit || !find.consume()) return;
     mount(hit.row);
     let frame: number;
     const scroll = () => {
