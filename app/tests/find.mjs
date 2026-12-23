@@ -96,6 +96,8 @@ test("diff word motions cross unmounted groups, wrap, and keep the side of a pai
   assert.equal(old.before, true);
   const first = patchWord(rows, true, false, old).token;
   assert.equal(first.name, "first");
+  assert.deepEqual(patchWord(rows, true, false, { line: 1, before: false }).token, first);
+  assert.deepEqual(patchWord(rows, true, true, { line: 1, before: true }).token, old);
   const next = patchWord(rows, true, false, first).token;
   const last = patchWord(rows, true, false, next);
   assert.equal(last.index, 501);

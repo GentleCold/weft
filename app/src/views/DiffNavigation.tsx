@@ -131,13 +131,13 @@ export function diffNavigation(
     cursor = hit(event);
     if (touch || event instanceof PointerEvent && event.pointerType === "touch") pick(cursor);
   };
-  const key = (event: KeyboardEvent, previous: string) => {
+  const key = (event: KeyboardEvent, previous: string, gutter?: PatchPosition) => {
     const token = picked() ?? cursor;
     if (event.key === "Escape" && (picked() || notice())) clear();
     else if (token && (event.key === "F12" || previous === "g" && event.key === "d")) void jump(token);
     else if (event.key === "w" || event.key === "b") {
       const focused = (event.target as Element).closest<HTMLElement>(".diff-line");
-      const from = token ?? (focused ? position(focused) : undefined);
+      const from = gutter ?? token ?? (focused ? position(focused) : undefined);
       const next = patchWord(patch.rows(), patch.split(), event.key === "b", from);
       if (!next) return false;
       clear();

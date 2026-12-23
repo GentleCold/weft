@@ -336,7 +336,9 @@ function Patch(props: DiffProps): JSX.Element {
       navigation?.clear();
       return event.preventDefault();
     }
-    if (navigation?.key(event, before)) return event.preventDefault();
+    const oldSide = held?.side === "before";
+    const line = oldSide ? held.row.left?.before : (held?.row.right ?? held?.row.left)?.after;
+    if (navigation?.key(event, before, line ? { line, before: oldSide } : undefined)) return event.preventDefault();
     if (key === "c" && (before === "[" || before === "]") && hunks().length) hunk(before === "]");
     else if (key === "[" || key === "]" || key === "g" && before !== "g") {
       chord = key;
