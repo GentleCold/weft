@@ -47,8 +47,18 @@ function lineKey(figure: HTMLElement, key: string, target: HTMLElement): boolean
   const forward = key === "ArrowDown" || key === "ArrowRight";
   const row = target.closest(".diff-lines > *");
   if (!vertical) return focusLine(row, forward ? "after" : "before");
-  const next = forward ? (row ? row.nextElementSibling : lines.firstElementChild)
-    : (row ? row.previousElementSibling : lines.lastElementChild);
+  let next = row && (forward ? row.nextElementSibling : row.previousElementSibling);
+  if (!row) {
+    // The mounted window includes spare rows above and below the viewport.
+    const room = figure.closest(".dock-scroll")!.getBoundingClientRect();
+    const top = Math.max(room.top, figure.querySelector("figcaption")!.getBoundingClientRect().bottom);
+    next = forward ? lines.firstElementChild : lines.lastElementChild;
+    while (next) {
+      const box = next.getBoundingClientRect();
+      if (box.bottom > top && box.top < room.bottom) break;
+      next = forward ? next.nextElementSibling : next.previousElementSibling;
+    }
+  }
   return focusLine(next, target.dataset.side ?? "after", forward ? 1 : -1) || target !== figure;
 }
 

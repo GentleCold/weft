@@ -157,41 +157,46 @@ export const [content, setContent] = createStore<ContentState>({
   wakes: {}, views: {}, daemons: {}, rejections: {}, delays: {}, terminals: {},
 });
 
-// The encrypted directory keeps counts and only those opaque stash keys
-// that exist on both sides while a save acknowledgement is pending.
-interface DraftMark { owner: string; draft: boolean; stashes: number; local: number; overlap?: string[] }
+// Store only the presence of a draft and opaque stash keys in the
+// encrypted directory. A save can be local and synchronized at once.
+interface DraftMark { owner: string; draft: boolean; stashes: number; pending: string[]; synced: string[] }
 export type DraftMarks = Record<string, DraftMark>;
 const [draftMarks, setDraftMarks] = createSignal<DraftMarks>({});
 export { draftMarks };
 
-type MarkChange = { draft?: boolean; synced?: string[]; pending?: string[] };
+type MarkChange = Partial<Pick<DraftMark, "draft" | "pending" | "synced">> & {
+  receipt?: { key: string; saved: boolean };
+};
 
 function updatedMark(owner: string, old: DraftMark | undefined, change: MarkChange): DraftMark {
   if (old?.owner !== owner) old = undefined;
   const draft = change.draft ?? old?.draft ?? false;
-  const known = change.synced ?? old?.overlap;
-  const overlap = change.pending?.filter((key) => known?.includes(key)) ?? old?.overlap;
-  const local = change.pending ? change.pending.length - (overlap?.length ?? 0) : old?.local ?? 0;
-  const synced = change.synced?.length ?? (old ? old.stashes - old.local : 0);
-  const result: DraftMark = { owner, draft, local, stashes: local + synced };
-  if (overlap?.length) result.overlap = overlap;
-  return result;
+  let pending = change.pending ?? old?.pending ?? [];
+  let synced = change.synced ?? old?.synced ?? [];
+  if (change.receipt) {
+    const { key, saved } = change.receipt;
+    pending = pending.filter((item) => item !== key);
+    if (!saved) synced = synced.filter((item) => item !== key);
+    else if (!synced.includes(key)) synced = [...synced, key];
+  }
+  return { owner, draft, pending, synced, stashes: new Set([...pending, ...synced]).size };
 }
 
-// While the encrypted directory opens, retain only fields already observed.
-// A local tray can load offline without knowing the synchronized count.
-let openingMarks: Map<string, MarkChange & { owner: string }> | undefined = new Map();
+// A local tray can load offline before the encrypted directory opens.
+// Replay the initial reads and receipts over the cached counts in order.
+let openingMarks: Map<string, { owner: string; changes: MarkChange[] }> | undefined = new Map();
 export function restoreDraftMarks(saved: DraftMarks) {
   const opening = openingMarks;
   openingMarks = undefined;
   setDraftMarks((current) => {
     const next = { ...current };
     for (const [id, mark] of Object.entries(saved)) {
-      const change = opening?.get(id);
-      const owner = change?.owner ?? draftMachine(id) ?? mark.owner;
+      const early = opening?.get(id);
+      const owner = early?.owner ?? draftMachine(id) ?? mark.owner;
       if (owner !== mark.owner) continue;
-      const merged = updatedMark(owner, mark, change ?? {});
+      const merged = early?.changes.reduce((old, change) => updatedMark(owner, old, change), mark) ?? mark;
       if (merged.draft || merged.stashes) next[id] = merged;
+      else delete next[id];
     }
     return next;
   });
@@ -200,13 +205,14 @@ export function restoreDraftMarks(saved: DraftMarks) {
 export function markComposer(id: string, owner: string, change: MarkChange) {
   if (openingMarks) {
     const earlier = openingMarks.get(id);
-    openingMarks.set(id, { ...(earlier?.owner === owner ? earlier : {}), ...change, owner });
+    if (earlier?.owner === owner) earlier.changes.push(change);
+    else openingMarks.set(id, { owner, changes: [change] });
   }
   setDraftMarks((marks) => {
     const old = marks[id];
     const next = updatedMark(owner, old, change);
-    if (old?.owner === owner && old.draft === next.draft && old.stashes === next.stashes &&
-        old.local === next.local && old.overlap?.join() === next.overlap?.join()) return marks;
+    if (old?.owner === owner && old.draft === next.draft && old.pending.join() === next.pending.join() &&
+        old.synced.join() === next.synced.join()) return marks;
     if (next.draft || next.stashes) return { ...marks, [id]: next };
     if (!old) return marks;
     const copy = { ...marks };
@@ -1799,8 +1805,12 @@ async function edit(sessionId: string, change:
 }
 
 export async function editStash(id: string, run: string, key: string, change: StashEdit) {
+  const owner = locate?.(id, "view")?.machineId;
   const reply = await edit(id, { type: "request", query: { kind: "stash", key, run_id: run, edit: change } });
   expected(reply, "stash_changed");
+  if (owner && locate?.(id, "view")?.machineId === owner) {
+    markComposer(id, owner, { receipt: { key, saved: change.kind === "save" } });
+  }
 }
 
 export async function takeStash(id: string, run: string, key: string) {

@@ -91,11 +91,11 @@ test("draft hints track real input, merged stashes and offline clears without re
   setDraft("a", "draft");
   markComposer("a", "machine", { synced: ["r1", "r2"], pending: ["l1"] });
   flush();
-  assert.deepEqual(mark(), { owner: "machine", draft: true, stashes: 3, local: 1 });
+  assert.deepEqual(mark(), { owner: "machine", draft: true, stashes: 3, pending: ["l1"], synced: ["r1", "r2"] });
   setDraft("a", "");
   markComposer("a", "machine", { pending: [] });
   flush();
-  assert.deepEqual(mark(), { owner: "machine", draft: false, stashes: 2, local: 0 });
+  assert.deepEqual(mark(), { owner: "machine", draft: false, stashes: 2, pending: [], synced: ["r1", "r2"] });
   markComposer("a", "machine", { synced: [], pending: [] });
   flush();
   assert.equal(mark(), undefined);
@@ -107,11 +107,11 @@ test("draft hints track real input, merged stashes and offline clears without re
   markComposer("empty", "machine", { pending: [] });
   markComposer("retry", "machine", { pending: ["saved", "new"] });
   restoreDraftMarks({
-    retry: { owner: "machine", draft: false, stashes: 1, local: 0, overlap: ["saved"] },
-    offline: { owner: "machine", draft: false, stashes: 2, local: 0 },
-    empty: { owner: "machine", draft: false, stashes: 1, local: 1 },
-    a: { owner: "machine", draft: true, stashes: 2, local: 0 },
-    b: { owner: "machine", draft: false, stashes: 2, local: 0 },
+    retry: { owner: "machine", draft: false, stashes: 1, pending: ["saved"], synced: ["saved"] },
+    offline: { owner: "machine", draft: false, stashes: 2, pending: [], synced: ["r1", "r2"] },
+    empty: { owner: "machine", draft: false, stashes: 1, pending: ["gone"], synced: [] },
+    a: { owner: "machine", draft: true, stashes: 2, pending: [], synced: ["r1", "r2"] },
+    b: { owner: "machine", draft: false, stashes: 2, pending: [], synced: ["r1", "r2"] },
   });
   flush();
   assert.equal(draftMarks().retry.stashes, 2);
@@ -121,9 +121,16 @@ test("draft hints track real input, merged stashes and offline clears without re
   flush();
   assert.equal(draftMarks().retry.stashes, 1);
   assert.equal(draftMarks().offline.stashes, 3);
+  markComposer("offline", "machine", { receipt: { key: "l1", saved: true } });
+  markComposer("offline", "machine", { pending: [] });
+  flush();
+  assert.equal(draftMarks().offline.stashes, 3);
+  markComposer("offline", "machine", { receipt: { key: "l1", saved: false } });
+  flush();
+  assert.equal(draftMarks().offline.stashes, 2);
   assert.equal(draftMarks().empty, undefined);
   assert.equal(draftMarks().a, undefined);
-  assert.deepEqual(draftMarks().b, { owner: "machine", draft: true, stashes: 2, local: 0 });
+  assert.deepEqual(draftMarks().b, { owner: "machine", draft: true, stashes: 2, pending: [], synced: ["r1", "r2"] });
 });
 
 for (const next of ["", "newer"]) {

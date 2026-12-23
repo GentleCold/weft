@@ -33,7 +33,10 @@ export function syncStash(id: string, row: Stash, ready?: Attachment[] | null) {
       // Check quota and a lost acknowledgement before transferring any bytes.
       const saved = await previews(id);
       if (!valid()) throw new Error("thread changed");
-      if (saved.some((entry) => entry.key === key)) return deleteStash(row);
+      if (saved.some((entry) => entry.key === key)) {
+        markComposer(id, row.owner, { receipt: { key, saved: true } });
+        return deleteStash(row);
+      }
       if (saved.length >= STASH_LIMIT) throw new Error("full");
       for (const [marker, file] of await restoreStash(row, row.owner)) {
         const stored = await upload(id, file, valid, () => {});
@@ -81,7 +84,7 @@ export function followStashes() {
         else if (await flushStashes(id) && current) {
           // The composer can be closed when an offline save goes through.
           // Refresh both counts from the same deduplicated tray.
-          await refreshTray(id, target.machineId).catch(() => {});
+          void refreshTray(id, target.machineId).catch(() => {});
         }
       }
     }).catch(() => {}); // The tray surfaces storage errors and allows retry.
