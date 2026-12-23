@@ -172,7 +172,9 @@ export function Workbench(): JSX.Element {
         return !!field;
       };
       if (panelLayer() || (area === "panel" && panel() && !viewerLayer())) {
-        focusFilter(".panel input[type=search]");
+        if (!focusFilter(".panel input[type=search]") && session) {
+          setDialog({ kind: "search", sessionId: session });
+        }
         return;
       }
       if (viewerLayer() || (area === "viewer" && viewing())) {

@@ -102,6 +102,11 @@ const hasJumps = () => viewing()?.kind !== "terminal" && (historySize().back > 0
 
 /** A turn can show several patches in a single scrolling reader. */
 export function findInReader(reader: HTMLElement) {
+  const tree = reader.querySelector<HTMLInputElement>(".snapshot input[type=search]");
+  if (tree) {
+    tree.focus();
+    return tree.select();
+  }
   const scope = reader.getBoundingClientRect();
   const patches = Array.from(reader.querySelectorAll<HTMLElement>(".viewer-diffs .diff")).filter((patch) => {
     const box = patch.getBoundingClientRect();
@@ -109,7 +114,7 @@ export function findInReader(reader: HTMLElement) {
   });
   const current = patches.find((patch) => patch.contains(document.activeElement)) ?? patches[0] ?? reader;
   const button = current.querySelector<HTMLButtonElement>(".code-find");
-  if (button) return button.click();
+  if (button?.getClientRects().length) return button.click();
   const source = reader.querySelector<HTMLButtonElement>(".viewer-file .show-source");
   if (source) {
     const current = currentVisit();

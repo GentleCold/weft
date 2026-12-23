@@ -166,7 +166,28 @@ function Patch(props: DiffProps): JSX.Element {
   if (navigation) createEffect(() => props.split, navigation.clear);
   const matches = createMemo(() => patchHits(rows(), find.needle()));
   const current = createMemo(() => matches()[find.position()]);
-  createEffect(current, (hit) => { if (hit) setOffset(hit.row); });
+  // Rebuilding ranges after expanding context or restoring a tab must
+  // leave the viewport alone. Only a find action moves it.
+  let selection: Range | undefined;
+  createEffect(() => find.opened() && find.request(), (action) => {
+    const hit = action && untrack(current);
+    if (!hit) return;
+    setOffset(hit.row);
+    const frame = requestAnimationFrame(() => {
+      const room = figure.closest<HTMLElement>(".dock-scroll");
+      const lines = figure.querySelector<HTMLElement>(".diff-lines");
+      if (!room || !lines || !selection || current() !== hit || !active()) return;
+      const box = selection.getBoundingClientRect();
+      const head = figure.querySelector("figcaption")!.offsetHeight;
+      const outer = room.getBoundingClientRect();
+      room.scrollTop += box.top - outer.top - Math.max(head + 4, room.clientHeight * .45);
+      const viewport = lines.getBoundingClientRect();
+      if (box.left < viewport.left || box.right > viewport.right) {
+        lines.scrollLeft += box.left - viewport.left - viewport.width * .4;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  });
   // Highlight with ranges so line selection, quoting and symbol lookup
   // still see one untouched text node per cell.
   createEffect(() => active() && current() && [current(), matches(), start(), visible()] as const, (state) => {
@@ -195,20 +216,9 @@ function Patch(props: DiffProps): JSX.Element {
     const reset = selected && highlight([selected], "weft-current");
     const fallback = !reset && selected?.startContainer.parentElement;
     if (fallback) fallback.dataset.match = "";
-    const frame = requestAnimationFrame(() => {
-      const room = figure.closest<HTMLElement>(".dock-scroll");
-      if (!room || !selected) return;
-      const box = selected.getBoundingClientRect();
-      const head = figure.querySelector("figcaption")!.offsetHeight;
-      const outer = room.getBoundingClientRect();
-      room.scrollTop += box.top - outer.top - Math.max(head + 4, room.clientHeight * .45);
-      const viewport = lines.getBoundingClientRect();
-      if (box.left < viewport.left || box.right > viewport.right) {
-        lines.scrollLeft += box.left - viewport.left - viewport.width * .4;
-      }
-    });
+    selection = selected;
     return () => {
-      cancelAnimationFrame(frame);
+      selection = undefined;
       if (fallback) delete fallback.dataset.match;
       clear?.();
       reset?.();

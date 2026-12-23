@@ -8,12 +8,13 @@ import { Icon, IconButton } from "./ui";
 export function findBar(count: () => number, prepare: () => void, restore: () => void) {
   const [opened, show] = createSignal(false);
   const [text, setText] = createSignal("");
-  const [index, setIndex] = createSignal(0);
-  const position = () => Math.min(index(), Math.max(0, count() - 1));
+  // Even the sole match can be off-screen when the reader presses Enter.
+  const [request, reveal] = createSignal({ index: 0 });
+  const position = () => Math.min(request().index, Math.max(0, count() - 1));
   let field!: HTMLInputElement;
   const change = (value: string) => {
     setText(value);
-    setIndex(0);
+    reveal({ index: 0 });
   };
   const open = (initial?: string) => {
     prepare();
@@ -30,7 +31,7 @@ export function findBar(count: () => number, prepare: () => void, restore: () =>
   const dismiss = () => { close(); restore(); };
   const step = (delta: number) => {
     const length = count();
-    if (length) setIndex((position() + delta + length) % length);
+    if (length) reveal({ index: (position() + delta + length) % length });
   };
   function Controls() {
     return <>
@@ -53,7 +54,9 @@ export function findBar(count: () => number, prepare: () => void, restore: () =>
           <input ref={field} type="text" aria-label={t.git.find} placeholder={t.git.find} maxlength={256}
             value={text()} onInput={(event) => change(event.currentTarget.value)} />
           <Show when={text()}>
-            <small role="status">{count() ? `${position() + 1}/${count()}${count() >= HIT_LIMIT ? "+" : ""}` : t.git.noMatches}</small>
+            <small role="status">
+              {count() ? `${position() + 1}/${count()}${count() >= HIT_LIMIT ? "+" : ""}` : t.git.noMatches}
+            </small>
           </Show>
           <IconButton icon="back" label={t.git.previous} onClick={() => step(-1)} />
           <IconButton icon="chevron" label={t.git.next} onClick={() => step(1)} />
@@ -62,5 +65,5 @@ export function findBar(count: () => number, prepare: () => void, restore: () =>
       </Show>
     </>;
   }
-  return { opened, needle: () => opened() ? text() : "", position, open, close, step, Controls };
+  return { opened, request, needle: () => opened() ? text() : "", position, open, close, step, Controls };
 }

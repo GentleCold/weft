@@ -285,9 +285,19 @@ function Snapshot(props: { active: boolean; sessionId: string; commit: string; o
   const dir = createLoad((_, signal) =>
     query(props.sessionId, { kind: "git_tree", commit: props.commit, path }, "dir", signal),
     { active: () => props.active });
-  const browse = (next: string) => { path = next; dir.reload(); };
+  const [filter, setFilter] = createSignal("");
+  const entries = createMemo(() => {
+    const needle = filter().trim().toLowerCase();
+    return dir.data()?.entries.filter((entry) => entry.name.toLowerCase().includes(needle));
+  });
+  const browse = (next: string) => { path = next; setFilter(""); dir.reload(); };
   return (
     <div class="dock-scroll snapshot">
+      <label class="tree-filter">
+        <Icon name="search" />
+        <input type="search" aria-label={t.panel.filterDir} placeholder={t.panel.filterDir} value={filter()}
+          onInput={(event) => setFilter(event.currentTarget.value)} />
+      </label>
       <Show when={dir.busy()}><p class="hint"><BusyDots /></p></Show>
       <Show when={dir.problem()}><p class="hint problem">{dir.problem()}</p></Show>
       <Show when={dir.data()}>{(current) => (
@@ -298,7 +308,8 @@ function Snapshot(props: { active: boolean; sessionId: string; commit: string; o
             <Trail path={"/" + current().path} navigate={(next) => browse(next.slice(1))} />
           </header>
           <Show when={current().truncated}><p class="hint">{t.panel.dirLimit}</p></Show>
-          <For each={current().entries} keyed={(file) => file.name} fallback={<p class="hint">{t.git.emptyTree}</p>}>
+          <For each={entries()} keyed={(file) => file.name}
+            fallback={<p class="hint">{filter().trim() ? t.git.noMatches : t.git.emptyTree}</p>}>
             {(file) => (
               <button type="button" class="row-line" onClick={() => {
                 const next = joinPath(current().path, file().name);
