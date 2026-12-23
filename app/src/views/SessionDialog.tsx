@@ -195,7 +195,8 @@ export function SessionDialog(props: {
     // Settings can retain the current revision without moving it. Every
     // other choice needs a fresh identity on discovery-capable machines.
     const options = trees().filter((s) => s.id === thread?.id || !supportsDiscovery()).map((s) => ({
-      value: s.id, label: s.worktree!, note: s.id === thread?.id ? t.session.current : s.cwd,
+      value: s.id, label: s.id === thread?.id ? t.session.current + " · " + s.worktree : s.worktree!,
+      note: s.cwd,
     }));
     for (const { branch, cwd, stamp } of entries ?? []) {
       if (thread && thread.project_id === projectId() && thread.worktree === branch && matches(cwd, thread.cwd)) continue;
@@ -204,6 +205,10 @@ export function SessionDialog(props: {
     return options;
   });
   const existing = createMemo(() => discovered()?.find((entry) => tree() === "branch:" + entry.stamp));
+  const checkoutChoice = () => {
+    const found = existing();
+    return found && { branch: found.branch, stamp: found.stamp };
+  };
   const reuse = () => byId(trees(), tree());
   // Changing settings retains the exact live revision, even while Git is
   // offline or the checkout is detached. Only a location change needs Git.
@@ -258,8 +263,7 @@ export function SessionDialog(props: {
     const level = selectedEffort();
     const checkout = tree() === "new" ? branch().trim() : null;
     const selection = model().trim() || null;
-    const found = existing();
-    const shared = found ? { branch: found.branch, stamp: found.stamp } : reuse()?.id ?? null;
+    const shared = checkoutChoice() ?? reuse()?.id ?? null;
     setSaving(true);
     setProblem("");
     try {
@@ -321,7 +325,7 @@ export function SessionDialog(props: {
             <Show when={!provider() && !preset().env_id && project() && (!tree() || reuse() || existing()) &&
               machineOf(preset())}>
               {(host) => <AccountQuota machine={host()} cli={preset().cli} project={projectId()}
-                worktree={reuse()?.id} stamp={existing()?.stamp} />}
+                worktree={reuse()?.id} checkout={checkoutChoice()} />}
             </Show>
             <Show when={loadError()}>{(message) =>
               <p role="alert" class="problem">{message()} <button type="button" class="link"

@@ -15,9 +15,9 @@ pub(crate) async fn read(
     config: &crate::session::Config,
     project: Option<&str>,
     worktree: Option<&str>,
-    stamp: Option<&str>,
+    checkout: Option<&weft_proto::ExistingWorktree>,
 ) -> anyhow::Result<Vec<QuotaWindow>> {
-    ensure!(stamp.is_none() || project.is_some() && worktree.is_none());
+    ensure!(checkout.is_none() || project.is_some() && worktree.is_none());
     let _active = weft_common::release::ACTIVITY.try_read()?;
     tokio::time::timeout(Duration::from_secs(15), async {
         let dir = tempfile::tempdir()?;
@@ -53,12 +53,17 @@ pub(crate) async fn read(
                             .iter()
                             .find(|p| p.id == id)
                             .context("unknown project")?;
-                        if let Some(stamp) = stamp {
-                            resolved = crate::worktree::selected(project, config, stamp, None)
-                                .await
-                                .map_err(anyhow::Error::msg)?
-                                .0
-                                .cwd;
+                        if let Some(tree) = checkout {
+                            resolved = crate::worktree::selected(
+                                project,
+                                config,
+                                &tree.stamp,
+                                &tree.branch,
+                            )
+                            .await
+                            .map_err(anyhow::Error::msg)?
+                            .0
+                            .cwd;
                             &resolved
                         } else {
                             &project.cwd

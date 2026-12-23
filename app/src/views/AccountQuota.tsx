@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 
 import { clockTime } from "../lib/format";
 import { newer } from "../lib/update";
-import type { Cli, Machine, QuotaWindow } from "../proto";
+import type { Cli, ExistingWorktree, Machine, QuotaWindow } from "../proto";
 import { targetOfMachine } from "../state/hub";
 import { ask } from "../state/sessions";
 import { t } from "../strings";
@@ -19,11 +19,11 @@ function remaining(row: QuotaWindow) {
 }
 
 export function AccountQuota(props: {
-  machine: Machine; cli: Cli; project?: string; worktree?: string; stamp?: string;
+  machine: Machine; cli: Cli; project?: string; worktree?: string; checkout?: ExistingWorktree;
 }) {
   // Discard the snapshot (including pending replies) on a machine or harness switch.
   const key = () => props.machine.online && newer(props.machine.version, "0.1.31") &&
-    [props.machine.id, props.cli, props.project, props.worktree, props.stamp].join("/");
+    [props.machine.id, props.cli, props.project, props.worktree, props.checkout?.stamp].join("/");
   return <Show when={key()} keyed>{(_key) => {
     const [open, setOpen] = createSignal(false);
     const [busy, setBusy] = createSignal(false);
@@ -38,7 +38,7 @@ export function AccountQuota(props: {
         if (!target) return;
         const result = await ask(target, {
           kind: "account_quota", cli: props.cli, project_id: props.project ?? null,
-          worktree_session: props.worktree ?? null, stamp: props.stamp,
+          worktree_session: props.worktree ?? null, checkout: props.checkout,
         }, "account_quota");
         setSnapshot({ rows: result.windows, at: Date.now() });
       } catch {

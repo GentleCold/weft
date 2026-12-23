@@ -26,6 +26,7 @@ export type * from "./EffortOptions";
 export type * from "./Endpoint";
 export type * from "./EventMarks";
 export type * from "./EventWatch";
+export type * from "./ExistingWorktree";
 export type * from "./Exit";
 export type * from "./Extension";
 export type * from "./ExtensionKind";

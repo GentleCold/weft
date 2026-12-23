@@ -33,13 +33,19 @@ pub struct ThreadRevision {
     pub archive_seen: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ExistingWorktree {
+    pub branch: String,
+    pub stamp: String,
+}
+
 /// Reusing a discovered branch must fail closed on a Hub that only
 /// recognizes the thread revision form.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(untagged)]
 pub enum WorktreeSource {
     Thread(ThreadRevision),
-    Existing { branch: String, stamp: String },
+    Existing(ExistingWorktree),
 }
 
 /// One successful main turn can ask to move its own thread locally.

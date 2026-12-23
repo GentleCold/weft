@@ -584,6 +584,7 @@ export class CloudHub extends DurableObject<Env> {
     } catch (reason) {
       const why = reason instanceof Error && reason.message;
       error = why === "archive first" ? "Archive this thread before using --purge." :
+        why === "update daemon" ? "Update the target machine's Weft server before using --purge." :
         why === "stop running sessions" ? "Thread busy." :
         "Use an available child or a thread mentioned from here. Check its archive state and connection.";
     }

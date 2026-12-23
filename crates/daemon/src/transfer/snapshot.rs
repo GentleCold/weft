@@ -269,7 +269,7 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
             )
         };
         commit(&root)?;
-        let group = ".weft/worktrees/features/search";
+        let group = ".weft/worktrees/features/.weft/worktrees/search";
         git(&root, &["worktree", "add", "-b", "example", group])?;
         let tree = root.join(group);
         let home = tree.join("private-home");

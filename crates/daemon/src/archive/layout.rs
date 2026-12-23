@@ -48,23 +48,24 @@ fn owner(
     resolved: &Path,
     projects: &HashMap<PathBuf, usize>,
 ) -> Result<Option<usize>> {
-    let Some(home) = recorded
-        .ancestors()
-        .find(|p| p.ends_with(".weft/worktrees"))
-    else {
-        return Ok(None);
+    let (repo, suffix) = if let Some(found) = crate::worktree::checkout_location(recorded) {
+        found
+    } else {
+        // A restored plain snapshot uses one directory below the home.
+        let Some(home) = recorded
+            .ancestors()
+            .find(|p| p.ends_with(".weft/worktrees"))
+        else {
+            return Ok(None);
+        };
+        let mut parts = recorded.strip_prefix(home)?.components();
+        ensure!(parts.next().is_some(), INVALID);
+        (
+            home.parent().and_then(Path::parent).context(INVALID)?,
+            parts.as_path(),
+        )
     };
-    let repo = home.parent().and_then(Path::parent).context(INVALID)?;
     let root = repo.canonicalize()?;
-    // A restored plain snapshot uses one directory below the home.
-    let suffix = match crate::worktree::checkout_location(recorded) {
-        Some((_, suffix)) => suffix,
-        None => {
-            let mut parts = recorded.strip_prefix(home)?.components();
-            ensure!(parts.next().is_some(), INVALID);
-            parts.as_path()
-        }
-    };
     let Some(&parent) = projects.get(&root.join(suffix)) else {
         return Ok(None);
     };
@@ -379,7 +380,8 @@ fn rejects_redirected_checkout_paths_even_within_one_repository() {
     let real = home.join("custom/project");
     std::fs::create_dir_all(&real).unwrap();
     std::os::unix::fs::symlink(home.join("custom"), home.join("topic")).unwrap();
-    let grouped = home.join("features/search");
+    std::fs::create_dir(root.join(".git")).unwrap();
+    let grouped = home.join("features/.weft/worktrees/search");
     std::fs::create_dir_all(grouped.join("project")).unwrap();
     std::fs::write(grouped.join(".git"), "gitdir: example").unwrap();
     let nested = grouped.join("project");

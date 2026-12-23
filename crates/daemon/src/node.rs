@@ -404,7 +404,7 @@ impl Node {
             .lock()
             .unwrap()
             .insert((cwd.to_owned(), branch.to_owned()));
-        let (tree, selected) = worktree::selected(project, &current, stamp, Some(branch)).await?;
+        let (tree, selected) = worktree::selected(project, &current, stamp, branch).await?;
         if tree.branch != branch || guard.is_none() && !selected.restored() {
             return Err("Invalid worktree destination.".into());
         }
@@ -999,13 +999,13 @@ impl Node {
                 cli,
                 project_id,
                 worktree_session,
-                stamp,
+                checkout,
             } => agent::quota::read(
                 cli,
                 &self.config(),
                 project_id.as_deref(),
                 worktree_session.as_deref(),
-                stamp.as_deref(),
+                checkout.as_ref(),
             )
             .await
             .map(|windows| Reply::AccountQuota { windows })

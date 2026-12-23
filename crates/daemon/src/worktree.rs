@@ -27,9 +27,18 @@ pub(crate) fn leaf(branch: &str) -> String {
 // Map a recorded path back to its repository before the checkout goes
 // away. A Git marker distinguishes grouping directories from the checkout.
 pub(crate) fn checkout_location(path: &Path) -> Option<(&Path, &Path)> {
-    let home = path
-        .ancestors()
-        .find(|dir| dir.ends_with(".weft/worktrees"))?;
+    // A group name can itself contain the worktree prefix. Prefer the
+    // home rooted at a repository, even when the group repeats that pair.
+    let mut homes = path.ancestors().filter(|p| p.ends_with(".weft/worktrees"));
+    let first = homes.next()?;
+    let home = std::iter::once(first)
+        .chain(homes)
+        .find(|p| {
+            p.parent()
+                .and_then(Path::parent)
+                .is_some_and(|repo| repo.join(".git").exists())
+        })
+        .unwrap_or(first);
     let repo = home.parent()?.parent()?;
     let mut dir = home.to_owned();
     for part in path.strip_prefix(home).ok()?.components() {
@@ -288,9 +297,9 @@ pub async fn selected(
     project: &weft_proto::ProjectLocation,
     config: &crate::session::Config,
     stamp: &str,
-    only: Option<&str>,
+    branch: &str,
 ) -> Result<(GitWorktree, Selection), String> {
-    let (entries, restored) = choices(project, config, only).await?;
+    let (entries, restored) = choices(project, config, Some(branch)).await?;
     for (trees, plain) in [(entries, false), (restored, true)] {
         if let Some(tree) = trees.into_iter().find(|tree| tree.stamp == stamp) {
             let selected = Selection::check(&project.cwd, &tree, plain).await?;
@@ -803,7 +812,7 @@ mod tests {
         run(&["-C", orphan, "checkout", "--orphan", "first"]);
         assert!(resolve(root.to_str().unwrap(), "first").await.is_ok());
         run(&["worktree", "remove", "--force", orphan]);
-        let grouped = ".weft/worktrees/features/search";
+        let grouped = ".weft/worktrees/features/.weft/worktrees/search";
         run(&["worktree", "add", "-b", "feature/search", grouped]);
         let actual = resolve(cwd, "feature/search").await.unwrap();
         assert_eq!(

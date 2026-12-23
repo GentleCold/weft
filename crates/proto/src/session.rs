@@ -524,7 +524,7 @@ pub enum MachineQuery {
         worktree_session: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        stamp: Option<String>,
+        checkout: Option<crate::ExistingWorktree>,
     },
     Harness {
         cli: Cli,
