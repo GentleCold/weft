@@ -8,6 +8,7 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
   let page = 0;
   let fraction = 0;
   let left = 0;
+  let bottom = false;
   let requested: number | undefined;
   let jump: ((index: number) => void) | undefined;
 
@@ -50,11 +51,14 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
       page = lo;
       fraction = Math.max(0, offset() - top(page)) / (height(page) + gap);
       left = area.scrollLeft / width;
-      const bottom = offset() > 0 && offset() + area.clientHeight >= total() - 1;
+      bottom = offset() > 0 && offset() + area.clientHeight >= total() - 1;
       showPage(requested ?? (bottom ? book.pages - 1 : page));
     };
     const position = () => {
-      const y = requested === undefined ? top(page) + fraction * (height(page) + gap) : top(requested);
+      // Several pages can fit at low zoom. Keep the end in view when
+      // zooming back in, unless a page-number jump owns the position.
+      const y = requested !== undefined ? top(requested) : bottom ? total() :
+        top(page) + fraction * (height(page) + gap);
       const bounds = documentWindow(total(), y);
       origin = bounds.origin;
       strip.style.height = bounds.height + "px";
@@ -105,8 +109,11 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
         node.replaceChildren(t.viewer.previewFailed, retry);
       });
     };
+    let viewport = area.clientHeight;
     const refresh = () => {
       if (!area.clientHeight) return;
+      if (viewport !== area.clientHeight && bottom) position();
+      viewport = area.clientHeight;
       locate();
       if ((origin > 0 && area.scrollTop < SCROLL_LIMIT / 4) ||
           (origin + SCROLL_LIMIT < total() && area.scrollTop > SCROLL_LIMIT * .75)) position();
