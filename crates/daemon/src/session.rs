@@ -171,7 +171,7 @@ pub const ARCHIVED: &str = "This thread is archived. Restore it before making ch
 
 /// A status report for the hub.
 pub struct Status {
-    pub location: Option<weft_proto::LocationRequest>,
+    pub location: Option<Arc<weft_proto::LocationRequest>>,
     pub events: Option<weft_proto::EventMarks>,
     pub id: String,
     pub state: SessionState,
@@ -877,7 +877,8 @@ impl Session {
                     }
                     let unwatched = self.live.idle() && self.drafts.as_ref().is_none_or(|tx| tx.receiver_count() == 0);
                     if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK
-                        && self.claude_writer.is_none() {
+                        && self.claude_writer.is_none()
+                        && !self.location.as_mut().is_some_and(proposal::Location::waiting) {
                         break;
                     }
                 }
@@ -2302,7 +2303,7 @@ impl Session {
         self.report_with_location(None);
     }
 
-    fn report_with_location(&mut self, location: Option<weft_proto::LocationRequest>) {
+    fn report_with_location(&mut self, location: Option<Arc<weft_proto::LocationRequest>>) {
         // Blocking background requests need a sidebar mark and a
         // notification. They do not make the foreground turn interruptible.
         let state = if !self.in_turn() && !self.blocking.is_empty() {

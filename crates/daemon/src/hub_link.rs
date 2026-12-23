@@ -476,7 +476,7 @@ async fn connection(
 
 async fn send_status(tx: &mut relay::ControlWriter, report: &mut Status) -> anyhow::Result<()> {
     let text = frame(&DaemonToHub::SessionStatus {
-        location: report.location.clone(),
+        location: report.location.as_deref().cloned(),
         id: report.id.clone(),
         events: report.events.clone(),
         state: report.state,

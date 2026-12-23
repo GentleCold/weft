@@ -324,7 +324,8 @@ impl Node {
         let mut changes = self.config.subscribe();
         let mut checked = None;
         let mut paths = HashSet::new();
-        for (path, branch) in std::mem::take(removed) {
+        let mut batch = std::mem::take(removed).into_iter();
+        while let Some((path, branch)) = batch.next() {
             let cwd = workspace::expand_home(&path);
             let Ok(repo) = worktree::repository(&cwd).await else {
                 continue;
@@ -352,10 +353,14 @@ impl Node {
                     .as_ref()
                     .is_none_or(|old| !Arc::ptr_eq(old, &current))
                 {
-                    let Ok(history) = self.shared.store.locations().await else {
-                        return;
-                    };
-                    let Ok(preparing) = self.shared.store.registrations().await else {
+                    let Ok((history, preparing)) = tokio::try_join!(
+                        self.shared.store.locations(),
+                        self.shared.store.registrations()
+                    ) else {
+                        // The session rows are already gone. Retain the
+                        // remaining work until references can be verified.
+                        removed.insert((path, branch));
+                        removed.extend(batch);
                         return;
                     };
                     paths.clone_from(&active);

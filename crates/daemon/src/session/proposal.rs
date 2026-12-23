@@ -413,8 +413,20 @@ async fn resolve(
 }
 
 pub(super) struct Location {
-    pub request: weft_proto::LocationRequest,
+    pub request: Arc<weft_proto::LocationRequest>,
     pub directory: crate::worktree::Identity,
+    released: Option<Instant>,
+}
+
+impl Location {
+    // The status queue and reconnect buffer hold the other reference
+    // until the write succeeds. Leave time for the Hub's 15-minute job
+    // after that, without keeping the CLI process itself alive.
+    pub(super) fn waiting(&mut self) -> bool {
+        Arc::strong_count(&self.request) > 1
+            || self.released.get_or_insert_with(Instant::now).elapsed()
+                < Duration::from_secs(15 * 60)
+    }
 }
 
 fn thread(
@@ -603,14 +615,15 @@ impl Session {
             .transpose()
             .map_err(anyhow::Error::msg)?;
         self.location = (!unchanged).then(|| Location {
-            request: weft_proto::LocationRequest {
+            released: None,
+            request: Arc::new(weft_proto::LocationRequest {
                 run_id: current.run_id.clone(),
                 archive_seen: current.archive_revision,
                 project_id: project.id,
                 worktree,
                 stamp,
                 ticket: weft_common::new_id(),
-            },
+            }),
             directory,
         });
         Ok(result)
@@ -1170,6 +1183,32 @@ mod tests {
         let retry = register_project(view, source(), path, Some("ignored".into()), &turn).await;
         assert_eq!(retry.unwrap(), project);
         assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn eviction_waits_for_switch_transmission_and_the_hub_decision() {
+        let root = tempfile::tempdir().unwrap();
+        let mut location = Location {
+            directory: crate::worktree::identity(root.path().to_str().unwrap())
+                .await
+                .unwrap(),
+            released: None,
+            request: Arc::new(weft_proto::LocationRequest {
+                run_id: "run".into(),
+                project_id: "project".into(),
+                archive_seen: 0,
+                ticket: "ticket".into(),
+                worktree: None,
+                stamp: None,
+            }),
+        };
+        let unsent = location.request.clone();
+        assert!(location.waiting());
+        assert!(location.released.is_none());
+        drop(unsent);
+        assert!(location.waiting());
+        location.released = Some(Instant::now() - Duration::from_secs(901));
+        assert!(!location.waiting());
     }
 
     #[tokio::test]
