@@ -861,7 +861,7 @@ fn reader_requires_a_specific_thread_for_message_pages() {
             "thread",
             "--messages",
             "--before",
-            "12:13:20",
+            "12",
             "--limit",
             "32",
         ],

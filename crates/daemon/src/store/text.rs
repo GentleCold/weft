@@ -467,7 +467,7 @@ pub(super) fn agent_suffix(
     end: Option<usize>,
     limit: usize,
     request: &Read,
-) -> Result<(usize, String)> {
+) -> Result<(usize, String, [u8; 16])> {
     let (version, bytes) = db.query_row(
         "SELECT id,seq,octets, (SELECT nonce FROM text_revisions WHERE session=?1 AND ord=?2)
          FROM item_outline WHERE session=?1 AND ord=?2",
@@ -487,11 +487,11 @@ pub(super) fn agent_suffix(
     )?;
     ensure!(bytes > INLINE && limit <= PAGE, "invalid suffix");
     let mut index = None;
-    if version.nonce.is_some() {
+    if let Some(nonce) = version.nonce {
         for window in cache.blocking_lock().iter() {
             if window.index.version == version && window.index.octets == bytes {
-                if let Some(part) = window.suffix(end, limit)? {
-                    return Ok(part);
+                if let Some((start, text)) = window.suffix(end, limit)? {
+                    return Ok((start, text, nonce));
                 }
                 index = Some(window.index.clone());
             }
@@ -511,15 +511,20 @@ pub(super) fn agent_suffix(
     ensure!(end <= total, "invalid cursor");
     let first = end.div_ceil(PAGE).saturating_sub(WINDOW);
     let window = Window::load(index, first, body, request)?;
-    let result = window.suffix(Some(end), limit)?.context("invalid cursor")?;
-    if window.index.version.nonce.is_some() {
+    let (start, text) = window.suffix(Some(end), limit)?.context("invalid cursor")?;
+    let nonce = if let Some(nonce) = window.index.version.nonce {
         let mut windows = cache.blocking_lock();
         if windows.len() == WINDOWS {
             windows.pop_front();
         }
         windows.push_back(window);
-    }
-    Ok(result)
+        nonce
+    } else {
+        // Rows without a revision cannot reuse a cached window.
+        use sha2::{Digest, Sha256};
+        Sha256::digest(body)[..16].try_into()?
+    };
+    Ok((start, text, nonce))
 }
 
 fn read_page(

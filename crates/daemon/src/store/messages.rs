@@ -4,6 +4,7 @@ use super::{text, Read, Store};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use tokio::sync::Mutex;
 
@@ -14,7 +15,7 @@ const BYTES: usize = 64 << 10;
 pub struct Cursor {
     ordinal: u32,
     // A page may stop inside a long message. Only resume the same version.
-    partial: Option<(i64, usize)>,
+    partial: Option<(String, usize)>,
 }
 
 impl std::str::FromStr for Cursor {
@@ -25,10 +26,13 @@ impl std::str::FromStr for Cursor {
         let ordinal = parts.next().and_then(|n| n.parse().ok()).ok_or(invalid)?;
         let partial = match (parts.next(), parts.next()) {
             (None, None) => None,
-            (Some(seq), Some(end)) if parts.next().is_none() => Some((
-                seq.parse().map_err(|_| invalid)?,
-                end.parse().map_err(|_| invalid)?,
-            )),
+            (Some(stamp), Some(end))
+                if parts.next().is_none()
+                    && stamp.len() == 64
+                    && stamp.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                Some((stamp.to_owned(), end.parse().map_err(|_| invalid)?))
+            }
             _ => return Err(invalid),
         };
         Ok(Self { ordinal, partial })
@@ -79,6 +83,15 @@ impl Page {
     }
 }
 
+// A same-sequence rewrite can change the text. Bind a continuation to the
+// stored nonce for a long reply or to the inline text itself.
+fn revision(seq: i64, source: &[u8]) -> String {
+    let hash = Sha256::new()
+        .chain_update(seq.to_le_bytes())
+        .chain_update(source);
+    weft_common::relay::hex(&hash.finalize())
+}
+
 impl Store {
     pub(crate) async fn messages(
         &self,
@@ -107,7 +120,7 @@ fn read(
     ensure!((1..=32).contains(&request.limit), "invalid page size");
     ensure!(!super::pending_history(db, thread)?, "incomplete history");
     let before = request.before;
-    let mut partial = before.as_ref().and_then(|c| c.partial);
+    let mut partial = before.as_ref().and_then(|c| c.partial.as_ref());
     let end = before.as_ref().map_or(i64::MAX, |c| {
         i64::from(c.ordinal) + i64::from(partial.is_some())
     });
@@ -136,24 +149,23 @@ fn read(
         cancel.check()?;
         let ordinal: u32 = row.get(0)?;
         let seq: i64 = row.get(1)?;
-        let resume = if let Some((version, end)) = partial.take() {
+        let continuation = partial.take();
+        let resume = continuation.map(|(_, end)| *end);
+        if let Some(end) = resume {
             ensure!(
-                before.as_ref().is_some_and(|c| c.ordinal == ordinal) && version == seq && end > 0,
+                before.as_ref().is_some_and(|c| c.ordinal == ordinal) && end > 0,
                 "message changed"
             );
-            Some(end)
-        } else {
-            None
-        };
+        }
         let large = row.get::<_, u32>(2)? as usize > text::INLINE && row.get::<_, i64>(3)? == 0;
-        let (role, start, text) = if large {
+        let (role, start, text, stamp) = if large {
             if let Some(last) = messages.last() {
                 next = Some(last.ordinal.to_string());
                 break;
             }
-            let (start, text) =
+            let (start, text, nonce) =
                 text::agent_suffix(db, cache, thread, ordinal.into(), resume, BYTES, cancel)?;
-            (Role::Agent, start, text)
+            (Role::Agent, start, text, revision(seq, &nonce))
         } else {
             let mut values = inline.query((thread, ordinal))?;
             let Some(value) = values.next()? else {
@@ -165,9 +177,9 @@ fn read(
                 "agent" => Role::Agent,
                 _ => anyhow::bail!("invalid conversation row"),
             };
-            let text = value.get_ref(1)?.as_str()?;
-            let text = text
-                .get(..resume.unwrap_or(text.len()))
+            let full = value.get_ref(1)?.as_str()?;
+            let text = full
+                .get(..resume.unwrap_or(full.len()))
                 .context("invalid cursor")?;
             if text.is_empty() {
                 continue;
@@ -179,8 +191,16 @@ fn read(
                 break;
             }
             let start = text.ceil_char_boundary(text.len().saturating_sub(remaining));
-            (role, start, text[start..].to_owned())
+            let stamp = if start > 0 || resume.is_some() {
+                revision(seq, full.as_bytes())
+            } else {
+                String::new()
+            };
+            (role, start, text[start..].to_owned(), stamp)
         };
+        if let Some((expected, _)) = continuation {
+            ensure!(*expected == stamp, "message changed");
+        }
         remaining -= text.len();
         messages.push(Message {
             ordinal,
@@ -188,7 +208,7 @@ fn read(
             text,
         });
         if start > 0 {
-            next = Some(format!("{ordinal}:{seq}:{start}"));
+            next = Some(format!("{ordinal}:{stamp}:{start}"));
             break;
         }
     }
@@ -233,6 +253,7 @@ mod tests {
             [json!({"kind":"agent","text":text,"done":false}).to_string()],
         )?;
         let mut end = text.len();
+        let mut first = None;
         let mut before = None;
         loop {
             let page = read(&db, "a", Request { before, limit: 8 }, &cache, &cancel)?;
@@ -243,6 +264,7 @@ mod tests {
             let Some(cursor) = page.before else {
                 break;
             };
+            first.get_or_insert_with(|| cursor.clone());
             before = Some(cursor.parse().unwrap());
         }
         assert_eq!(end, 0);
@@ -250,8 +272,13 @@ mod tests {
         let other = text.replace('a', "b");
         db.execute(
             "UPDATE items SET body=?1",
-            [json!({"kind":"agent","text":other,"done":true}).to_string()],
+            [json!({"kind":"agent","text":other,"done":false}).to_string()],
         )?;
+        let stale = Request {
+            before: Some(first.unwrap().parse().unwrap()),
+            limit: 8,
+        };
+        assert!(read(&db, "a", stale, &cache, &cancel).is_err());
         let page = read(
             &db,
             "a",
@@ -333,9 +360,13 @@ mod tests {
             }
         }
         assert_eq!(result, text);
-        for bad in ["0:5:0", "0:5:1", "0:5:9999999", "1:5:3"] {
-            assert!(page(&db, Some(bad), 1).is_err());
+        let stamp = revision(5, text.as_bytes());
+        for (ord, end) in [(0, 0), (0, 1), (0, 9999999), (1, 3)] {
+            assert!(page(&db, Some(&format!("{ord}:{stamp}:{end}")), 1).is_err());
         }
+        let first = page(&db, None, 1)?;
+        db.execute("UPDATE items SET body=replace(body,'织','编')", [])?;
+        assert!(page(&db, first.before.as_deref(), 1).is_err());
         let first = page(&db, None, 1)?;
         db.execute("UPDATE items SET seq=6", [])?;
         assert!(page(&db, first.before.as_deref(), 1).is_err());
