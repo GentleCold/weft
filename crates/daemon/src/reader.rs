@@ -722,12 +722,10 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
             };
             if !config.sessions.contains_key(id) {
                 if let Some(grant) = peer::outgoing(config, owner, &prompt, &value) {
-                    // A repeated mention can still be awaiting activation.
-                    // Retain a usable explicit selection, never a partner digest.
-                    if !allowed
+                    if allowed
                         .remote
                         .get(id)
-                        .is_some_and(|old| old.allows_text(config))
+                        .is_none_or(|old| grant.priority() > old.priority())
                     {
                         allowed.remote.insert(value, grant);
                     }

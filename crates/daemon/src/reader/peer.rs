@@ -488,7 +488,17 @@ impl Grant {
         .is_some_and(|p| Arc::ptr_eq(&p, &self.permit))
     }
 
-    pub(super) fn allows_text(&self, config: &Config) -> bool {
+    // Prefer an explicit prompt to an automatic partner link. An activated
+    // mention wins over a pending one. Only the target can verify an archive.
+    pub(super) fn priority(&self) -> (bool, bool, bool) {
+        (
+            client_prompt(&self.prompt),
+            self.permit.active,
+            self.permit.link.collaborate,
+        )
+    }
+
+    fn allows_text(&self, config: &Config) -> bool {
         // The receiving daemon can distinguish an actual archived target
         // from a read-only grant requested for an ordinary live thread.
         client_prompt(&self.prompt)
@@ -888,12 +898,13 @@ mod tests {
         config.sessions.remove(b);
         link.to = "d".repeat(32);
         access.update(true, vec![], vec![], vec![], None);
+        let endpoint = |isolated| weft_proto::Endpoint {
+            room: "fixture".into(),
+            public_key: format!("09{}", "00".repeat(31)),
+            isolated,
+        };
         let publish = |isolated, active| {
-            let peer = weft_proto::Endpoint {
-                room: "fixture".into(),
-                public_key: format!("09{}", "00".repeat(31)),
-                isolated,
-            };
+            let peer = endpoint(isolated);
             access.thread_routes(
                 &link.from,
                 weft_proto::HubToDaemon::ThreadRoutes {
@@ -935,31 +946,30 @@ mod tests {
         activation?;
         assert!(grant.current(&config) && grant.allows_text(&config));
         let another = "p-ffffffff-aaaa-bbbb-eeee-cccccccccccc";
-        let mut duplicate = link.clone();
-        duplicate.scope = scope(a, another, b);
-        access.thread_routes(
-            &link.from,
-            weft_proto::HubToDaemon::ThreadRoutes {
-                full: false,
-                revoked: vec![],
-                links: vec![duplicate],
-                active: vec![],
-                purge: vec![],
-                endpoints: BTreeMap::from([(
-                    link.to.clone(),
-                    weft_proto::Endpoint {
-                        room: "fixture".into(),
-                        public_key: format!("09{}", "00".repeat(31)),
-                        isolated: false,
-                    },
-                )]),
-            },
-        );
         db.execute(
             "INSERT INTO items SELECT session,?1,NULL,body FROM items",
             [another],
         )?;
-        assert_eq!(selected()?.prompt, PROMPT);
+        for collaborate in [true, false] {
+            let mut duplicate = link.clone();
+            duplicate.scope = scope(a, another, b);
+            duplicate.collaborate = collaborate;
+            access.thread_routes(
+                &link.from,
+                weft_proto::HubToDaemon::ThreadRoutes {
+                    full: false,
+                    revoked: vec![],
+                    links: vec![duplicate],
+                    active: vec![],
+                    purge: vec![],
+                    endpoints: BTreeMap::from([(link.to.clone(), endpoint(false))]),
+                },
+            );
+            for reverse in [false, true] {
+                db.pragma_update(None, "reverse_unordered_selects", reverse)?;
+                assert_eq!(selected()?.prompt, PROMPT);
+            }
+        }
         publish(true, true);
         assert!(!grant.current(&config));
         assert!(selected().is_err());

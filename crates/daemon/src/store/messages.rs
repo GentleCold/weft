@@ -138,7 +138,16 @@ fn read(
     while let Some(row) = rows.next()? {
         cancel.check()?;
         let ordinal: u32 = row.get(0)?;
-        let (role, text) = if row.get::<_, u32>(1)? as usize > BYTES {
+        let large = row.get::<_, u32>(1)? as usize > BYTES;
+        // Stop on the outline. A multi-page row starts its own page so a
+        // short tail never forces a cold scan of the preceding long reply.
+        if let Some(last) = messages.last() {
+            if messages.len() == usize::from(request.limit) || remaining == 0 || large {
+                next = Some(last.ordinal.to_string());
+                break;
+            }
+        }
+        let (role, text) = if large {
             let continuation = partial.take();
             let resume = continuation.map(|(_, end)| *end);
             if let Some(end) = resume {
@@ -152,10 +161,6 @@ fn read(
                 ensure!(*expected == part.stamp, "message changed");
             }
             if part.start > 0 {
-                if let Some(last) = messages.last() {
-                    next = Some(last.ordinal.to_string());
-                    break;
-                }
                 next = Some(format!("{ordinal}:{}:{}", part.stamp, part.start));
             }
             (part.role, part.text)
@@ -175,7 +180,7 @@ fn read(
         if text.is_empty() {
             continue;
         }
-        if messages.len() == usize::from(request.limit) || text.len() > remaining {
+        if text.len() > remaining {
             next = messages.last().map(|last| last.ordinal.to_string());
             break;
         }
@@ -285,13 +290,20 @@ mod tests {
         let cancel = Read(sender.into());
         let cache = Mutex::default();
         let fetch = |before| read(&db, "a", Request { before, limit: 1 }, &cache, &cancel);
-        let newest = fetch(None)?;
+        db.execute(
+            "INSERT INTO items(session,ord,seq,id,body) VALUES('a',1,2,'recent',?1)",
+            [json!({"kind":"agent","text":"latest","done":true}).to_string()],
+        )?;
+        let short = fetch(None)?;
+        assert_eq!(short.messages[0].text, "latest");
+        assert!(cache.blocking_lock().is_empty());
+        let newest = fetch(Some(short.before.unwrap().parse().unwrap()))?;
         let cursor: Cursor = newest.before.unwrap().parse().unwrap();
         assert!(matches!(newest.messages[0].role, Role::User));
         assert_eq!(fetch(Some(cursor.clone()))?.messages[0].text.len(), BYTES);
         assert_eq!(cache.blocking_lock().len(), 1);
         db.execute(
-            "UPDATE items SET body=?1",
+            "UPDATE items SET body=?1 WHERE ord=0",
             [json!({"kind":"user","text":"v".repeat(text.len())}).to_string()],
         )?;
         assert!(fetch(Some(cursor.clone())).is_err());
