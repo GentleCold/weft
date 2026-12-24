@@ -614,12 +614,7 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
             Operation::Read(_) => anyhow::bail!("unsupported lookup"),
             Operation::Messages(page) => {
                 ensure!(client_prompt(&grant.prompt), "missing user selection");
-                node.store()
-                    .read(move |db| {
-                        let _slot = slot;
-                        Ok(json!(messages::read(&db, &thread, page)?))
-                    })
-                    .await?
+                json!(node.store().messages(thread, page, slot).await?)
             }
             Operation::Index => {
                 let snapshot = config.clone();

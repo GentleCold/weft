@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read as _, Write};
 use std::sync::Arc;
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::value::RawValue;
@@ -287,6 +287,7 @@ struct Index {
     octets: usize,
     offsets: Vec<Offset>,
     pages: usize,
+    agent: bool,
 }
 
 impl Index {
@@ -318,6 +319,11 @@ pub(super) struct Window {
 
 impl Window {
     fn read(version: Version, number: usize, body: &str, request: &Read) -> Result<Self> {
+        let index = Self::scan(version, number, body, request)?;
+        Self::seek(index, number, body.as_bytes(), request)
+    }
+
+    fn scan(version: Version, number: usize, body: &str, request: &Read) -> Result<Arc<Index>> {
         let source: Source = serde_json::from_str(body)?;
         let mut encoded = source.encoded()?;
         ensure!(number < encoded.len().div_ceil(PAGE).max(1), "no such page");
@@ -341,13 +347,13 @@ impl Window {
                 decoded: total,
             });
         }
-        let index = Arc::new(Index {
+        Ok(Arc::new(Index {
             version,
             octets: body.len(),
             offsets,
             pages: total.div_ceil(PAGE).max(1),
-        });
-        Self::seek(index, number, body.as_bytes(), request)
+            agent: source.kind == "agent",
+        }))
     }
 
     fn seek(index: Arc<Index>, number: usize, body: &[u8], request: &Read) -> Result<Self> {
@@ -424,12 +430,96 @@ impl Window {
         Ok(&self.text[start..end])
     }
 
+    // Remote readers walk backwards. Reuse the same index and bounded windows
+    // as the client, even when the requested suffix straddles two text pages.
+    fn suffix(&self, end: Option<usize>, limit: usize) -> Result<Option<(usize, String)>> {
+        ensure!(self.index.agent, "not an agent reply");
+        let total = self.index.offsets.last().unwrap().decoded;
+        let end = end.unwrap_or(total);
+        ensure!(end <= total, "invalid cursor");
+        let start = end.saturating_sub(limit);
+        if start < self.base || end > self.base + self.text.len() {
+            return Ok(None);
+        }
+        let start = self.text.ceil_char_boundary(start - self.base);
+        let text = self
+            .text
+            .get(start..end - self.base)
+            .context("invalid cursor")?;
+        Ok(Some((self.base + start, text.to_owned())))
+    }
+
     fn page(&self, number: usize) -> Result<Reply> {
         Ok(Reply::TextPage {
             text: self.slice(number)?.into(),
             pages: self.index.pages as u32,
         })
     }
+}
+
+// A message scan and its payload lookup share a snapshot. Never hold the
+// cache lock across SQLite work, or serve another prose kind from the cache.
+pub(super) fn agent_suffix(
+    db: &Connection,
+    cache: &Mutex<VecDeque<Window>>,
+    session: &str,
+    ord: i64,
+    end: Option<usize>,
+    limit: usize,
+    request: &Read,
+) -> Result<(usize, String)> {
+    let (version, bytes) = db.query_row(
+        "SELECT id,seq,octets, (SELECT nonce FROM text_revisions WHERE session=?1 AND ord=?2)
+         FROM item_outline WHERE session=?1 AND ord=?2",
+        (session, ord),
+        |row| {
+            Ok((
+                Version {
+                    session: session.into(),
+                    ord,
+                    id: row.get(0)?,
+                    seq: row.get(1)?,
+                    nonce: row.get(3)?,
+                },
+                row.get::<_, u32>(2)? as usize,
+            ))
+        },
+    )?;
+    ensure!(bytes > INLINE && limit <= PAGE, "invalid suffix");
+    let mut index = None;
+    if version.nonce.is_some() {
+        for window in cache.blocking_lock().iter() {
+            if window.index.version == version && window.index.octets == bytes {
+                if let Some(part) = window.suffix(end, limit)? {
+                    return Ok(part);
+                }
+                index = Some(window.index.clone());
+            }
+        }
+    }
+    let mut stmt = db.prepare("SELECT body FROM items WHERE session=?1 AND ord=?2")?;
+    let mut rows = stmt.query((session, ord))?;
+    let row = rows.next()?.context("missing reply")?;
+    let body = row.get_ref(0)?.as_bytes()?;
+    ensure!(body.len() == bytes, "message changed");
+    let index = match index {
+        Some(index) => index,
+        None => Window::scan(version, 0, std::str::from_utf8(body)?, request)?,
+    };
+    let total = index.offsets.last().unwrap().decoded;
+    let end = end.unwrap_or(total);
+    ensure!(end <= total, "invalid cursor");
+    let first = end.div_ceil(PAGE).saturating_sub(WINDOW);
+    let window = Window::load(index, first, body, request)?;
+    let result = window.suffix(Some(end), limit)?.context("invalid cursor")?;
+    if window.index.version.nonce.is_some() {
+        let mut windows = cache.blocking_lock();
+        if windows.len() == WINDOWS {
+            windows.pop_front();
+        }
+        windows.push_back(window);
+    }
+    Ok(result)
 }
 
 fn read_page(
@@ -511,6 +601,9 @@ fn read_page(
     Ok(reply)
 }
 
+// Both the client and the remote reader can materialize a large SQLite row.
+pub(super) static READERS: Semaphore = Semaphore::const_new(2);
+
 impl Store {
     pub async fn text_page(
         &self,
@@ -530,7 +623,6 @@ impl Store {
         let number = number as usize;
         // Limit outstanding SQLite row buffers, including cancelled workers.
         // A second reader can serve other pages during a cold scan.
-        static READERS: Semaphore = Semaphore::const_new(2);
         let permit = READERS.acquire().await?;
         let cache = self.text_pages.clone();
         self.read_with_cancel(move |mut db, request| {

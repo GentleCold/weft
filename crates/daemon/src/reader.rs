@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use weft_proto::{Cli, SessionSpec};
 
 use crate::session::{dispatch, proposal, Cmd, Config};
+use crate::store::messages;
 
-mod messages;
 pub(crate) mod peer;
 
 #[derive(clap::Args, Serialize, Deserialize)]
@@ -165,13 +165,15 @@ pub enum Command {
         thread: Option<String>,
         /// Read conversation text from a remote thread explicitly mentioned here with @.
         #[arg(long, requires = "thread")]
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         messages: bool,
         /// Continue with the before value from the previous page.
         #[arg(long, requires = "messages", value_name = "CURSOR")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         before: Option<messages::Cursor>,
         /// Maximum messages per page (1 to 32, default 8).
         #[arg(long, requires = "messages", value_parser = clap::value_parser!(u8).range(1..=32))]
+        #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u8>,
     },
 }
@@ -830,6 +832,11 @@ fn index(db: &Connection, config: &Config, id: &str) -> Result<Index> {
 fn reader_requires_a_specific_thread_for_message_pages() {
     use clap::Parser;
 
+    for thread in [None, Some("thread")] {
+        let old = json!({"Read":{"thread":thread}});
+        let command: Command = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(json!(command), old);
+    }
     for args in [
         vec!["read", "--message", "item"],
         vec!["read", "--limit", "5"],

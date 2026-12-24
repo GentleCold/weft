@@ -15,6 +15,7 @@ mod drafts;
 mod forks;
 mod history;
 mod maintenance;
+pub(crate) mod messages;
 mod outline;
 mod receipts;
 mod recovery;

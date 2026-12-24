@@ -1,8 +1,11 @@
 //! Text from one user-selected remote thread. The route supplies the thread
 //! identity. A cursor can only move within that thread.
+use super::{text, Read, Store};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use tokio::sync::Mutex;
 
 const BYTES: usize = 64 << 10;
 
@@ -54,14 +57,14 @@ struct Message {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Page {
+pub(crate) struct Page {
     messages: Vec<Message>,
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<String>,
 }
 
 impl Page {
-    pub(super) fn from_peer(value: serde_json::Value, limit: u8) -> Result<Self> {
+    pub(crate) fn from_peer(value: serde_json::Value, limit: u8) -> Result<Self> {
         let page: Self = serde_json::from_value(value)?;
         ensure!(
             page.messages.len() <= usize::from(limit)
@@ -76,67 +79,113 @@ impl Page {
     }
 }
 
-pub(super) fn read(db: &Connection, thread: &str, request: Request) -> Result<Page> {
+impl Store {
+    pub(crate) async fn messages(
+        &self,
+        thread: String,
+        page: Request,
+        slot: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<Page> {
+        let permit = text::READERS.acquire().await?;
+        let cache = self.text_pages.clone();
+        self.read_with_cancel(move |mut db, cancel| {
+            let _permits = (slot, permit);
+            cancel.interrupt_on_cancel(&mut db)?;
+            read(&db, &thread, page, &cache, cancel)
+        })
+        .await
+    }
+}
+
+fn read(
+    db: &Connection,
+    thread: &str,
+    request: Request,
+    cache: &Mutex<VecDeque<text::Window>>,
+    cancel: &Read,
+) -> Result<Page> {
     ensure!((1..=32).contains(&request.limit), "invalid page size");
-    ensure!(
-        !crate::store::pending_history(db, thread)?,
-        "incomplete history"
-    );
+    ensure!(!super::pending_history(db, thread)?, "incomplete history");
     let before = request.before;
     let mut partial = before.as_ref().and_then(|c| c.partial);
     let end = before.as_ref().map_or(i64::MAX, |c| {
         i64::from(c.ordinal) + i64::from(partial.is_some())
     });
-    // Read only the two prose kinds. Skip nested activity, forwarded
-    // messages and wake instructions. Live rows can have a null outline kind.
+    // Bit 8 marks top-level, non-routed prompts. A live agent reply has
+    // no completed kind yet, but always has an outline preview.
     let mut statement = db.prepare(
-        "SELECT h.ord,h.seq,json_extract(i.body,'$.kind'),json_extract(i.body,'$.text')
-         FROM item_outline h INDEXED BY session_rows CROSS JOIN items i USING(session,ord)
-         WHERE h.session=?1 AND h.ord<?2 AND h.parent IS NULL
-           AND (h.kind IN ('user','agent') OR h.kind IS NULL)
-           AND json_extract(i.body,'$.kind') IN ('user','agent')
-           AND json_extract(i.body,'$.route.source') IS NULL
-           AND json_extract(i.body,'$.route.wake_at') IS NULL
-         ORDER BY h.ord DESC",
+        "SELECT ord,seq,octets,parts & 8 FROM item_outline
+         WHERE session=?1 AND ord<?2 AND parent IS NULL AND
+           (parts & 8 != 0 OR kind='agent' OR
+            (kind IS NULL AND preview IS NOT NULL AND
+             (preview='' OR json_extract(preview,'$.kind')='agent')))
+         ORDER BY ord DESC",
+    )?;
+    let mut inline = db.prepare(
+        "SELECT json_extract(body,'$.kind'),json_extract(body,'$.text')
+         FROM items WHERE session=?1 AND ord=?2
+           AND json_extract(body,'$.kind') IN ('user','agent')
+           AND json_extract(body,'$.route.source') IS NULL
+           AND json_extract(body,'$.route.wake_at') IS NULL",
     )?;
     let mut rows = statement.query((thread, end))?;
     let mut messages: Vec<Message> = Vec::new();
     let mut next = None;
     let mut remaining = BYTES;
     while let Some(row) = rows.next()? {
-        let ordinal = row.get(0)?;
+        cancel.check()?;
+        let ordinal: u32 = row.get(0)?;
         let seq: i64 = row.get(1)?;
-        let role = match row.get_ref(2)?.as_str()? {
-            "user" => Role::User,
-            "agent" => Role::Agent,
-            _ => anyhow::bail!("invalid conversation row"),
-        };
-        let text = row.get_ref(3)?.as_str()?;
-        let text = if let Some((version, end)) = partial.take() {
+        let resume = if let Some((version, end)) = partial.take() {
             ensure!(
                 before.as_ref().is_some_and(|c| c.ordinal == ordinal) && version == seq && end > 0,
                 "message changed"
             );
-            text.get(..end).context("invalid cursor")?
+            Some(end)
         } else {
-            text
+            None
         };
-        if text.is_empty() {
-            continue;
-        }
-        if messages.len() == usize::from(request.limit)
-            || !messages.is_empty() && text.len() > remaining
-        {
-            next = messages.last().map(|last| last.ordinal.to_string());
-            break;
-        }
-        let start = text.ceil_char_boundary(text.len().saturating_sub(remaining));
-        let text = &text[start..];
+        let large = row.get::<_, u32>(2)? as usize > text::INLINE && row.get::<_, i64>(3)? == 0;
+        let (role, start, text) = if large {
+            if let Some(last) = messages.last() {
+                next = Some(last.ordinal.to_string());
+                break;
+            }
+            let (start, text) =
+                text::agent_suffix(db, cache, thread, ordinal.into(), resume, BYTES, cancel)?;
+            (Role::Agent, start, text)
+        } else {
+            let mut values = inline.query((thread, ordinal))?;
+            let Some(value) = values.next()? else {
+                ensure!(resume.is_none(), "message changed");
+                continue;
+            };
+            let role = match value.get_ref(0)?.as_str()? {
+                "user" => Role::User,
+                "agent" => Role::Agent,
+                _ => anyhow::bail!("invalid conversation row"),
+            };
+            let text = value.get_ref(1)?.as_str()?;
+            let text = text
+                .get(..resume.unwrap_or(text.len()))
+                .context("invalid cursor")?;
+            if text.is_empty() {
+                continue;
+            }
+            if messages.len() == usize::from(request.limit)
+                || !messages.is_empty() && text.len() > remaining
+            {
+                next = messages.last().map(|last| last.ordinal.to_string());
+                break;
+            }
+            let start = text.ceil_char_boundary(text.len().saturating_sub(remaining));
+            (role, start, text[start..].to_owned())
+        };
         remaining -= text.len();
         messages.push(Message {
             ordinal,
             role,
-            text: text.to_owned(),
+            text,
         });
         if start > 0 {
             next = Some(format!("{ordinal}:{seq}:{start}"));
@@ -156,28 +205,70 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn database() -> Result<(tempfile::TempDir, Connection)> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("db");
-        let uploads = crate::uploads::Uploads::new(dir.path().join("uploads"));
-        let _store = crate::store::Store::open(&path, uploads, "test")?;
-        Ok((dir, Connection::open(path)?))
+    fn database() -> Result<Connection> {
+        let mut db = Connection::open_in_memory()?;
+        crate::store::initialize(&mut db)?;
+        Ok(db)
     }
 
     fn page(db: &Connection, before: Option<&str>, limit: u8) -> Result<Page> {
-        read(
-            db,
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        let cancel = Read(sender.into());
+        let request = Request {
+            before: before.map(|s| s.parse().unwrap()),
+            limit,
+        };
+        read(db, "a", request, &Mutex::default(), &cancel)
+    }
+
+    #[test]
+    fn oversized_replies_use_versioned_windows_in_reverse() -> Result<()> {
+        let db = database()?;
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        let cancel = Read(sender.into());
+        let cache = Mutex::default();
+        let text = "a织🧵\\\n".repeat(1 << 20);
+        db.execute(
+            "INSERT INTO items(session,ord,seq,id,body) VALUES('a',0,1,'long',?1)",
+            [json!({"kind":"agent","text":text,"done":false}).to_string()],
+        )?;
+        let mut end = text.len();
+        let mut before = None;
+        loop {
+            let page = read(&db, "a", Request { before, limit: 8 }, &cache, &cancel)?;
+            let part = &page.messages[0].text;
+            assert!((1..=BYTES).contains(&part.len()));
+            assert_eq!(part, &text[end - part.len()..end]);
+            end -= part.len();
+            let Some(cursor) = page.before else {
+                break;
+            };
+            before = Some(cursor.parse().unwrap());
+        }
+        assert_eq!(end, 0);
+        assert!(!cache.blocking_lock().is_empty());
+        let other = text.replace('a', "b");
+        db.execute(
+            "UPDATE items SET body=?1",
+            [json!({"kind":"agent","text":other,"done":true}).to_string()],
+        )?;
+        let page = read(
+            &db,
             "a",
             Request {
-                before: before.map(|s| s.parse().unwrap()),
-                limit,
+                before: None,
+                limit: 8,
             },
-        )
+            &cache,
+            &cancel,
+        )?;
+        assert!(other.ends_with(&page.messages[0].text));
+        Ok(())
     }
 
     #[test]
     fn only_selected_thread_prose_in_stable_pages() -> Result<()> {
-        let (_dir, db) = database()?;
+        let db = database()?;
         db.execute_batch(r#"
             INSERT INTO items(session,ord,seq,id,parent,body) VALUES
             ('a',0,1,'prompt',NULL,'{"kind":"user","text":"one","attachments":[{"path":"private"}]}'),
@@ -223,7 +314,7 @@ mod tests {
 
     #[test]
     fn long_text_resumes_on_utf8_boundaries_at_the_same_revision() -> Result<()> {
-        let (_dir, db) = database()?;
+        let db = database()?;
         let text = "织".repeat(BYTES);
         db.execute(
             "INSERT INTO items(session,ord,seq,id,body) VALUES('a',0,5,'long',?1)",
