@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use weft_proto::{Cli, SessionSpec};
 
 use crate::session::{dispatch, proposal, Cmd, Config};
+use crate::store::messages;
 
 pub(crate) mod peer;
 
@@ -160,7 +161,21 @@ pub enum Command {
         key: Option<String>,
     },
     /// List current and linked threads with native CLI session IDs, oldest first.
-    Read { thread: Option<String> },
+    Read {
+        thread: Option<String>,
+        /// Read conversation text from a remote thread explicitly mentioned here with @.
+        #[arg(long, requires = "thread")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        messages: bool,
+        /// Continue with the before value from the previous page.
+        #[arg(long, requires = "messages", value_name = "CURSOR")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before: Option<messages::Cursor>,
+        /// Maximum messages per page (1 to 32, default 8).
+        #[arg(long, requires = "messages", value_parser = clap::value_parser!(u8).range(1..=32))]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit: Option<u8>,
+    },
 }
 
 pub struct Reader {
@@ -299,6 +314,12 @@ pub async fn client(command: Command, turn: Option<String>) -> Result<()> {
         .body(serde_json::to_vec(&command)?)
         .send()
         .await?;
+    if !response.status().is_success() && matches!(command, Command::Read { messages: true, .. }) {
+        anyhow::bail!(
+            "Remote text unavailable. Check the @ thread selection and that both daemons \
+             are online and running 0.1.35 or later. Retry without --before if the message changed."
+        );
+    }
     ensure!(
         response.status().is_success(),
         "this request is unavailable to the current thread"
@@ -352,7 +373,7 @@ pub async fn serve(
     let online = node.clock.online.subscribe();
     let connected = *online.borrow();
     let local = match &command {
-        Command::Read { thread } => thread.as_ref().map_or(!connected, |target| target == &id),
+        Command::Read { thread, .. } => thread.as_ref().map_or(!connected, |target| target == &id),
         Command::Wakes => true,
         _ => false,
     };
@@ -432,16 +453,41 @@ pub async fn serve(
             .map_err(|_| StatusCode::FORBIDDEN)?;
         return Ok(Json(json!({"id":id,"status":status})));
     }
+    let page = match &command {
+        Command::Read {
+            thread,
+            messages: true,
+            before,
+            limit,
+        } => {
+            let limit = limit.unwrap_or(8);
+            if thread.as_deref().and_then(target).is_none() || !(1..=32).contains(&limit) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            Some(messages::Request {
+                before: before.clone(),
+                limit,
+            })
+        }
+        Command::Read {
+            before: Some(_), ..
+        }
+        | Command::Read { limit: Some(_), .. } => return Err(StatusCode::BAD_REQUEST),
+        _ => None,
+    };
     let snapshot = config.clone();
     let owner = id.clone();
-    let (mut rows, links) = node
+    let (mut rows, mut links) = node
         .store()
         .read(move |db| {
             let mut links = References::default();
             if matches!(command, Command::Wakes) {
                 return Ok((wakes(&db, &snapshot, &id)?, links));
             }
-            let Command::Read { thread } = command else {
+            let Command::Read {
+                thread, messages, ..
+            } = command
+            else {
                 anyhow::bail!("unsupported command")
             };
             if local {
@@ -456,6 +502,12 @@ pub async fn serve(
                 ensure!(
                     !links.threads.is_empty() || !links.remote.is_empty(),
                     "thread not referenced"
+                );
+            }
+            if messages {
+                ensure!(
+                    links.remote.len() == 1 && links.threads.is_empty(),
+                    "expected a remote mention"
                 );
             }
             let mut rows = Vec::new();
@@ -473,6 +525,40 @@ pub async fn serve(
         })
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
+    let result = if let Some(page) = page {
+        let grant = links
+            .remote
+            .values_mut()
+            .next()
+            .ok_or(StatusCode::FORBIDDEN)?;
+        let value = grant
+            .messages(node, page)
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        json!(value)
+    } else {
+        append_indexes(node, &links, &mut rows).await;
+        Value::Array(rows)
+    };
+    let latest = node.config();
+    if (!local && online.has_changed().unwrap_or(true))
+        || latest.archive_serial != config.archive_serial
+        || links.remote.values().any(|grant| !grant.current(&latest))
+        || links.local.iter().any(|(id, scope)| {
+            !peer::local(&latest, &owner, id, scope) && !peer::read_only(&latest, &owner, id, scope)
+        })
+        || latest
+            .reader
+            .as_ref()
+            .and_then(|r| r.check(&token, &latest))
+            .is_none()
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Json(result))
+}
+
+async fn append_indexes(node: &crate::node::Node, links: &References, rows: &mut Vec<Value>) {
     // A slow or older peer must not hide the local index. All peer results
     // still require the exact same live grants when the batch completes.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -496,22 +582,6 @@ pub async fn serve(
     while let Some(row) = remote.next().await {
         rows.push(row);
     }
-    let latest = node.config();
-    if (!local && online.has_changed().unwrap_or(true))
-        || latest.archive_serial != config.archive_serial
-        || links.remote.values().any(|grant| !grant.current(&latest))
-        || links.local.iter().any(|(id, scope)| {
-            !peer::local(&latest, &owner, id, scope) && !peer::read_only(&latest, &owner, id, scope)
-        })
-        || latest
-            .reader
-            .as_ref()
-            .and_then(|r| r.check(&token, &latest))
-            .is_none()
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    Ok(Json(Value::Array(rows)))
 }
 
 #[derive(Default)]
@@ -623,10 +693,6 @@ pub(crate) fn visible(
     }
 }
 
-const REFERENCE_ROWS: &str = "SELECT id,json_extract(body,'$.references') FROM items
-        WHERE session=?1 AND parent IS NULL AND body LIKE '{\"kind\":\"user\"%'
-        AND instr(body,',\"references\":[')>0";
-
 fn references(db: &Connection, config: &Config, owner: &str) -> Result<References> {
     let mut allowed = References::default();
     allowed.threads.insert(owner.to_owned());
@@ -638,7 +704,7 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
             allowed.threads.insert(id);
         }
     }
-    let mut stmt = db.prepare(REFERENCE_ROWS)?;
+    let mut stmt = messages::references(db)?;
     for row in stmt.query_map([owner], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -652,7 +718,13 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
             };
             if !config.sessions.contains_key(id) {
                 if let Some(grant) = peer::outgoing(config, owner, &prompt, &value) {
-                    allowed.remote.insert(value, grant);
+                    if allowed
+                        .remote
+                        .get(id)
+                        .is_none_or(|old| grant.priority() > old.priority())
+                    {
+                        allowed.remote.insert(value, grant);
+                    }
                 }
                 continue;
             }
@@ -763,12 +835,22 @@ fn index(db: &Connection, config: &Config, id: &str) -> Result<Index> {
 }
 
 #[test]
-fn reader_accepts_only_thread_indexes_for_history() {
+fn reader_requires_a_specific_thread_for_message_pages() {
     use clap::Parser;
 
+    for thread in [None, Some("thread")] {
+        let old = json!({"Read":{"thread":thread}});
+        let command: Command = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(json!(command), old);
+    }
     for args in [
         vec!["read", "--message", "item"],
         vec!["read", "--limit", "5"],
+        vec!["read", "--messages"],
+        vec!["read", "thread", "--before", "1"],
+        vec!["read", "thread", "--messages", "--limit", "0"],
+        vec!["read", "thread", "--messages", "--limit", "33"],
+        vec!["read", "thread", "--messages", "--before", "1:2"],
         vec!["note"],
         vec!["notes"],
         vec!["search", "text"],
@@ -777,7 +859,19 @@ fn reader_accepts_only_thread_indexes_for_history() {
             crate::Args::try_parse_from(["weftd", "workspace"].into_iter().chain(args)).is_err()
         );
     }
-    for args in [vec!["read"], vec!["read", "thread"]] {
+    for args in [
+        vec!["read"],
+        vec!["read", "thread"],
+        vec![
+            "read",
+            "thread",
+            "--messages",
+            "--before",
+            "12",
+            "--limit",
+            "32",
+        ],
+    ] {
         assert!(
             crate::Args::try_parse_from(["weftd", "workspace"].into_iter().chain(args)).is_ok()
         );
