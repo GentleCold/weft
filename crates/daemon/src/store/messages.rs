@@ -131,7 +131,7 @@ fn read(
     // Bit 8 marks top-level, non-routed prompts. A live agent reply has
     // no completed kind yet, but always has an outline preview.
     let mut statement = db.prepare(
-        "SELECT ord,octets FROM item_outline
+        "SELECT ord,octets,parts & 8 FROM item_outline
          WHERE session=?1 AND ord<?2 AND parent IS NULL AND
            (parts & 8 != 0 OR kind='agent' OR
             (kind IS NULL AND preview IS NOT NULL AND
@@ -145,6 +145,11 @@ fn read(
            AND json_extract(body,'$.route.source') IS NULL
            AND json_extract(body,'$.route.wake_at') IS NULL",
     )?;
+    // Unlike a large agent reply, a prompt may consist solely of attachment
+    // metadata. Test only whether text exists when it would start a new page.
+    let mut prompt_text = db.prepare(
+        "SELECT 1 FROM items WHERE session=?1 AND ord=?2 AND json_extract(body,'$.text')<>''",
+    )?;
     let mut rows = statement.query((thread, end))?;
     let mut messages: Vec<Message> = Vec::new();
     let mut next = None;
@@ -153,10 +158,12 @@ fn read(
         cancel.check()?;
         let ordinal: u32 = row.get(0)?;
         let large = row.get::<_, u32>(1)? as usize > BYTES;
-        // Stop on the outline. A multi-page row starts its own page so a
-        // short tail never forces a cold scan of the preceding long reply.
-        if let Some(last) = messages.last() {
-            if messages.len() == usize::from(request.limit) || remaining == 0 || large {
+        // Never load a large reply just to decide whether a cursor is needed.
+        if large {
+            if let Some(last) = messages.last() {
+                if row.get::<_, i64>(2)? != 0 && !prompt_text.exists((thread, ordinal))? {
+                    continue;
+                }
                 next = Some(last.ordinal.to_string());
                 break;
             }
@@ -194,7 +201,7 @@ fn read(
         if text.is_empty() {
             continue;
         }
-        if text.len() > remaining {
+        if messages.len() == usize::from(request.limit) || text.len() > remaining {
             next = messages.last().map(|last| last.ordinal.to_string());
             break;
         }
@@ -352,6 +359,32 @@ mod tests {
             [original],
         )?;
         assert!(fetch(Some(cursor)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_page_does_not_advertise_filtered_history() -> Result<()> {
+        let db = test_database()?;
+        db.execute_batch(
+            r#"
+            INSERT INTO items(session,ord,seq,id,body) VALUES
+            ('a',0,1,'wake','{"kind":"user","text":"scheduled","route":{"wake_at":2}}'),
+            ('a',1,2,'peer','{"kind":"user","text":"forwarded","route":{"source":"b"}}'),
+            ('a',2,3,'note','{"kind":"notice","text":"status"}'),
+            ('a',3,4,'empty','{"kind":"user","text":"","attachments":[{"path":"file"}]}'),
+            ('a',5,6,'reply','{"kind":"agent","text":"only message","done":true}');
+        "#,
+        )?;
+        db.execute(
+            "INSERT INTO items(session,ord,seq,id,body) VALUES('a',4,5,'upload',?1)",
+            [
+                json!({"kind":"user","text":"","attachments":[{"path":"x".repeat(BYTES)}]})
+                    .to_string(),
+            ],
+        )?;
+        let result = page(&db, None, 1)?;
+        assert_eq!(result.messages.len(), 1);
+        assert!(result.before.is_none());
         Ok(())
     }
 
