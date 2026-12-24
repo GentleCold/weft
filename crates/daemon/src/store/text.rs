@@ -14,6 +14,7 @@ use serde_json::value::RawValue;
 use tokio::sync::{Mutex, Semaphore};
 use weft_proto::{Item, ItemBody, NoticeLevel, Reply};
 
+use super::messages::{Role, BYTES};
 use super::{history, pending_history, Read, Store};
 
 pub(super) const INLINE: usize = 8 << 20;
@@ -35,6 +36,23 @@ pub(super) fn revisions(db: &Connection) -> rusqlite::Result<()> {
         db.execute_batch(&format!(
             "CREATE TRIGGER IF NOT EXISTS text_{name} AFTER {event} ON items
              WHEN octet_length(new.body)>{INLINE} BEGIN
+                INSERT INTO text_revisions VALUES(new.session,new.ord,randomblob(16))
+                ON CONFLICT(session,ord) DO UPDATE SET nonce=excluded.nonce;
+             END;"
+        ))?;
+    }
+    Ok(())
+}
+
+// The native text reader stamps rows above INLINE. Extend the same
+// invalidation to smaller top-level rows that can span remote pages.
+// A missing nonce identifies the original, pre-trigger value. The first
+// write replaces it, including after a delete and reinsertion.
+pub(super) fn track_messages(db: &Connection) -> rusqlite::Result<()> {
+    for (name, event) in [("insert", "INSERT"), ("update", "UPDATE OF body")] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS message_{name} AFTER {event} ON items
+             WHEN new.parent IS NULL AND octet_length(new.body)>{BYTES} AND octet_length(new.body)<={INLINE} BEGIN
                 INSERT INTO text_revisions VALUES(new.session,new.ord,randomblob(16))
                 ON CONFLICT(session,ord) DO UPDATE SET nonce=excluded.nonce;
              END;"
@@ -178,7 +196,7 @@ pub(super) fn from_row(row: &rusqlite::Row<'_>, bytes: usize) -> Result<Option<I
     if !matches!(source.kind, "agent" | "thought" | "notice") {
         return Ok(None);
     }
-    let encoded = source.encoded()?;
+    let encoded = source.encoded(false)?;
     let part = decode(&encoded[..split(encoded)], &mut String::new())?;
     let text = crate::agent::clip(&part, 1400);
     let body = match (source.kind, source.done, source.level) {
@@ -202,14 +220,21 @@ struct Source<'a> {
     text: &'a RawValue,
     done: Option<bool>,
     level: Option<NoticeLevel>,
+    route: Option<weft_proto::MessageRoute>,
 }
 
 impl Source<'_> {
-    fn encoded(&self) -> Result<&str> {
+    fn encoded(&self, messages: bool) -> Result<&str> {
         ensure!(
             match self.kind {
                 "agent" | "thought" => self.done.is_some(),
                 "notice" => self.level.is_some(),
+                "user" =>
+                    messages
+                        && self
+                            .route
+                            .as_ref()
+                            .is_none_or(|r| r.source.is_none() && r.wake_at.is_none()),
                 _ => false,
             },
             "not a message"
@@ -287,7 +312,8 @@ struct Index {
     octets: usize,
     offsets: Vec<Offset>,
     pages: usize,
-    agent: bool,
+    role: Option<Role>,
+    stamp: String,
 }
 
 impl Index {
@@ -319,13 +345,19 @@ pub(super) struct Window {
 
 impl Window {
     fn read(version: Version, number: usize, body: &str, request: &Read) -> Result<Self> {
-        let index = Self::scan(version, number, body, request)?;
+        let index = Self::scan(version, number, body, request, false)?;
         Self::seek(index, number, body.as_bytes(), request)
     }
 
-    fn scan(version: Version, number: usize, body: &str, request: &Read) -> Result<Arc<Index>> {
+    fn scan(
+        version: Version,
+        number: usize,
+        body: &str,
+        request: &Read,
+        messages: bool,
+    ) -> Result<Arc<Index>> {
         let source: Source = serde_json::from_str(body)?;
-        let mut encoded = source.encoded()?;
+        let mut encoded = source.encoded(messages)?;
         ensure!(number < encoded.len().div_ceil(PAGE).max(1), "no such page");
         // RawValue borrows the token from body, including when text is escaped.
         let mut pos = encoded.as_ptr().addr() - body.as_ptr().addr();
@@ -347,12 +379,27 @@ impl Window {
                 decoded: total,
             });
         }
+        // Hash a pre-trigger original once, never on each continuation.
+        use sha2::{Digest, Sha256};
+        let stamp = Sha256::new()
+            .chain_update(version.seq.to_le_bytes())
+            .chain_update(
+                version
+                    .nonce
+                    .as_ref()
+                    .map_or(body.as_bytes(), |nonce| nonce.as_slice()),
+            );
         Ok(Arc::new(Index {
             version,
             octets: body.len(),
             offsets,
             pages: total.div_ceil(PAGE).max(1),
-            agent: source.kind == "agent",
+            role: match source.kind {
+                "agent" => Some(Role::Agent),
+                "user" => Some(Role::User),
+                _ => None,
+            },
+            stamp: weft_common::relay::hex(&stamp.finalize()),
         }))
     }
 
@@ -432,12 +479,12 @@ impl Window {
 
     // Remote readers walk backwards. Reuse the same index and bounded windows
     // as the client, even when the requested suffix straddles two text pages.
-    fn suffix(&self, end: Option<usize>, limit: usize) -> Result<Option<(usize, String)>> {
-        ensure!(self.index.agent, "not an agent reply");
+    fn suffix(&self, end: Option<usize>) -> Result<Option<Suffix>> {
+        let role = self.index.role.context("not a message")?;
         let total = self.index.offsets.last().unwrap().decoded;
         let end = end.unwrap_or(total);
         ensure!(end <= total, "invalid cursor");
-        let start = end.saturating_sub(limit);
+        let start = end.saturating_sub(BYTES);
         if start < self.base || end > self.base + self.text.len() {
             return Ok(None);
         }
@@ -446,7 +493,12 @@ impl Window {
             .text
             .get(start..end - self.base)
             .context("invalid cursor")?;
-        Ok(Some((self.base + start, text.to_owned())))
+        Ok(Some(Suffix {
+            role,
+            start: self.base + start,
+            text: text.to_owned(),
+            stamp: self.index.stamp.clone(),
+        }))
     }
 
     fn page(&self, number: usize) -> Result<Reply> {
@@ -457,17 +509,23 @@ impl Window {
     }
 }
 
+pub(super) struct Suffix {
+    pub role: Role,
+    pub start: usize,
+    pub text: String,
+    pub stamp: String,
+}
+
 // A message scan and its payload lookup share a snapshot. Never hold the
 // cache lock across SQLite work, or serve another prose kind from the cache.
-pub(super) fn agent_suffix(
+pub(super) fn message_suffix(
     db: &Connection,
     cache: &Mutex<VecDeque<Window>>,
     session: &str,
     ord: i64,
     end: Option<usize>,
-    limit: usize,
     request: &Read,
-) -> Result<(usize, String, [u8; 16])> {
+) -> Result<Suffix> {
     let (version, bytes) = db.query_row(
         "SELECT id,seq,octets, (SELECT nonce FROM text_revisions WHERE session=?1 AND ord=?2)
          FROM item_outline WHERE session=?1 AND ord=?2",
@@ -485,16 +543,14 @@ pub(super) fn agent_suffix(
             ))
         },
     )?;
-    ensure!(bytes > INLINE && limit <= PAGE, "invalid suffix");
+    ensure!(bytes > BYTES, "invalid suffix");
     let mut index = None;
-    if let Some(nonce) = version.nonce {
-        for window in cache.blocking_lock().iter() {
-            if window.index.version == version && window.index.octets == bytes {
-                if let Some((start, text)) = window.suffix(end, limit)? {
-                    return Ok((start, text, nonce));
-                }
-                index = Some(window.index.clone());
+    for window in cache.blocking_lock().iter() {
+        if window.index.version == version && window.index.octets == bytes {
+            if let Some(part) = window.suffix(end)? {
+                return Ok(part);
             }
+            index = Some(window.index.clone());
         }
     }
     let mut stmt = db.prepare("SELECT body FROM items WHERE session=?1 AND ord=?2")?;
@@ -504,27 +560,20 @@ pub(super) fn agent_suffix(
     ensure!(body.len() == bytes, "message changed");
     let index = match index {
         Some(index) => index,
-        None => Window::scan(version, 0, std::str::from_utf8(body)?, request)?,
+        None => Window::scan(version, 0, std::str::from_utf8(body)?, request, true)?,
     };
     let total = index.offsets.last().unwrap().decoded;
     let end = end.unwrap_or(total);
     ensure!(end <= total, "invalid cursor");
     let first = end.div_ceil(PAGE).saturating_sub(WINDOW);
     let window = Window::load(index, first, body, request)?;
-    let (start, text) = window.suffix(Some(end), limit)?.context("invalid cursor")?;
-    let nonce = if let Some(nonce) = window.index.version.nonce {
-        let mut windows = cache.blocking_lock();
-        if windows.len() == WINDOWS {
-            windows.pop_front();
-        }
-        windows.push_back(window);
-        nonce
-    } else {
-        // Rows without a revision cannot reuse a cached window.
-        use sha2::{Digest, Sha256};
-        Sha256::digest(body)[..16].try_into()?
-    };
-    Ok((start, text, nonce))
+    let part = window.suffix(Some(end))?.context("invalid cursor")?;
+    let mut windows = cache.blocking_lock();
+    if windows.len() == WINDOWS {
+        windows.pop_front();
+    }
+    windows.push_back(window);
+    Ok(part)
 }
 
 fn read_page(
@@ -555,6 +604,10 @@ fn read_page(
     let windows = cache.blocking_lock();
     for window in windows.iter() {
         if window.index.version == version && bytes == window.index.octets {
+            ensure!(
+                !matches!(window.index.role, Some(Role::User)),
+                "not a native text page"
+            );
             ensure!(number < window.index.pages, "no such page");
             if (window.first..window.first + WINDOW).contains(&number) {
                 return window.page(number);

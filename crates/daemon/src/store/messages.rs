@@ -1,14 +1,13 @@
 //! Text from one user-selected remote thread. The route supplies the thread
 //! identity. A cursor can only move within that thread.
 use super::{text, Read, Store};
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use tokio::sync::Mutex;
 
-const BYTES: usize = 64 << 10;
+pub(super) const BYTES: usize = 64 << 10;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,9 +45,9 @@ pub(crate) struct Request {
     pub limit: u8,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Role {
+pub(super) enum Role {
     User,
     Agent,
 }
@@ -81,15 +80,6 @@ impl Page {
         );
         Ok(page)
     }
-}
-
-// A same-sequence rewrite can change the text. Bind a continuation to the
-// stored nonce for a long reply or to the inline text itself.
-fn revision(seq: i64, source: &[u8]) -> String {
-    let hash = Sha256::new()
-        .chain_update(seq.to_le_bytes())
-        .chain_update(source);
-    weft_common::relay::hex(&hash.finalize())
 }
 
 impl Store {
@@ -127,7 +117,7 @@ fn read(
     // Bit 8 marks top-level, non-routed prompts. A live agent reply has
     // no completed kind yet, but always has an outline preview.
     let mut statement = db.prepare(
-        "SELECT ord,seq,octets,parts & 8 FROM item_outline
+        "SELECT ord,octets FROM item_outline
          WHERE session=?1 AND ord<?2 AND parent IS NULL AND
            (parts & 8 != 0 OR kind='agent' OR
             (kind IS NULL AND preview IS NOT NULL AND
@@ -148,28 +138,31 @@ fn read(
     while let Some(row) = rows.next()? {
         cancel.check()?;
         let ordinal: u32 = row.get(0)?;
-        let seq: i64 = row.get(1)?;
-        let continuation = partial.take();
-        let resume = continuation.map(|(_, end)| *end);
-        if let Some(end) = resume {
-            ensure!(
-                before.as_ref().is_some_and(|c| c.ordinal == ordinal) && end > 0,
-                "message changed"
-            );
-        }
-        let large = row.get::<_, u32>(2)? as usize > text::INLINE && row.get::<_, i64>(3)? == 0;
-        let (role, start, text, stamp) = if large {
-            if let Some(last) = messages.last() {
-                next = Some(last.ordinal.to_string());
-                break;
+        let (role, text) = if row.get::<_, u32>(1)? as usize > BYTES {
+            let continuation = partial.take();
+            let resume = continuation.map(|(_, end)| *end);
+            if let Some(end) = resume {
+                ensure!(
+                    before.as_ref().is_some_and(|c| c.ordinal == ordinal) && end > 0,
+                    "message changed"
+                );
             }
-            let (start, text, nonce) =
-                text::agent_suffix(db, cache, thread, ordinal.into(), resume, BYTES, cancel)?;
-            (Role::Agent, start, text, revision(seq, &nonce))
+            let part = text::message_suffix(db, cache, thread, ordinal.into(), resume, cancel)?;
+            if let Some((expected, _)) = continuation {
+                ensure!(*expected == part.stamp, "message changed");
+            }
+            if part.start > 0 {
+                if let Some(last) = messages.last() {
+                    next = Some(last.ordinal.to_string());
+                    break;
+                }
+                next = Some(format!("{ordinal}:{}:{}", part.stamp, part.start));
+            }
+            (part.role, part.text)
         } else {
+            ensure!(partial.is_none(), "message changed");
             let mut values = inline.query((thread, ordinal))?;
             let Some(value) = values.next()? else {
-                ensure!(resume.is_none(), "message changed");
                 continue;
             };
             let role = match value.get_ref(0)?.as_str()? {
@@ -177,29 +170,14 @@ fn read(
                 "agent" => Role::Agent,
                 _ => anyhow::bail!("invalid conversation row"),
             };
-            let full = value.get_ref(1)?.as_str()?;
-            let text = full
-                .get(..resume.unwrap_or(full.len()))
-                .context("invalid cursor")?;
-            if text.is_empty() {
-                continue;
-            }
-            if messages.len() == usize::from(request.limit)
-                || !messages.is_empty() && text.len() > remaining
-            {
-                next = messages.last().map(|last| last.ordinal.to_string());
-                break;
-            }
-            let start = text.ceil_char_boundary(text.len().saturating_sub(remaining));
-            let stamp = if start > 0 || resume.is_some() {
-                revision(seq, full.as_bytes())
-            } else {
-                String::new()
-            };
-            (role, start, text[start..].to_owned(), stamp)
+            (role, value.get::<_, String>(1)?)
         };
-        if let Some((expected, _)) = continuation {
-            ensure!(*expected == stamp, "message changed");
+        if text.is_empty() {
+            continue;
+        }
+        if messages.len() == usize::from(request.limit) || text.len() > remaining {
+            next = messages.last().map(|last| last.ordinal.to_string());
+            break;
         }
         remaining -= text.len();
         messages.push(Message {
@@ -207,8 +185,7 @@ fn read(
             role,
             text,
         });
-        if start > 0 {
-            next = Some(format!("{ordinal}:{stamp}:{start}"));
+        if next.is_some() {
             break;
         }
     }
@@ -294,6 +271,40 @@ mod tests {
     }
 
     #[test]
+    fn medium_prompts_reuse_the_original_window_until_rewritten() -> Result<()> {
+        let db = database()?;
+        let text = "u".repeat(8 * BYTES);
+        let original = json!({"kind":"user","text":text}).to_string();
+        db.execute(
+            "INSERT INTO items(session,ord,seq,id,body) VALUES('a',0,1,'prompt',?1)",
+            [&original],
+        )?;
+        // An existing database can hold an original without an explicit nonce.
+        db.execute("DELETE FROM text_revisions", [])?;
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        let cancel = Read(sender.into());
+        let cache = Mutex::default();
+        let fetch = |before| read(&db, "a", Request { before, limit: 1 }, &cache, &cancel);
+        let newest = fetch(None)?;
+        let cursor: Cursor = newest.before.unwrap().parse().unwrap();
+        assert!(matches!(newest.messages[0].role, Role::User));
+        assert_eq!(fetch(Some(cursor.clone()))?.messages[0].text.len(), BYTES);
+        assert_eq!(cache.blocking_lock().len(), 1);
+        db.execute(
+            "UPDATE items SET body=?1",
+            [json!({"kind":"user","text":"v".repeat(text.len())}).to_string()],
+        )?;
+        assert!(fetch(Some(cursor.clone())).is_err());
+        db.execute("DELETE FROM items", [])?;
+        db.execute(
+            "INSERT INTO items(session,ord,seq,id,body) VALUES('a',0,1,'prompt',?1)",
+            [original],
+        )?;
+        assert!(fetch(Some(cursor)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_selected_thread_prose_in_stable_pages() -> Result<()> {
         let db = database()?;
         db.execute_batch(r#"
@@ -360,7 +371,8 @@ mod tests {
             }
         }
         assert_eq!(result, text);
-        let stamp = revision(5, text.as_bytes());
+        let cursor = page(&db, None, 1)?.before.unwrap();
+        let stamp = cursor.split(':').nth(1).unwrap();
         for (ord, end) in [(0, 0), (0, 1), (0, 9999999), (1, 3)] {
             assert!(page(&db, Some(&format!("{ord}:{stamp}:{end}")), 1).is_err());
         }

@@ -576,6 +576,7 @@ fn initialize(db: &mut Connection) -> anyhow::Result<()> {
         drafts::stash_schema(&tx)?;
         tx.commit()?;
     }
+    text::track_messages(db)?;
     // Check attachment ownership even on a warm open, before resuming a purge.
     upload_refs::install(db)
 }

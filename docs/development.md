@@ -285,7 +285,11 @@ alone. Only the target of the grant supplies text.
 Read top-level user and agent prose in bounded pages from one database
 snapshot, excluding scheduled instructions and routed inputs. Recheck
 the grant on both ends before returning. A paging cursor only locates
-text inside the already authorized thread.
+text inside the already authorized thread. Prefer an active explicit
+mention over a second selection awaiting activation. Share the text
+reader's bounded windows for rows above 64 KiB. Stamp subsequent
+writes in the existing text revision table. Older rows need no
+backfill. A partial cursor must match the original message version.
 
 The client saves the collaboration decision with each outgoing reference.
 Archived reads require the original scoped route, even on one machine.

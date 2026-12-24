@@ -488,7 +488,7 @@ impl Grant {
         .is_some_and(|p| Arc::ptr_eq(&p, &self.permit))
     }
 
-    fn allows_text(&self, config: &Config) -> bool {
+    pub(super) fn allows_text(&self, config: &Config) -> bool {
         // The receiving daemon can distinguish an actual archived target
         // from a read-only grant requested for an ordinary live thread.
         client_prompt(&self.prompt)
@@ -934,6 +934,32 @@ mod tests {
         });
         activation?;
         assert!(grant.current(&config) && grant.allows_text(&config));
+        let another = "p-ffffffff-aaaa-bbbb-eeee-cccccccccccc";
+        let mut duplicate = link.clone();
+        duplicate.scope = scope(a, another, b);
+        access.thread_routes(
+            &link.from,
+            weft_proto::HubToDaemon::ThreadRoutes {
+                full: false,
+                revoked: vec![],
+                links: vec![duplicate],
+                active: vec![],
+                purge: vec![],
+                endpoints: BTreeMap::from([(
+                    link.to.clone(),
+                    weft_proto::Endpoint {
+                        room: "fixture".into(),
+                        public_key: format!("09{}", "00".repeat(31)),
+                        isolated: false,
+                    },
+                )]),
+            },
+        );
+        db.execute(
+            "INSERT INTO items SELECT session,?1,NULL,body FROM items",
+            [another],
+        )?;
+        assert_eq!(selected()?.prompt, PROMPT);
         publish(true, true);
         assert!(!grant.current(&config));
         assert!(selected().is_err());
