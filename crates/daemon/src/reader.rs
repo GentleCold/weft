@@ -477,7 +477,7 @@ pub async fn serve(
     };
     let snapshot = config.clone();
     let owner = id.clone();
-    let (mut rows, links) = node
+    let (mut rows, mut links) = node
         .store()
         .read(move |db| {
             let mut links = References::default();
@@ -526,7 +526,11 @@ pub async fn serve(
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
     let result = if let Some(page) = page {
-        let grant = links.remote.values().next().ok_or(StatusCode::FORBIDDEN)?;
+        let grant = links
+            .remote
+            .values_mut()
+            .next()
+            .ok_or(StatusCode::FORBIDDEN)?;
         let value = grant
             .messages(node, page)
             .await

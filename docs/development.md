@@ -278,8 +278,10 @@ text read. Reject the retired Read operation. The client transport and
 version 3 backup format are unchanged.
 
 For Messages, require the selecting thread's committed client prompt,
-its exact whole-thread scope and both live revisions. Never accept a
-reverse or child grant alone. Only the target of the grant supplies text.
+its exact whole-thread scope and both live revisions. Both daemons
+require activation for collaboration. Only an archived target may
+serve a read-only selection. Never accept a reverse or child grant
+alone. Only the target of the grant supplies text.
 Read top-level user and agent prose in bounded pages from one database
 snapshot, excluding scheduled instructions and routed inputs. Recheck
 the grant on both ends before returning. A paging cursor only locates

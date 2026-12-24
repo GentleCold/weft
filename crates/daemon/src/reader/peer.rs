@@ -488,14 +488,63 @@ impl Grant {
         .is_some_and(|p| Arc::ptr_eq(&p, &self.permit))
     }
 
+    fn allows_text(&self, config: &Config) -> bool {
+        // The receiving daemon can distinguish an actual archived target
+        // from a read-only grant requested for an ordinary live thread.
+        client_prompt(&self.prompt)
+            && (self.permit.active
+                || !self.permit.link.collaborate
+                    && (!self.permit.incoming
+                        || config
+                            .readable_session(&self.marker)
+                            .is_ok_and(|s| s.archived)))
+    }
+
+    // A committed prompt may launch its agent just before the Hub confirms
+    // activation. Only accept that transition on the exact original route.
+    async fn await_activation(&mut self, config: &Config) -> Result<()> {
+        let previous = &self.permit;
+        if !previous.active && previous.link.collaborate {
+            let mut changes = config
+                .reader
+                .as_ref()
+                .context("no reader")?
+                .network
+                .access
+                .watch_permits();
+            let key = &previous.link.scope;
+            let ready = timeout(
+                Duration::from_millis(1500),
+                changes.wait_for(|all| {
+                    all.by_scope
+                        .get(key)
+                        .is_none_or(|p| !Arc::ptr_eq(p, previous))
+                }),
+            )
+            .await??;
+            let next = ready.by_scope.get(key).context("expired link")?;
+            ensure!(
+                next.active
+                    && next.link == previous.link
+                    && next.route == previous.route
+                    && next.incoming == previous.incoming,
+                "changed link"
+            );
+            self.permit = next.clone();
+        }
+        Ok(())
+    }
+
     pub(super) async fn messages(
-        &self,
+        &mut self,
         node: &Node,
         page: messages::Request,
     ) -> Result<messages::Page> {
         // Only the original prompt proves a user selection. Active partner
         // routes (including children and reverse routes) use a digest instead.
-        ensure!(client_prompt(&self.prompt), "missing user selection");
+        let config = node.config();
+        self.await_activation(&config).await?;
+        ensure!(self.allows_text(&config), "missing user selection");
         let limit = page.limit;
         let value = self.request(node, Operation::Messages(page)).await?;
         messages::Page::from_peer(value, limit)
@@ -581,8 +630,11 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
     let network = &config.reader.as_ref().context("no reader")?.network;
     let mut changes = network.access.watch_permits();
     let key = key(&owner, &prompt, &marker);
-    let sending = matches!(op, Operation::Send { .. });
-    let ready = |p: &Permit| !sending || p.active;
+    let ready = |p: &Permit| match op {
+        Operation::Send { .. } => p.active,
+        Operation::Messages(_) => p.active || !p.link.collaborate,
+        _ => true,
+    };
     if !network.access.permit(&key).is_some_and(|p| ready(&p)) {
         // A known peer may have just opened a different source thread.
         // Waiting for its route never grants access to another scope.
@@ -613,7 +665,7 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
         let answer = match op {
             Operation::Read(_) => anyhow::bail!("unsupported lookup"),
             Operation::Messages(page) => {
-                ensure!(client_prompt(&grant.prompt), "missing user selection");
+                ensure!(grant.allows_text(&config), "missing user selection");
                 json!(node.store().messages(thread, page, slot).await?)
             }
             Operation::Index => {
@@ -829,14 +881,14 @@ mod tests {
         Ok((access, config, link))
     }
 
-    #[test]
-    fn remote_text_requires_the_original_selection_even_for_active_partners() -> Result<()> {
+    #[tokio::test]
+    async fn remote_text_requires_the_original_selection_even_for_active_partners() -> Result<()> {
         let (access, mut config, mut link) = fixture()?;
         let (a, b) = (&link.source.id, &link.target.id);
         config.sessions.remove(b);
         link.to = "d".repeat(32);
         access.update(true, vec![], vec![], vec![], None);
-        let publish = |isolated| {
+        let publish = |isolated, active| {
             let peer = weft_proto::Endpoint {
                 room: "fixture".into(),
                 public_key: format!("09{}", "00".repeat(31)),
@@ -849,12 +901,16 @@ mod tests {
                     revoked: vec![],
                     links: vec![link.clone()],
                     endpoints: BTreeMap::from([(link.to.clone(), peer)]),
-                    active: vec![link.scope.clone()],
+                    active: if active {
+                        vec![link.scope.clone()]
+                    } else {
+                        vec![]
+                    },
                     purge: vec![],
                 },
             );
         };
-        publish(false);
+        publish(false, true);
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE items(session TEXT,id TEXT,parent TEXT,body TEXT);")?;
         let selected = || -> Result<Grant> {
@@ -863,22 +919,54 @@ mod tests {
                 .remove(b)
                 .context("no route")
         };
-        assert!(!client_prompt(&selected()?.prompt));
+        assert!(!selected()?.allows_text(&config));
         let body = json!({"kind":"user","references":[b]}).to_string();
         db.execute("INSERT INTO items VALUES(?1,'other',NULL,?2)", (a, body))?;
-        assert!(!client_prompt(&selected()?.prompt));
+        assert!(!selected()?.allows_text(&config));
         db.execute("UPDATE items SET id=?1", [PROMPT])?;
-        let grant = selected()?;
+        publish(false, false);
+        let mut grant = selected()?;
         assert_eq!(grant.prompt, PROMPT);
-        assert!(grant.current(&config));
-        publish(true);
+        assert!(!grant.allows_text(&config));
+        let (activation, ()) = tokio::join!(grant.await_activation(&config), async {
+            tokio::task::yield_now().await;
+            publish(false, true);
+        });
+        activation?;
+        assert!(grant.current(&config) && grant.allows_text(&config));
+        publish(true, true);
         assert!(!grant.current(&config));
         assert!(selected().is_err());
-        publish(false);
+        publish(false, true);
         assert!(!grant.current(&config));
         let fresh = selected()?;
         config.sessions.get_mut(a).unwrap().archive_revision += 1;
         assert!(!fresh.current(&config));
+        Ok(())
+    }
+
+    #[test]
+    fn only_archived_targets_serve_read_only_message_routes() -> Result<()> {
+        let (_, mut config, mut link) = fixture()?;
+        let target = link.target.id.clone();
+        link.collaborate = false;
+        let grant = Grant {
+            permit: Arc::new(Permit {
+                link,
+                incoming: true,
+                active: false,
+                route: Arc::new(crate::access::Route {
+                    machine_id: "fixture".into(),
+                    room: "test".into(),
+                    token: String::new(),
+                }),
+            }),
+            prompt: PROMPT.into(),
+            marker: target.clone(),
+        };
+        assert!(!grant.allows_text(&config));
+        config.sessions.get_mut(&target).unwrap().archived = true;
+        assert!(grant.allows_text(&config));
         Ok(())
     }
 
