@@ -82,6 +82,20 @@ impl Page {
     }
 }
 
+// The same committed-prompt check runs for every page and on reconnect.
+// Seek only outline candidates before touching potentially large payloads.
+pub(crate) fn references(db: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
+    db.prepare(&format!(
+        "SELECT i.id,json_extract(i.body,'$.references')
+         FROM item_outline h INDEXED BY linked_items CROSS JOIN items i USING(session,ord)
+         WHERE h.session=?1 AND {} AND (activity IS NULL OR activity & 8 != 0)
+           AND h.parent IS NULL AND i.parent IS NULL
+           AND json_extract(i.body,'$.kind')='user'
+           AND json_type(i.body,'$.references')='array'",
+        super::outline::LINKS
+    ))
+}
+
 impl Store {
     pub(crate) async fn messages(
         &self,
@@ -203,14 +217,39 @@ fn read(
 }
 
 #[cfg(test)]
+pub(crate) fn test_database() -> Result<Connection> {
+    let mut db = Connection::open_in_memory()?;
+    super::initialize(&mut db)?;
+    Ok(db)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn database() -> Result<Connection> {
-        let mut db = Connection::open_in_memory()?;
-        crate::store::initialize(&mut db)?;
-        Ok(db)
+    #[test]
+    fn reference_lookup_skips_unrelated_bodies() -> Result<()> {
+        let db = test_database()?;
+        db.execute_batch(
+            r#"
+            INSERT INTO items(session,ord,seq,id,parent,body) VALUES
+            ('a',0,1,'p',NULL,'{"kind":"user","references":["target"]}'),
+            ('a',1,2,'child','t','{"kind":"user","references":["other"]}'),
+            ('a',2,3,'t',NULL,'{"kind":"tool","references":["other"]}'),
+            ('b',0,1,'elsewhere',NULL,'{"kind":"user","references":["other"]}');
+            WITH RECURSIVE ord(n) AS (VALUES(3) UNION ALL SELECT n+1 FROM ord WHERE n<1000)
+            INSERT INTO items(session,ord,seq,id,body)
+              SELECT 'a',n,n+1,'a'||n,'{"kind":"agent","text":"unrelated","done":true}' FROM ord;
+        "#,
+        )?;
+        let mut query = references(&db)?;
+        let prompts = query
+            .query_map(["a"], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(prompts, ["p"]);
+        assert!(query.get_status(rusqlite::StatementStatus::VmStep) < 500);
+        Ok(())
     }
 
     fn page(db: &Connection, before: Option<&str>, limit: u8) -> Result<Page> {
@@ -225,7 +264,7 @@ mod tests {
 
     #[test]
     fn oversized_replies_use_versioned_windows_in_reverse() -> Result<()> {
-        let db = database()?;
+        let db = test_database()?;
         let (sender, _receiver) = tokio::sync::oneshot::channel();
         let cancel = Read(sender.into());
         let cache = Mutex::default();
@@ -277,7 +316,7 @@ mod tests {
 
     #[test]
     fn medium_prompts_reuse_the_original_window_until_rewritten() -> Result<()> {
-        let db = database()?;
+        let db = test_database()?;
         let text = "u".repeat(8 * BYTES);
         let original = json!({"kind":"user","text":text}).to_string();
         db.execute(
@@ -318,7 +357,7 @@ mod tests {
 
     #[test]
     fn only_selected_thread_prose_in_stable_pages() -> Result<()> {
-        let db = database()?;
+        let db = test_database()?;
         db.execute_batch(r#"
             INSERT INTO items(session,ord,seq,id,parent,body) VALUES
             ('a',0,1,'prompt',NULL,'{"kind":"user","text":"one","attachments":[{"path":"private"}]}'),
@@ -364,7 +403,7 @@ mod tests {
 
     #[test]
     fn long_text_resumes_on_utf8_boundaries_at_the_same_revision() -> Result<()> {
-        let db = database()?;
+        let db = test_database()?;
         let text = "织".repeat(BYTES);
         db.execute(
             "INSERT INTO items(session,ord,seq,id,body) VALUES('a',0,5,'long',?1)",

@@ -693,10 +693,6 @@ pub(crate) fn visible(
     }
 }
 
-const REFERENCE_ROWS: &str = "SELECT id,json_extract(body,'$.references') FROM items
-        WHERE session=?1 AND parent IS NULL AND body LIKE '{\"kind\":\"user\"%'
-        AND instr(body,',\"references\":[')>0";
-
 fn references(db: &Connection, config: &Config, owner: &str) -> Result<References> {
     let mut allowed = References::default();
     allowed.threads.insert(owner.to_owned());
@@ -708,7 +704,7 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
             allowed.threads.insert(id);
         }
     }
-    let mut stmt = db.prepare(REFERENCE_ROWS)?;
+    let mut stmt = messages::references(db)?;
     for row in stmt.query_map([owner], |r| {
         Ok((
             r.get::<_, String>(0)?,

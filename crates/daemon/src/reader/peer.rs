@@ -238,7 +238,7 @@ pub(crate) fn reconcile(
         let committed = store
             .read(move |db| {
                 let mut matches = Vec::new();
-                let mut query = db.prepare(super::REFERENCE_ROWS)?;
+                let mut query = messages::references(&db)?;
                 for (owner, mut wanted) in pending {
                     let mut rows = query.query([&owner])?;
                     while let Some(row) = rows.next()? {
@@ -922,8 +922,7 @@ mod tests {
             );
         };
         publish(false, true);
-        let db = rusqlite::Connection::open_in_memory()?;
-        db.execute_batch("CREATE TABLE items(session TEXT,id TEXT,parent TEXT,body TEXT);")?;
+        let db = messages::test_database()?;
         let selected = || -> Result<Grant> {
             super::super::references(&db, &config, a)?
                 .remote
@@ -932,9 +931,12 @@ mod tests {
         };
         assert!(!selected()?.allows_text(&config));
         let body = json!({"kind":"user","references":[b]}).to_string();
-        db.execute("INSERT INTO items VALUES(?1,'other',NULL,?2)", (a, body))?;
+        db.execute(
+            "INSERT INTO items(session,ord,seq,id,body) VALUES(?1,0,1,'other',?2)",
+            (a, body),
+        )?;
         assert!(!selected()?.allows_text(&config));
-        db.execute("UPDATE items SET id=?1", [PROMPT])?;
+        db.execute("UPDATE items SET id=?1,seq=2", [PROMPT])?;
         publish(false, false);
         let mut grant = selected()?;
         assert_eq!(grant.prompt, PROMPT);
@@ -947,7 +949,7 @@ mod tests {
         assert!(grant.current(&config) && grant.allows_text(&config));
         let another = "p-ffffffff-aaaa-bbbb-eeee-cccccccccccc";
         db.execute(
-            "INSERT INTO items SELECT session,?1,NULL,body FROM items",
+            "INSERT INTO items(session,ord,seq,id,body) SELECT session,1,3,?1,body FROM items",
             [another],
         )?;
         for collaborate in [true, false] {
@@ -1038,14 +1040,16 @@ mod tests {
         // an unrelated prompt containing the same marker is a selection.
         assert!(super::super::visible(&config, &a, prompt, &b, 1));
         assert!(!super::super::visible(&config, &a, "other", &b, 1));
-        let db = rusqlite::Connection::open_in_memory()?;
-        db.execute_batch("CREATE TABLE items(session TEXT,id TEXT,parent TEXT,body TEXT);")?;
+        let db = messages::test_database()?;
         let readable = || super::super::references(&db, &config, &a).unwrap();
         assert!(!readable().threads.contains(&b));
         let body = json!({"kind":"user","references":[b]}).to_string();
-        db.execute("INSERT INTO items VALUES(?1,'other',NULL,?2)", (&a, body))?;
+        db.execute(
+            "INSERT INTO items(session,ord,seq,id,body) VALUES(?1,0,1,'other',?2)",
+            (&a, body),
+        )?;
         assert!(!readable().threads.contains(&b));
-        db.execute("UPDATE items SET id=?1", [prompt])?;
+        db.execute("UPDATE items SET id=?1,seq=2", [prompt])?;
         let first = readable();
         assert!(first.threads.contains(&b));
         assert!(read_only(&config, &a, &b, &first.local[&b]));
