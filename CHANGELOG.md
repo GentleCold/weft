@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.35 - 2026-12-24
+
+### Features
+
+- **reader**: Read text from explicitly mentioned remote threads
+
 ## 0.1.34 - 2026-12-23
 
 ### Features
