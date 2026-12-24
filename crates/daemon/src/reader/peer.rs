@@ -1,6 +1,6 @@
 //! A client links a particular prompt and marker, not two whole machines.
 //! One bounded request per Noise tunnel. Never replay a notification.
-use super::{target, Config};
+use super::{messages, target, Config};
 use crate::access::{Access, Permit};
 use crate::node::Node;
 use crate::session::{dispatch, Cmd};
@@ -447,6 +447,7 @@ pub(crate) fn incoming(
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Operation {
     Index,
+    Messages(messages::Request),
     Read(ReadThread),
     Send {
         id: String,
@@ -485,6 +486,19 @@ impl Grant {
             self.permit.incoming,
         )
         .is_some_and(|p| Arc::ptr_eq(&p, &self.permit))
+    }
+
+    pub(super) async fn messages(
+        &self,
+        node: &Node,
+        page: messages::Request,
+    ) -> Result<messages::Page> {
+        // Only the original prompt proves a user selection. Active partner
+        // routes (including children and reverse routes) use a digest instead.
+        ensure!(client_prompt(&self.prompt), "missing user selection");
+        let limit = page.limit;
+        let value = self.request(node, Operation::Messages(page)).await?;
+        messages::Page::from_peer(value, limit)
     }
 
     pub(super) async fn request(&self, node: &Node, op: Operation) -> Result<Value> {
@@ -598,6 +612,15 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
     timeout(DEADLINE, async {
         let answer = match op {
             Operation::Read(_) => anyhow::bail!("unsupported lookup"),
+            Operation::Messages(page) => {
+                ensure!(client_prompt(&grant.prompt), "missing user selection");
+                node.store()
+                    .read(move |db| {
+                        let _slot = slot;
+                        Ok(json!(messages::read(&db, &thread, page)?))
+                    })
+                    .await?
+            }
             Operation::Index => {
                 let snapshot = config.clone();
                 node.store()
@@ -764,9 +787,11 @@ pub(crate) fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn local_partners_require_active_selection_and_both_live_revisions() -> Result<()> {
-        use weft_proto::{ThreadLink, ThreadRevision};
+    use weft_proto::{ThreadLink, ThreadRevision};
+
+    const PROMPT: &str = "p-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    fn fixture() -> Result<(Access, Config, ThreadLink)> {
         let machine = "a".repeat(32);
         let access = Access::new(&crate::Saved {
             machine_id: machine.clone(),
@@ -792,7 +817,6 @@ mod tests {
         };
         let a = "b".repeat(32);
         let b = "c".repeat(32);
-        let prompt = "p-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         for id in [&a, &b] {
             config.sessions.insert(id.clone(), serde_json::from_value(json!({
                 "id": id, "run_id": id, "archive_revision": 1, "archived": false, "project_id": "p",
@@ -804,9 +828,72 @@ mod tests {
             to: machine.clone(),
             source: revision(&a),
             target: revision(&b),
-            scope: scope(&a, prompt, &b),
+            scope: scope(&a, PROMPT, &b),
             collaborate: true,
         };
+        Ok((access, config, link))
+    }
+
+    #[test]
+    fn remote_text_requires_the_original_selection_even_for_active_partners() -> Result<()> {
+        let (access, mut config, mut link) = fixture()?;
+        let (a, b) = (&link.source.id, &link.target.id);
+        config.sessions.remove(b);
+        link.to = "d".repeat(32);
+        access.update(true, vec![], vec![], vec![], None);
+        let publish = |isolated| {
+            let peer = weft_proto::Endpoint {
+                room: "fixture".into(),
+                public_key: format!("09{}", "00".repeat(31)),
+                isolated,
+            };
+            access.thread_routes(
+                &link.from,
+                weft_proto::HubToDaemon::ThreadRoutes {
+                    full: true,
+                    revoked: vec![],
+                    links: vec![link.clone()],
+                    endpoints: BTreeMap::from([(link.to.clone(), peer)]),
+                    active: vec![link.scope.clone()],
+                    purge: vec![],
+                },
+            );
+        };
+        publish(false);
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE items(session TEXT,id TEXT,parent TEXT,body TEXT);")?;
+        let selected = || -> Result<Grant> {
+            super::super::references(&db, &config, a)?
+                .remote
+                .remove(b)
+                .context("no route")
+        };
+        assert!(!client_prompt(&selected()?.prompt));
+        let body = json!({"kind":"user","references":[b]}).to_string();
+        db.execute("INSERT INTO items VALUES(?1,'other',NULL,?2)", (a, body))?;
+        assert!(!client_prompt(&selected()?.prompt));
+        db.execute("UPDATE items SET id=?1", [PROMPT])?;
+        let grant = selected()?;
+        assert_eq!(grant.prompt, PROMPT);
+        assert!(grant.current(&config));
+        publish(true);
+        assert!(!grant.current(&config));
+        assert!(selected().is_err());
+        publish(false);
+        assert!(!grant.current(&config));
+        let fresh = selected()?;
+        config.sessions.get_mut(a).unwrap().archive_revision += 1;
+        assert!(!fresh.current(&config));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_partners_require_active_selection_and_both_live_revisions() -> Result<()> {
+        let (access, mut config, link) = fixture()?;
+        let machine = link.from.clone();
+        let a = link.source.id.clone();
+        let b = link.target.id.clone();
+        let prompt = PROMPT;
         let publish = |active| {
             access.thread_routes(
                 &machine,

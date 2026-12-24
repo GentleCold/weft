@@ -133,8 +133,14 @@ the provider's usage before manually repeating an uncertain request.
   list native CLI session IDs and send across turns. The selecting
   thread can look up a local index when its saved prompt and route
   agree. Reverse access and sending wait for activation. Older passage
-  and note markers are inert. The agent reader returns no notes or
-  transcript text. Local CLI files remain accessible under the daemon
+  and note markers are inert. With `weft read ID --messages`, a user
+  mention also permits the selecting thread to fetch the remote thread's
+  user and agent text, including past and future messages while linked.
+  This includes existing valid mentions. Text may contain sensitive
+  information and can enter the reading agent's model context. Reverse
+  or child links alone do not grant this access. The reader excludes
+  tool records, reasoning, attachments, scheduled instructions, routed
+  inputs and drafts. Local CLI files remain accessible under the daemon
   account's OS permissions. Isolation still applies
   separately in each direction. The Hub stores encrypted routes, revision
   IDs and opaque scope digests. The source daemon resolves content over

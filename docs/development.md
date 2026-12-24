@@ -270,11 +270,20 @@ databases omit them. Discard only note drafts when recovering device
 edits. Skip the old Revision entry on v3 import. Keep the reserved
 receipt count at zero. A receipt covering deleted revisions cannot
 verify an existing installation. Use a fresh backup or a full restore.
-Never serve Weft message bodies
-through the agent reader. Peer index lookup
-uses the optional Index operation on the authenticated protocol 11 route.
-Unsupported operations fail closed. Update both daemons for remote
-indexes. The client transport and version 3 backup format are unchanged.
+
+Keep the default agent reader index-only. Protocol 11 supports optional
+Index and Messages operations on the authenticated thread route. Both
+daemons must support Messages (0.1.35 or later) for an explicit remote
+text read. Reject the retired Read operation. The client transport and
+version 3 backup format are unchanged.
+
+For Messages, require the selecting thread's committed client prompt,
+its exact whole-thread scope and both live revisions. Never accept a
+reverse or child grant alone. Only the target of the grant supplies text.
+Read top-level user and agent prose in bounded pages from one database
+snapshot, excluding scheduled instructions and routed inputs. Recheck
+the grant on both ends before returning. A paging cursor only locates
+text inside the already authorized thread.
 
 The client saves the collaboration decision with each outgoing reference.
 Archived reads require the original scoped route, even on one machine.

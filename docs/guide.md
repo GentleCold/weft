@@ -345,6 +345,20 @@ records where it has file access. Only the current thread is available
 offline. Remote lookup requires weftd 0.1.16 or later on both machines.
 An unavailable index is marked `unavailable`.
 
+To read a thread on another machine that you explicitly mentioned with
+`@`, run `weft read ID --messages` from the selecting thread. Both
+daemons must be online and running 0.1.35 or later. An isolated machine
+can read a mentioned thread on an ordinary machine, even when
+`weft machines` is empty. This requires no project listing or remote
+command. Selecting a machine alone does not link a thread.
+
+The newest eight user and agent messages appear in chronological order.
+Use `--limit 1` through `--limit 32` to change the count. To continue
+backwards, pass the returned `before` value to
+`weft read ID --messages --before CURSOR` until no cursor remains.
+Prepend older pages. If a long message spans pages, join the text with
+the same ordinal. Each page carries up to 64 KiB of text.
+
 Use `weft delete THREAD_ID` to archive an idle child or a thread the user
 mentioned from the current thread with `@`. Restore it from **Archive**.
 Only `weft delete THREAD_ID --purge` permanently removes an already
@@ -686,8 +700,8 @@ Check [what it contains](security.md#client-archives).
 
 Archive a finished thread to keep its messages and files available
 for reading. An `@` reference still gives read-only access to its session
-index. It cannot
-receive instructions or run a schedule. Restore it to continue.
+index and, for remote mentions, its conversation text. An archived
+thread cannot receive instructions or run a schedule. Restore it to continue.
 Review held messages and schedules explicitly.
 
 Permanent deletion in the archive removes messages.
