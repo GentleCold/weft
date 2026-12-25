@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.37 - 2026-12-25
+
+### Fixes
+
+- **sidebar**: Show the pinned thread drag handle on hover
+
 ## 0.1.36 - 2026-12-25
 
 ### Fixes
