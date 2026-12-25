@@ -313,9 +313,10 @@
      paints a drag handle over an absolutely positioned machine icon. */
   .machine-group:not(:hover) > .project-grip:not(:focus-visible, [data-moving]) .icon-machine { display: block; }
   .machine-group:not(:hover) > .project-grip:not(:focus-visible, [data-moving]) .icon-grip { display: none; }
-  .project-grip:not(:focus-visible, [data-moving]) .icon-grip { opacity: 0; }
+  /* Pinned rows reveal the whole button. Never hide its dots separately. */
+  .project-grip .icon-grip { opacity: .9; }
+  .project-head:not(:hover) > .project-grip:not(:focus-visible, [data-moving]) .icon-grip { opacity: 0; }
   .project-head:not(:hover, :focus-within) .icon-btn:has(.icon-edit) { opacity: 0; }
-  :is(.project-head, .machine-group, .row):hover .project-grip .icon-grip { opacity: .9; }
 }
 .project-grip:focus-visible { outline-offset: -2px; }
 .project-grip[data-moving] { cursor: var(--cursor-hold, grabbing); }
@@ -666,16 +667,19 @@
   .project .row:has(> .project-grip) { --action-space: 91px; }
   .directory .project .row > .project-grip {
     position: absolute;
+    z-index: 1;
     right: 65px;
     top: calc(50% - 14px);
     width: 30px;
     height: 28px;
-  }
-  .project .row:not(:hover, :has(:focus-visible, [data-moving])) .project-grip {
     opacity: 0;
     pointer-events: none;
   }
-  .project .row:has(:focus-visible, [data-moving]) .project-grip .icon { opacity: .9; }
+  .project .row:hover > .project-grip,
+  .project .row:has(:focus-visible, [data-moving]) > .project-grip {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .project .row:hover small { width: var(--action-space, 61px); max-width: none; visibility: hidden; }
   .project .row:hover .row-menu { display: grid; }
   .row-menu:hover, .project .row > .project-grip:hover { background: var(--paper); color: var(--ink); }
