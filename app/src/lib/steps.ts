@@ -78,7 +78,10 @@ export function needsReply({ body }: Item): boolean {
 
 /** Completed edits have a single home below the conversation. Keep live
  * activity, failures and the calls that own nested work in the transcript. */
-export function visibleStep({ body }: Item): boolean {
+export function visibleStep({ body, source_bytes }: Item): boolean {
+  // Empty completions in older transcripts are stream placeholders. A
+  // live row can still receive deltas and an excerpt can omit the text.
+  if (body.kind === "agent") return !body.done || !!source_bytes || /\S/.test(body.text);
   if (body.kind === "permission" && body.proposal?.action === "remote") {
     return body.proposal.record.ticket.request.kind !== "exec";
   }
@@ -145,8 +148,8 @@ export function activeAgent(item: Item) {
   return !parent && body.kind === "tool" && !!body.agent && (body.status === "running" || body.status === "background");
 }
 
-function isAnswer(item?: Item) {
-  return item?.body.kind === "agent" && !item.parent;
+export function isAnswer(item?: Item): item is Item & { body: Extract<Item["body"], { kind: "agent" }> } {
+  return item?.body.kind === "agent" && !item.parent && visibleStep(item);
 }
 
 function include(positions: number[], ord: number, present = true) {
@@ -289,7 +292,8 @@ export class StepIndex {
     include(this.rows, ord, !parent && (!step || this.children.has(item.id)) && visibleStep(item));
     if (ownPrompt(item) !== ownPrompt(old)) include(this.prompts, ord, ownPrompt(item));
     if (item.body.kind === "tool" || old?.body.kind === "tool") include(this.agents, ord, activeAgent(item));
-    if (isAnswer(item) !== isAnswer(old)) include(this.answers, ord, isAnswer(item));
+    const answer = isAnswer(item);
+    if (answer !== isAnswer(old)) include(this.answers, ord, answer);
 
     if (old) return this.invalidate(ord);
     const block = this.blocks.get(key);
@@ -398,8 +402,10 @@ export class StepIndex {
       for (const entry of block) {
         const ord = typeof entry === "number" ? entry : entry.start;
         if (ord < from || ord >= to) continue;
+        const item = all[ord - start];
         if (typeof entry !== "number") parts.set(ord, entry);
-        items.push(all[ord - start]);
+        else if (!visibleStep(item)) continue;
+        items.push(item);
       }
     }
     return { items, parts };
@@ -440,9 +446,18 @@ export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>
   };
 }
 
+/** Codex often sends a Markdown heading as the first line of a summary.
+ * Keep the rest as plain text, including any literal operators or code. */
+export function thoughtTitle(text: string) {
+  const line = text.trimStart().split(/[\r\n]/, 1)[0].trimEnd().replace(/^#{1,6}[ \t]+/, "");
+  const bold = /^(\*\*|__)(\S(?:.*\S)?)\1$/.exec(line);
+  return bold && !bold[2].includes(bold[1]) ? bold[2] : line;
+}
+
 /** One line for what an item is, as a call shows of the last thing made inside it. */
 export function briefOf({ body }: Item): string {
   if (body.kind === "tool") return body.label || t.item.tools[body.tool];
-  if (body.kind === "agent" || body.kind === "thought") return body.text.trim().split("\n", 1)[0];
+  if (body.kind === "thought") return thoughtTitle(body.text);
+  if (body.kind === "agent") return body.text.trim().split("\n", 1)[0];
   return "";
 }

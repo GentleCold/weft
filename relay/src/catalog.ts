@@ -151,7 +151,11 @@ export class Catalog {
           check(Object.hasOwn(EFFORTS, row.cli));
           check(!("native_auth" in row || "provider_id" in row), "unsupported preset layout");
         } else {
-          check(typeof row.general === "boolean");
+          check(typeof row.name === "string" && typeof row.cwd === "string");
+          if ("general" in row) {
+            check(typeof row.general === "boolean");
+            delete row.general;
+          }
         }
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
@@ -215,7 +219,11 @@ export class Catalog {
 
   private records(rows: RecordOf[]) {
     const writes = new Map<string, unknown>();
-    for (const row of rows) writes.set(row.id, "online" in row ? { ...row, online: false } : row);
+    for (const row of rows) {
+      // Previous Workers require this boolean on disk during rollback.
+      const project = "machine_id" in row && !("cli" in row) && !("preset_id" in row);
+      writes.set(row.id, "online" in row ? { ...row, online: false } : project ? { ...row, general: false } : row);
+    }
     return writes;
   }
 
@@ -444,7 +452,7 @@ export class Catalog {
     const source = this.observed(m.source);
     check(this.owner(source) === machine && !source.needs_access && !source.archived);
     // A daemon can add a directory only. Ignore any client-only fields.
-    const project = { id: null, machine_id: machine, name: m.name, cwd: m.cwd, make_general: false };
+    const project = { id: null, machine_id: machine, name: m.name, cwd: m.cwd };
     await this.update({ type: "save_project", request_id: source.id, project });
   }
 
@@ -469,10 +477,7 @@ export class Catalog {
         const existing = [...this.projects.values()].filter((one) => one.machine_id === machine_id);
         if (!old && existing.some((one) => one.cwd === cwd)) return;
         const name = field(p.name).trim() || cwd.split(/[/\\]/).filter(Boolean).at(-1) || cwd;
-        const reset = p.make_general === true ? existing.filter((one) => one.general && one.id !== old?.id)
-          .map((one) => ({ ...one, general: false })) : [];
-        await this.commit([...reset, { id: old?.id ?? random(), name, general: p.make_general === true || !!old?.general,
-          machine_id, cwd, created_at: old?.created_at ?? now() }]);
+        await this.commit([{ id: old?.id ?? random(), name, machine_id, cwd, created_at: old?.created_at ?? now() }]);
         // The daemon resolves CLI project names from its current configuration.
         return machine_id;
       }
@@ -619,7 +624,7 @@ export class Catalog {
       }
     } else {
       check(![...this.presets.values()].some((p) => p.machine_id === machine.id && p.env_id) &&
-        ![...this.projects.values()].some((p) => p.machine_id === machine.id && !p.general) &&
+        ![...this.projects.values()].some((p) => p.machine_id === machine.id) &&
         ![...this.sessions.values()].some((s) => this.owner(s) === machine.id), "choose an empty machine");
     }
     // Moving a revoked identity must not drop a newer session, or claim
@@ -643,9 +648,8 @@ export class Catalog {
     const stamp = (value: number) => { check(Number.isSafeInteger(value) && value >= 0); return value; };
     const machine_id = machine.id;
     const projects: Project[] = threadOnly ? [this.projects.get(space.projects[0].id)!] : space.projects.map((p) => ({
-      machine_id, id: id(p.id, "project"), general: !projectOnly && !!p.general, name: field(p.name), cwd: field(p.cwd, 8192), created_at: stamp(p.created_at),
+      machine_id, id: id(p.id, "project"), name: field(p.name), cwd: field(p.cwd, 8192), created_at: stamp(p.created_at),
     }));
-    check(projects.filter((p) => p.general).length <= 1);
     const directories = new Set(projects.map((p) => p.id));
     // A project receipt signs existing destination presets. Verify again
     // here, after signature verification and just before catalog publication.

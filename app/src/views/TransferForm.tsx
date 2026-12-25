@@ -108,7 +108,7 @@ export function TransferForm(props: {
     const from = targetOfMachine(props.project.machine_id);
     const to = targetOfMachine(props.machineId);
     if (!from || !to || !online() || !path() || from.machineId === to.machineId || unavailable()) return;
-    const project = { id: props.existing?.id ?? null, make_general: false, machine_id: to.machineId, cwd: path(),
+    const project = { id: props.existing?.id ?? null, machine_id: to.machineId, cwd: path(),
       name: props.existing?.name ?? (props.name.trim() || props.project.name) };
     if (!project.id && projectAt(project.machine_id, project.cwd)) throw new Error(t.project.duplicate);
     if (include() && !draftsSynced()) throw new Error(t.settings.waitDraft);

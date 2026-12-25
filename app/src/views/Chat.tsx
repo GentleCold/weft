@@ -11,7 +11,7 @@ import type { LinkStatus } from "../lib/link";
 import { byId, lowerBound } from "../lib/list";
 import { createLoad } from "../lib/load";
 import { briefPath } from "../lib/paths";
-import { firstStep, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, stepRuns } from "../lib/steps";
+import { firstStep, isAnswer, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, stepRuns } from "../lib/steps";
 import type { ContextUsage, Session, TurnStats, Usage } from "../proto";
 import { boundaries, followRuns, locations } from "../state/runs";
 import { closeThreadPanel, panelOf } from "../state/thread";
@@ -382,12 +382,11 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
 
   // Leave token-by-token tracking to the visible items.
   const scan = <T,>(items: ViewItem[], project: (items: ViewItem[]) => T) => untrack(() => project(items));
-  const visible = createMemo(() => scan(page.shown(), (items) => items.filter(visibleStep)));
 
   // Keep one summary per consecutive run. Follow only a live detail page.
   const runs = createMemo(() => {
     const parts = page.parts();
-    return scan(visible(), (items) => stepRuns(items, parts));
+    return scan(page.shown(), (items) => stepRuns(items, parts));
   });
   const facts = createMemo(() => scan(page.shown(), (items) => {
     const result = new Map<number, NonNullable<ReturnType<typeof page.facts>>>();
@@ -404,7 +403,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const lastOwn = createMemo(() => {
     if (!page.attached()) return -1;
     const parts = page.parts();
-    return scan(visible(), (items) => {
+    return scan(page.shown(), (items) => {
       for (let at = items.length - 1; at >= 0; at--) {
         const item = items[at];
         if (!item.parent) return parts.get(item.ord)?.end ?? item.ord;
@@ -613,7 +612,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const open = expanded();
     const agents = page.attached() ? page.activeAgents() : [];
     const moving = new Set(agents.map((agent) => agent.ord));
-    return scan(visible(), (items) => {
+    return scan(page.shown(), (items) => {
       const rows: ViewItem[] = [];
       for (const item of items) {
         if (moving.has(item.ord)) continue;
@@ -687,7 +686,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     <button type="button" class="history-edge" data-direction={side} disabled={!!page.pending()}
       onClick={() => void page.more(side, true)}>
       <Show when={page.pending() === side} fallback={<Icon name={side} />}><ThreadLoader /></Show>
-      {page.failed() === side ? t.attach.retry : side === "up" ? t.chat.earlier : t.chat.later}
+      {page.failed() === side ? t.attach.retry : t.chat.earlier}
     </button>
   );
   // Antigravity cannot go back in a conversation, and no session can in the
@@ -859,7 +858,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                   </>
                 )}
               </For>
-              <Show when={page.later()}>{historyButton("down")}</Show>
+              <Show when={page.later() && page.failed() === "down"}>{historyButton("down")}</Show>
+              <Show when={page.pending() === "down"}>
+                <div class="history-progress" role="status"><ThreadLoader />{t.chat.loading}</div>
+              </Show>
             </Show>
             <For each={openRequests()} keyed={(item) => item.id}>
               {(item) => <ItemView item={item()} sessionId={id} />}
@@ -919,8 +921,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
         </Show>
         <Show when={page.away()}>
           <button type="button" class="latest" aria-label={t.chat.latest} title={t.chat.latest} onClick={latest}>
-            <Icon name="down" />
-            <span class="not-narrow">{t.chat.latest}</span>
+            <Icon name="toLatest" />
           </button>
         </Show>
         <Show when={page.pending() === "seek"}>
@@ -1016,7 +1017,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                 const items = view()?.items ?? [];
                 for (let at = items.length - 1; at >= 0; at--) {
                   const item = items[at];
-                  if (!item.parent && item.body.kind === "agent" && item.body.done) {
+                  if (isAnswer(item) && item.body.done) {
                     void fork([item.ord, item.seq]);
                     return true;
                   }

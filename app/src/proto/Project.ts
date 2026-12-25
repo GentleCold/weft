@@ -3,11 +3,7 @@
 /**
  * A project: a directory on a machine.
  */
-export type Project = {
-/**
- * The workspace's starting directory. Projects beside it stay in place.
- */
-general: boolean, id: string, name: string, machine_id: string,
+export type Project = { id: string, name: string, machine_id: string,
 /**
  * The directory new sessions start from.
  */

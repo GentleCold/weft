@@ -22,7 +22,7 @@ function historyIndex(project: ProjectInput, sessions: Session[], presets: Map<s
   const space: SpaceIndex = {
     machine_id: project.machine_id, thread_only, presets: [], order: [],
     projects: [{ machine_id: project.machine_id, name: project.name, cwd: project.cwd,
-      general: false, id: project_id, created_at: Math.floor(Date.now() / 1000) }],
+      id: project_id, created_at: Math.floor(Date.now() / 1000) }],
     sessions: sessions.map((s) => {
       const source = hub.presets.find((b) => b.id === s.preset_id);
       const preset = hub.presets.find((b) => b.id === presets.get(s.preset_id));

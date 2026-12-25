@@ -34,7 +34,7 @@ function fixture(t) {
   t.after(() => remote.end(from));
   async function prepare(patch = {}, physical = directory) {
     const req = { request_id: random(), from, to, source, turn, kind: "exec", digest: random(32),
-      project: null, preset: null, ...patch };
+      project: patch.kind === "projects" ? null : await digest(project.id), preset: null, ...patch };
     sent.length = 0;
     await remote.prepare(from, req);
     if (sent.at(-1)?.type === "inspect_remote") {
@@ -46,6 +46,15 @@ function fixture(t) {
   }
   return { catalog, remote, prepare, sent };
 }
+
+test("even a legacy default cannot select a remote directory implicitly", async (t) => {
+  const { prepare, sent } = fixture(t);
+  for (const kind of ["exec", "create"]) {
+    assert.match((await prepare({ kind, project: null })).reason, /--project/);
+    assert.deepEqual(sent.map(row => row.type), ["remote_closed"]);
+  }
+  assert.equal((await prepare({ project: await digest(project.name) })).ticket.project.id, project.id);
+});
 
 test("execution gets a fresh one-use route without waiting for a client", async (t) => {
   const { remote, prepare } = fixture(t);
@@ -115,7 +124,7 @@ test("a directory inspection cannot be forged or replayed after disconnect", asy
   const { remote, sent } = fixture(t);
   const key = random();
   await remote.prepare(from, { request_id: key, from, to, source, turn, kind: "exec", digest: random(32),
-    project: null, preset: null });
+    project: await digest(project.id), preset: null });
   const challenge = sent.at(-1).challenge;
   remote.inspected(from, key, challenge, directory);
   remote.inspected(to, key, random(), directory);

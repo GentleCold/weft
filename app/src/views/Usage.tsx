@@ -3,7 +3,6 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 import type { JSX } from "@solidjs/web";
 
 import { asset } from "../lib/cache";
-import { projectName } from "../lib/names";
 import { spanText } from "../lib/format";
 import {
   activity, breakdown, calendar, harnesses, midnight, monthly, shares, trend,
@@ -472,7 +471,7 @@ export function UsageDialog(props: { onClose: () => void }): JSX.Element {
             options={[{ value: "", label: u.allProjects, icon: "folder" },
               ...projects().map((p) => ({
                 value: p.id, icon: "folder" as const,
-                label: projectName(p),
+                label: p.name,
                 note: current() ? p.cwd : hub.machines.find((m) => m.id === p.machine_id)?.name,
               }))]} />
           <Select<Cli | ""> small label={u.harnesses} value={cli()} onChange={setCli}

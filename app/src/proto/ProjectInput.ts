@@ -5,8 +5,4 @@
  * one; an existing project keeps its machine and directory, which its
  * sessions live in.
  */
-export type ProjectInput = {
-/**
- * Make this directory the starting point without moving existing threads.
- */
-make_general: boolean, id: string | null, name: string, machine_id: string, cwd: string, };
+export type ProjectInput = { id: string | null, name: string, machine_id: string, cwd: string, };

@@ -5,7 +5,6 @@ import { threadChoices } from "../lib/accounts";
 import { createLoad } from "../lib/load";
 import { newer } from "../lib/update";
 import { checkoutKey } from "../lib/paths";
-import { projectName } from "../lib/names";
 import { reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
 import { EFFORTS, type Effort, type Preset, type Project, type ProviderInfo, type Session } from "../proto";
@@ -295,13 +294,13 @@ export function SessionDialog(props: {
               <div class="session-directory">
                 <strong>
                   <Show when={hub.machines.length > 1}>{byId(hub.machines, machine)?.name} · </Show>
-                  {projectName(props.project)}
+                  {props.project.name}
                 </strong><code>{props.project.cwd}</code>
               </div>
             }>
               <Field label={t.session.location}>
                 <Select value={projectId()} find={t.session.selectProject} disabled={saving()}
-                  options={projects().map((one) => ({ value: one.id, label: projectName(one), note: one.cwd }))}
+                  options={projects().map((one) => ({ value: one.id, label: one.name, note: one.cwd }))}
                   onChange={(id) => {
                     setProject(id);
                     setTree(id === thread?.project_id && thread.worktree ? thread.id : "");

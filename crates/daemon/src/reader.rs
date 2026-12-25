@@ -60,9 +60,9 @@ pub enum Action {
     /// A failed program also makes weft exit unsuccessfully.
     Exec {
         machine: String,
-        /// Registered project name or ID. Optional if the target has a general directory.
+        /// Registered project name or ID on the target machine.
         #[arg(long)]
-        project: Option<String>,
+        project: String,
         #[arg(last = true, required = true, num_args=1..)]
         argv: Vec<String>,
     },

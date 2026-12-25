@@ -25,10 +25,9 @@ async function matchesSelector(row: Named, selector: string) {
   return (await cached.hashes).includes(selector);
 }
 
-async function resolve<T extends Named>(values: T[], selector: string | null,
-  fallback: (value: T) => boolean, label: string) {
-  const rows = selector ? await Promise.all(values.map(async (row) =>
-    await matchesSelector(row, selector) ? row : undefined)) : values.filter(fallback);
+async function resolve<T extends Named>(values: T[], selector: string, label: string) {
+  const rows = await Promise.all(values.map(async (row) =>
+    await matchesSelector(row, selector) ? row : undefined));
   const matches = rows.filter((v) => v !== undefined);
   if (matches.length > 1) throw new Error("Ambiguous " + label + ". Use its ID.");
   if (!matches.length) throw new Error("No matching " + label + " on the destination.");
@@ -58,7 +57,7 @@ export class Remote {
     if (this.jobs.size >= 64 || !input.source || input.from !== machine || !this.live(input) ||
         !id(input.turn) || !hash(input.digest) || !["exec", "projects", "create"].includes(input.kind) ||
         !(input.project === null || hash(input.project)) || !(input.preset === null || hash(input.preset)) ||
-        input.kind === "create" && !input.project || input.kind !== "create" && input.preset !== null ||
+        input.kind !== "create" && input.preset !== null ||
         input.kind === "projects" && input.project !== null) return fail("Remote request unavailable.");
     const { from, to, kind, turn, digest, source } = input;
     const request = { request_id: key, from, to, kind, turn, digest, project: input.project, preset: input.preset,
@@ -67,8 +66,9 @@ export class Remote {
     let preset = null;
     try {
       if (kind !== "projects") {
+        if (!request.project) return fail("Specify a destination project with --project.");
         const projects = [...this.catalog.projects.values()].filter((p) => p.machine_id === to);
-        const { id, name, cwd } = await resolve(projects, request.project, (p) => p.general, "project");
+        const { id, name, cwd } = await resolve(projects, request.project, "project");
         project = { id, name, cwd };
       }
       if (kind === "create") {
@@ -78,8 +78,9 @@ export class Remote {
           .map((p) => ({ id: p.id, name: p.cli }));
         const origin = this.catalog.sessions.get(source.id)!;
         const cli = this.catalog.presets.get(origin.preset_id)?.cli;
-        const preferred = presets.find((p) => p.name === cli) ?? presets[0];
-        preset = await resolve(presets, request.preset, (p) => p === preferred, "harness");
+        preset = request.preset ? await resolve(presets, request.preset, "harness")
+          : presets.find((p) => p.name === cli) ?? presets[0];
+        if (!preset) return fail("No matching harness on the destination.");
       }
     } catch (e) {
       return fail(e instanceof Error ? e.message : "Invalid destination.");

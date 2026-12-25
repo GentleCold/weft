@@ -115,9 +115,6 @@ pub struct Endpoint {
 /// A project: a directory on a machine.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Project {
-    /// The workspace's starting directory. Projects beside it stay in place.
-    #[serde(default)]
-    pub general: bool,
     pub id: String,
     pub name: String,
     pub machine_id: String,
@@ -132,9 +129,6 @@ pub struct Project {
 /// sessions live in.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProjectInput {
-    /// Make this directory the starting point without moving existing threads.
-    #[serde(default)]
-    pub make_general: bool,
     pub id: Option<String>,
     pub name: String,
     pub machine_id: String,

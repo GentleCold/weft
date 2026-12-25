@@ -5,7 +5,6 @@ import type { JSX } from "@solidjs/web";
 import type { Arrangement, Axis } from "../lib/panes";
 import { clockTime } from "../lib/format";
 import { byId } from "../lib/list";
-import { projectName } from "../lib/names";
 import { content } from "../state/sessions";
 import { closeThreadPanel, openWakes, panelOf } from "../state/thread";
 import { hub, sessionOf, targetOf } from "../state/hub";
@@ -157,9 +156,9 @@ export function WorkspaceBar(props: { dismiss?: () => void }): JSX.Element {
           <IconButton icon="sliders" label={t.side.settings} onClick={() => setDialog({ kind: "settings" })} />
         </Show>
         <Show when={project()}>{(p) => (
-          <span class="workspace-name" title={projectName(p())}>
+          <span class="workspace-name" title={p().name}>
             <ProjectMark id={p().id} size={22} />
-            <Show when={paneCount() > 1}><strong>{projectName(p())}</strong></Show>
+            <Show when={paneCount() > 1}><strong>{p().name}</strong></Show>
           </span>
         )}</Show>
         <Show when={paneCount() === 1 && session()?.id} keyed fallback={<span class="grow" />}>

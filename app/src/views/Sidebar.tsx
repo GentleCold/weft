@@ -24,7 +24,6 @@ import {
 } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
-import { projectName } from "../lib/names";
 import { WindowRows } from "./WindowRows";
 import { ProjectMark } from "./ProjectMark";
 import { JoinCommand } from "./JoinCommand";
@@ -254,7 +253,7 @@ function ArchiveList(props: { machineId: string; filter: string }): JSX.Element 
   const results = createMemo(() => {
     const word = props.filter.trim().toLowerCase();
     return word ? archived().filter((s) =>
-      [s.title || t.side.untitled, projectName(projectOf(s)!)].join(" ").toLowerCase().includes(word)) : archived();
+      [s.title || t.side.untitled, projectOf(s)!.name].join(" ").toLowerCase().includes(word)) : archived();
   });
   return (
     <section class="archive-browser" aria-label={t.side.archive}>
@@ -501,7 +500,7 @@ function ProjectGroup(props: {
     <section ref={group} class="project" data-project={props.project.id}>
       <header class="project-head">
         <Show when={props.siblings.length > 1}>
-          <GroupGrip kind="project" id={props.project.id} name={projectName(props.project)} siblings={props.siblings}
+          <GroupGrip kind="project" id={props.project.id} name={props.project.name} siblings={props.siblings}
             onOrder={(ids) => orderGroup("order_projects", props.project.machine_id, ids)} />
         </Show>
         <button
@@ -512,11 +511,8 @@ function ProjectGroup(props: {
           onClick={() => fold(props.project.id)}
         >
           <ProjectMark id={props.project.id} />
-          <strong class="project-name">{projectName(props.project)}</strong>
+          <strong class="project-name">{props.project.name}</strong>
           <Icon name="chevron" />
-          <Show when={props.project.general && projectName(props.project) !== t.project.general}>
-            <small>{t.project.general}</small>
-          </Show>
           <Show when={!open() && unread()}>{(item) => <SessionMark session={item()} />}</Show>
         </button>
         <Show when={props.registered}>
@@ -620,7 +616,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
   const title = () => {
     const project = origin();
     const name = props.session.title || t.side.untitled;
-    return project ? [name, machineName(), projectName(project)].filter(Boolean).join(" · ") : name;
+    return project ? [name, machineName(), project.name].filter(Boolean).join(" · ") : name;
   };
   const current = () => !!paneSlots[props.session.id]?.current && dialog()?.kind !== "shared";
   // A long press, or the other mouse button, lists what the buttons do:
@@ -745,7 +741,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
               <Show when={!content.views[props.session.id]?.deliveryError}
                 fallback={<span class="problem" role="status">{t.chat.retryDelivery}</span>}>
                 <Show when={!!props.session.archived && project()}>
-                  {(project) => <>{projectName(project())} · </>}
+                  {(project) => <>{project().name} · </>}
                 </Show>
                 <Show when={wake()}>
                   {(plan) => <span class="row-wake" title={wakeLabel()}>
@@ -782,7 +778,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
             }>
               {(project) => <Show when={machineName() || !slot()}>
                 <span class={{ "pin-origin": true, "pin-machine": !!machineName() }} title={title()}>
-                  {machineName() || projectName(project())}
+                  {machineName() || project().name}
                 </span>
               </Show>}
             </Show>

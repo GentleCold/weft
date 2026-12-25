@@ -525,12 +525,16 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     if (!viewportHeight) return;
     fillFrame ||= requestAnimationFrame(() => {
       fillFrame = 0;
-      if (list?.clientHeight && !resume) fill();
+      if (!list?.clientHeight || resume) return;
+      fill();
+      // A seek may land on a short page with no room for a downward
+      // scroll. Continue in place without making the reader jump to live.
+      if (!travelling && later() && fromBottom() < AT_BOTTOM && !failed()) void more("down");
     });
   };
   // A Git-filtered page may add no height at all. Keep looking across
   // empty pages even when neither scroll nor ResizeObserver fires.
-  createEffect(() => [from(), to()], scheduleFill);
+  createEffect(() => [from(), to(), later(), pending()], scheduleFill);
   const watch = (element: HTMLElement) => {
     list = element;
     // Whatever moves the bottom keeps it in view: new output, an answer

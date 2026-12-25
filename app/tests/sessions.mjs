@@ -499,6 +499,54 @@ test("delayed stash writes cannot clear a new edit, a remote draft or a conflict
   assert.equal(next(), false);
 });
 
+test("empty completions do not split steps or take the last answer's usage", async (t) => {
+  const { receive } = await fixture(t, 125);
+  const { createTranscript } = await vite.ssrLoadModule("/src/state/transcript.ts");
+  const { stepRuns } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const timeline = createRoot((dispose) => {
+    t.after(dispose);
+    return createTranscript("a", () => undefined);
+  });
+  let seq = 126;
+  const put = (ord, body, fields) => receive({ type: "upsert", items: [
+    { id: ord === 125 ? "turn" : String(ord), ord, seq: ++seq, body, ...fields },
+  ] });
+  const reply = (text, done = true) => ({ kind: "agent", text, done });
+  const thought = { kind: "thought", text: "**Checking**", done: true };
+  const page = () => timeline.page(125, 200);
+  const shown = () => page().items.map((row) => row.ord);
+  put(125, { kind: "user", text: "Test", attachments: [], stats: { usage: { input: 17 } } });
+  put(126, thought);
+  put(127, reply("", false));
+  assert.deepEqual(shown(), [125, 126, 127]);
+  put(127, reply(""));
+  put(128, { kind: "tool", tool: "search", status: "done", label: "", diffs: [] });
+  put(129, reply(" \n\t"));
+  put(130, thought);
+  put(131, reply("Ready"));
+  for (let ord = 132; ord < 163; ord++) put(ord, reply(""));
+  const { items, parts } = page();
+  const run = stepRuns(items, parts).get(126);
+  assert.deepEqual(run.positions, [126, 130]);
+  assert.deepEqual(run.tools, [["search", 1]]);
+  assert.equal(timeline.position("127"), 127);
+  assert.equal(timeline.facts(131).stats.usage.input, 17);
+  assert.equal(timeline.boundary(125, 162), 125);
+  assert.deepEqual(shown().filter(ord => timeline.item(ord).body.kind === "agent"), [131]);
+  put(162, reply(""), { source_bytes: 200000 });
+  assert.equal(shown().at(-1), 162);
+  assert.equal(timeline.facts(162).stats.usage.input, 17);
+});
+
+test("thought headings hide paired Markdown marks without stripping literal operators", async () => {
+  const { briefOf, thoughtTitle } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  assert.equal(thoughtTitle("\n**Checking**\r\n\r\nDetails"), "Checking");
+  assert.equal(briefOf({ body: { kind: "thought", text: "## __测试__\n正文" } }), "测试");
+  for (const line of ["x ** y", "**unfinished", "**a** and **b**", "##tag", "** a **", "****"]) {
+    assert.equal(thoughtTitle(line), line);
+  }
+});
+
 test("steps join across blocks but progress and steering start a new group", async () => {
   const { StepIndex, stepRuns } = await vite.ssrLoadModule("/src/lib/steps.ts");
   const index = new StepIndex(), ords = new Map(), rows = [];
