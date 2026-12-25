@@ -290,7 +290,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
   // the data was in flight. Never jump back to the request's old anchor.
   const more = async (side: "up" | "down", clicked = false) => {
     const up = side === "up";
-    if (request || !(up ? earlier() : later())) return;
+    if (request || (!clicked && failed() === side) || !(up ? earlier() : later())) return;
     const edge = up ? firstLoaded() : source.end();
     const apply = await fetchPage(up ? { before: edge } : { from: edge }, side);
     if (!apply || !list.isConnected || !(up ? earlier() : later()) || edge !== (up ? firstLoaded() : source.end())) return;
@@ -396,7 +396,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     // Away from the end the page begins where it does, whatever is added.
     else if (start() === null) extend(from());
     fill();
-    if (!pinned && moved && !travelling && !failed() && synchronized(sessionId)) {
+    if (!pinned && moved && !travelling && synchronized(sessionId)) {
       if (direction < 0 && list.scrollTop < REACH) void more("up");
       if (direction > 0 && fromBottom() < REACH) void more("down");
     }
@@ -452,6 +452,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     place(found, was);
     previousTop = list.scrollTop;
     onScroll();
+    if (!travelling) scheduleFill();
     return true;
   };
   const toTurn = async (ord: number) => {
@@ -467,7 +468,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
         list.removeEventListener("scrollend", arrived);
         window.clearTimeout(late);
         travelling = false;
-        fill();
+        scheduleFill();
       };
       // Where nothing says that a scroll has ended, it has after a while.
       const late = window.setTimeout(arrived, 1200);
@@ -529,7 +530,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       fill();
       // A seek may land on a short page with no room for a downward
       // scroll. Continue in place without making the reader jump to live.
-      if (!travelling && later() && fromBottom() < AT_BOTTOM && !failed()) void more("down");
+      if (!travelling && later() && fromBottom() < AT_BOTTOM && failed() !== "seek") void more("down");
     });
   };
   // A Git-filtered page may add no height at all. Keep looking across

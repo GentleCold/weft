@@ -957,6 +957,97 @@ test("resuming a long edit list stays bounded and does not include older turns",
   assert(!edits.stale());
 });
 
+async function pageFixture(t) {
+  const { createPage } = await vite.ssrLoadModule("/src/views/page.ts");
+  const page = createRoot((dispose) => {
+    t.after(dispose);
+    return createPage("a", () => {});
+  });
+  flush();
+  let resize;
+  const frames = new Set();
+  const mocks = {
+    ResizeObserver: class {
+      constructor(callback) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    CSS: { escape: String },
+    requestAnimationFrame(callback) { frames.add(callback); return callback; },
+    cancelAnimationFrame(callback) { frames.delete(callback); },
+  };
+  for (const [key, value] of Object.entries(mocks)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => saved ? Object.defineProperty(globalThis, key, saved) : delete globalThis[key]);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  document.documentElement = { hasAttribute: () => false };
+  t.after(() => { delete document.documentElement; });
+  return { page, resize: () => resize(), frame() {
+    const callbacks = [...frames];
+    frames.clear();
+    for (const callback of callbacks) callback();
+    flush();
+  } };
+}
+
+for (const travel of [false, true]) {
+  test("history continues after " + (travel ? "a smooth turn jump" : "an earlier page fails"), async (t) => {
+    const { link, sent, target } = await fixture(t, 100);
+    preloadRecent(() => target);
+    const { page, resize, frame } = await pageFixture(t);
+    const list = Object.assign(new EventTarget(), {
+      isConnected: true, clientHeight: 500, scrollHeight: 600, scrollTop: 0,
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelectorAll: () => [],
+      querySelector: () => ({ getBoundingClientRect: () => ({ top: 112 }) }),
+      scrollTo({ top }) { this.scrollTop = top; },
+    });
+    const stop = page.watch(list);
+    const answer = async (cursor, items) => {
+      await tick();
+      const request = sent.findLast((m) => m.query?.kind === "history");
+      assert.deepEqual(request.query.cursor, cursor);
+      link.onMessage({ type: "response", request_id: request.request_id,
+        reply: { kind: "history", items, len: 101, through: 101 } });
+      await tick();
+      flush();
+    };
+    try {
+      const seeking = page.seek("q51");
+      await answer({ around: "q51" }, [50, 51].map((ord) => ({
+        ord, seq: ord + 1, id: "q" + ord, body: { kind: "user", text: "question", attachments: [] },
+      })));
+      assert(await seeking);
+      resize();
+      frame();
+      if (travel) {
+        await page.toTurn(51);
+        frame();
+        assert.equal(list.scrollTop, 100);
+        assert.equal(page.pending(), undefined);
+        list.dispatchEvent(new Event("scrollend"));
+      } else {
+        const loading = page.more("up", true);
+        await answer({ before: 50 }, []);
+        await loading;
+        assert.equal(page.failed(), "up");
+        frame();
+        list.scrollTop = 100;
+        page.onScroll();
+      }
+      frame();
+      await answer({ from: 52 }, []);
+      assert.equal(page.failed(), "down");
+      frame();
+      assert.equal(page.pending(), undefined);
+    } finally {
+      page.toEnd();
+      stop();
+    }
+  });
+}
+
 test("scrolling holds the visible row and returning to the end never rewinds a long reply", async (t) => {
   const { receive } = await fixture(t);
   receive({ type: "attention", state: "running", usage: {}, turn: "turn", run_id: "run" });
@@ -966,30 +1057,7 @@ test("scrolling holds the visible row and returning to the end never rewinds a l
       : { kind: "agent", text: "answer", done: true },
   }));
   receive({ type: "upsert", items: rows });
-  const { createPage } = await vite.ssrLoadModule("/src/views/page.ts");
-  const page = createRoot((dispose) => {
-    t.after(dispose);
-    return createPage("a", () => {});
-  });
-  flush();
-  let resize;
-  const mocks = {
-    ResizeObserver: class {
-      constructor(callback) { resize = callback; }
-      observe() {}
-      disconnect() {}
-    },
-    CSS: { escape: String },
-    requestAnimationFrame: () => 1,
-    cancelAnimationFrame() {},
-  };
-  for (const [key, value] of Object.entries(mocks)) {
-    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
-    t.after(() => saved ? Object.defineProperty(globalThis, key, saved) : delete globalThis[key]);
-    Object.defineProperty(globalThis, key, { configurable: true, value });
-  }
-  document.documentElement = { hasAttribute: () => false };
-  t.after(() => { delete document.documentElement; });
+  const { page, resize } = await pageFixture(t);
   const first = page.shown()[0].ord;
   let top = 0;
   let growth = 0;
