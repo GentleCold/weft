@@ -12,7 +12,6 @@ import { terminalQr } from "../lib/terminalQr";
 import { openExternal, webAddress } from "../lib/web";
 import { relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
-import { projectName } from "../lib/names";
 import { hub, targetOfMachine } from "../state/hub";
 import { connectMachine, content, retryMachine } from "../state/sessions";
 import {
@@ -62,7 +61,7 @@ export function TerminalDialog(props: { machineId?: string; onClose: () => void 
         <div class="shell-actions">
           <Select small label={t.term.directory} value={directory()} placeholder={t.term.homeDirectory}
             options={[{ value: "", label: t.term.homeDirectory, icon: "home" }, ...projects().map((p) => (
-              { value: p.id, label: projectName(p), note: p.cwd, icon: "folder" as const }))]} onChange={choose} />
+              { value: p.id, label: p.name, note: p.cwd, icon: "folder" as const }))]} onChange={choose} />
           <IconButton icon="plus" label={t.term.another} disabled={!machine()?.online || !cwd()}
             onClick={() => {
               const dir = cwd();

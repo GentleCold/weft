@@ -258,7 +258,9 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
   const later = () => !source.reachesLive() && to() === count();
   type Direction = "up" | "down" | "seek";
   const [pending, setPending] = createSignal<Direction>();
-  const [failed, setFailed] = createSignal<Direction>();
+  const [blocked, setBlocked] = createSignal<Direction | "limit">();
+  const manual = (side: "up" | "down") =>
+    !synchronized(sessionId) || blocked() === side || blocked() === "seek" || side === "down" && blocked() === "limit";
   let request: AbortController | undefined;
   let retryPrompt: number | undefined;
   const cancel = () => {
@@ -266,7 +268,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     request?.abort();
     request = undefined;
     setPending(undefined);
-    setFailed(undefined);
+    setBlocked(undefined);
   };
   const fetchPage = async (cursor: HistoryCursor, side: Direction) => {
     cancel();
@@ -275,10 +277,10 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     try {
       const apply = await source.load(cursor, current.signal, side === "seek");
       if (request !== current || !list?.isConnected) return;
-      if (!apply && side !== "seek") setFailed(side);
+      if (!apply && side !== "seek") setBlocked(side);
       return apply;
     } catch {
-      if (request === current) setFailed(side);
+      if (request === current) setBlocked(side);
     } finally {
       if (request === current) {
         request = undefined;
@@ -290,7 +292,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
   // the data was in flight. Never jump back to the request's old anchor.
   const more = async (side: "up" | "down", clicked = false) => {
     const up = side === "up";
-    if (request || !(up ? earlier() : later())) return;
+    if (request || (!clicked && manual(side)) || !(up ? earlier() : later())) return;
     const edge = up ? firstLoaded() : source.end();
     const apply = await fetchPage(up ? { before: edge } : { from: edge }, side);
     if (!apply || !list.isConnected || !(up ? earlier() : later()) || edge !== (up ? firstLoaded() : source.end())) return;
@@ -301,7 +303,11 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       pinned = false;
       setAway(true);
     }
-    apply();
+    const keep = !clicked && !up && held ? position(held.id) : undefined;
+    if (apply(keep) === "limit") {
+      setBlocked("limit");
+      return;
+    }
     if (up) {
       extend(edge - 1);
       setStop(last);
@@ -332,9 +338,9 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       }
       if (!wanted() || !list.isConnected) return;
       if (!apply) {
-        if (typeof id === "number" && (apply === false || failed() === "seek")) {
+        if (typeof id === "number" && (apply === false || blocked() === "seek")) {
           retryPrompt = id;
-          setFailed("seek");
+          setBlocked("seek");
         }
         return apply;
       }
@@ -396,7 +402,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     // Away from the end the page begins where it does, whatever is added.
     else if (start() === null) extend(from());
     fill();
-    if (!pinned && moved && !travelling && !failed() && synchronized(sessionId)) {
+    if (!pinned && moved && !travelling) {
       if (direction < 0 && list.scrollTop < REACH) void more("up");
       if (direction > 0 && fromBottom() < REACH) void more("down");
     }
@@ -452,6 +458,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     place(found, was);
     previousTop = list.scrollTop;
     onScroll();
+    if (!travelling) scheduleFill();
     return true;
   };
   const toTurn = async (ord: number) => {
@@ -467,7 +474,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
         list.removeEventListener("scrollend", arrived);
         window.clearTimeout(late);
         travelling = false;
-        fill();
+        scheduleFill();
       };
       // Where nothing says that a scroll has ended, it has after a while.
       const late = window.setTimeout(arrived, 1200);
@@ -525,12 +532,16 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     if (!viewportHeight) return;
     fillFrame ||= requestAnimationFrame(() => {
       fillFrame = 0;
-      if (list?.clientHeight && !resume) fill();
+      if (!list?.clientHeight || resume) return;
+      fill();
+      // A seek may land on a short page with no room for a downward
+      // scroll. Continue in place without making the reader jump to live.
+      if (!travelling && later() && fromBottom() < AT_BOTTOM) void more("down");
     });
   };
-  // A Git-filtered page may add no height at all. Keep looking across
-  // empty pages even when neither scroll nor ResizeObserver fires.
-  createEffect(() => [from(), to()], scheduleFill);
+  // Filtered pages and an unchanged reconnect can leave a reader at the
+  // edge without triggering another scroll or ResizeObserver callback.
+  createEffect(() => [from(), to(), later() && synchronized(sessionId), pending()], scheduleFill);
   const watch = (element: HTMLElement) => {
     list = element;
     // Whatever moves the bottom keeps it in view: new output, an answer
@@ -553,14 +564,14 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
             setWaiting(locator);
             return;
           }
-          if (content.views[sessionId]?.start && !failed()) {
+          if (content.views[sessionId]?.start && !blocked()) {
             if (locating !== locator) {
               locating = locator;
               void seek(locator, saved.page, () => resume === saved).then((found) => {
                 locating = undefined;
                 if (resume !== saved || !resize) return;
                 if (!found) {
-                  if (failed() === "seek") retryAnchor = saved;
+                  if (blocked() === "seek") retryAnchor = saved;
                   resume = undefined;
                   pinned = true;
                   setAway(false);
@@ -639,5 +650,5 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
 
   return { turns: source.prompts, activeAgents: source.activeAgents, item, shown, parts: () => page().parts, attached, lastReply, away, watch, onScroll, preserve,
     hold: () => (pinned = false), toEnd, bring, toTurn, position, facts: source.facts, answer: source.answer,
-    children: source.children, toolActivity: source.toolActivity, earlier, later, more, pending, failed, seek, retry };
+    children: source.children, toolActivity: source.toolActivity, earlier, later, more, pending, blocked, manual, seek, retry };
 }

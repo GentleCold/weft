@@ -499,6 +499,54 @@ test("delayed stash writes cannot clear a new edit, a remote draft or a conflict
   assert.equal(next(), false);
 });
 
+test("empty completions do not split steps or take the last answer's usage", async (t) => {
+  const { receive } = await fixture(t, 125);
+  const { createTranscript } = await vite.ssrLoadModule("/src/state/transcript.ts");
+  const { stepRuns } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const timeline = createRoot((dispose) => {
+    t.after(dispose);
+    return createTranscript("a", () => undefined);
+  });
+  let seq = 126;
+  const put = (ord, body, fields) => receive({ type: "upsert", items: [
+    { id: ord === 125 ? "turn" : String(ord), ord, seq: ++seq, body, ...fields },
+  ] });
+  const reply = (text, done = true) => ({ kind: "agent", text, done });
+  const thought = { kind: "thought", text: "**Checking**", done: true };
+  const page = () => timeline.page(125, 200);
+  const shown = () => page().items.map((row) => row.ord);
+  put(125, { kind: "user", text: "Test", attachments: [], stats: { usage: { input: 17 } } });
+  put(126, thought);
+  put(127, reply("", false));
+  assert.deepEqual(shown(), [125, 126, 127]);
+  put(127, reply(""));
+  put(128, { kind: "tool", tool: "search", status: "done", label: "", diffs: [] });
+  put(129, reply(" \n\t"));
+  put(130, thought);
+  put(131, reply("Ready"));
+  for (let ord = 132; ord < 163; ord++) put(ord, reply(""));
+  const { items, parts } = page();
+  const run = stepRuns(items, parts).get(126);
+  assert.deepEqual(run.positions, [126, 130]);
+  assert.deepEqual(run.tools, [["search", 1]]);
+  assert.equal(timeline.position("127"), 127);
+  assert.equal(timeline.facts(131).stats.usage.input, 17);
+  assert.equal(timeline.boundary(125, 162), 125);
+  assert.deepEqual(shown().filter(ord => timeline.item(ord).body.kind === "agent"), [131]);
+  put(162, reply(""), { source_bytes: 200000 });
+  assert.equal(shown().at(-1), 162);
+  assert.equal(timeline.facts(162).stats.usage.input, 17);
+});
+
+test("thought headings hide paired Markdown marks without stripping literal operators", async () => {
+  const { briefOf, thoughtTitle } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  assert.equal(thoughtTitle("\n**Checking**\r\n\r\nDetails"), "Checking");
+  assert.equal(briefOf({ body: { kind: "thought", text: "## __测试__\n正文" } }), "测试");
+  for (const line of ["x ** y", "**unfinished", "**a** and **b**", "##tag", "** a **", "****"]) {
+    assert.equal(thoughtTitle(line), line);
+  }
+});
+
 test("steps join across blocks but progress and steering start a new group", async () => {
   const { StepIndex, stepRuns } = await vite.ssrLoadModule("/src/lib/steps.ts");
   const index = new StepIndex(), ords = new Map(), rows = [];
@@ -909,6 +957,171 @@ test("resuming a long edit list stays bounded and does not include older turns",
   assert(!edits.stale());
 });
 
+async function pageFixture(t) {
+  const { createPage } = await vite.ssrLoadModule("/src/views/page.ts");
+  const page = createRoot((dispose) => {
+    t.after(dispose);
+    return createPage("a", () => {});
+  });
+  flush();
+  let resize;
+  const frames = new Set();
+  const mocks = {
+    ResizeObserver: class {
+      constructor(callback) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    CSS: { escape: String },
+    requestAnimationFrame(callback) { frames.add(callback); return callback; },
+    cancelAnimationFrame(callback) { frames.delete(callback); },
+  };
+  for (const [key, value] of Object.entries(mocks)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => saved ? Object.defineProperty(globalThis, key, saved) : delete globalThis[key]);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  document.documentElement = { hasAttribute: () => false };
+  t.after(() => { delete document.documentElement; });
+  return { page, resize: () => resize(), frame() {
+    const callbacks = [...frames];
+    frames.clear();
+    for (const callback of callbacks) callback();
+    flush();
+  } };
+}
+
+async function detachedPage(t) {
+  const { link, sent, target, receive } = await fixture(t, 100);
+  preloadRecent(() => target);
+  const { page, resize, frame } = await pageFixture(t);
+  const list = Object.assign(new EventTarget(), {
+    isConnected: true, clientHeight: 500, scrollHeight: 600, scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelectorAll: () => [],
+    querySelector: () => ({ getBoundingClientRect: () => ({ top: 112 }) }),
+    scrollTo({ top }) { this.scrollTop = top; },
+  });
+  const stop = page.watch(list);
+  const answer = async (cursor, items) => {
+    await tick();
+    const request = sent.findLast((m) => m.query?.kind === "history");
+    assert.deepEqual(request.query.cursor, cursor);
+    link.onMessage({ type: "response", request_id: request.request_id,
+      reply: { kind: "history", items, len: 101, through: 101 } });
+    await tick();
+    flush();
+  };
+  const seeking = page.seek("q51");
+  await answer({ around: "q51" }, [50, 51].map((ord) => ({
+    ord, seq: ord + 1, id: "q" + ord, body: { kind: "user", text: "question", attachments: [] },
+  })));
+  assert(await seeking);
+  resize();
+  frame();
+  return { page, frame, list, answer, link, receive, stop() { page.toEnd(); stop(); } };
+}
+
+for (const travel of [false, true]) {
+  test("history continues after " + (travel ? "a smooth turn jump" : "an earlier page fails"), async (t) => {
+    const { page, list, frame, answer, stop } = await detachedPage(t);
+    try {
+      if (travel) {
+        await page.toTurn(51);
+        frame();
+        assert.equal(list.scrollTop, 100);
+        assert.equal(page.pending(), undefined);
+        list.dispatchEvent(new Event("scrollend"));
+      } else {
+        const loading = page.more("up", true);
+        await answer({ before: 50 }, []);
+        await loading;
+        assert.equal(page.blocked(), "up");
+        frame();
+        list.scrollTop = 100;
+        page.onScroll();
+      }
+      frame();
+      await answer({ from: 52 }, []);
+      assert.equal(page.blocked(), "down");
+      frame();
+      assert.equal(page.pending(), undefined);
+    } finally {
+      stop();
+    }
+  });
+}
+
+test("an unchanged reconnect resumes reading at the bottom of a detached page", async (t) => {
+  const { page, list, frame, answer, link, receive, stop } = await detachedPage(t);
+  try {
+    link.onStatus("connecting");
+    flush();
+    link.onStatus("online");
+    await tick();
+    flush();
+    frame();
+    list.scrollTop = 100;
+    page.onScroll();
+    flush();
+    frame();
+    assert.equal(page.pending(), undefined);
+    receive({ type: "opened", window: { start: 100, through: 101, unchanged: 101 }, len: 101, items: [] });
+    frame();
+    await answer({ from: 52 }, [{ id: "q52", ord: 52, seq: 53,
+      body: { kind: "user", text: "continued", attachments: [] } }]);
+    assert.equal(page.position("q52"), 52);
+  } finally {
+    stop();
+  }
+});
+
+test("scrolling after a failed jump keeps the target available for retry", async (t) => {
+  const { page, list, frame, answer, stop } = await detachedPage(t);
+  try {
+    const jump = page.toTurn(12);
+    await answer({ from: 12 }, []);
+    await jump;
+    list.scrollTop = 100;
+    page.onScroll();
+    flush();
+    frame();
+    assert.equal(page.blocked(), "seek");
+    assert.equal(page.pending(), undefined);
+    page.retry();
+    flush();
+    assert.equal(page.pending(), "seek");
+    await answer({ from: 12 }, []);
+  } finally {
+    stop();
+  }
+});
+
+test("automatic paging through empty completions keeps the visible prompt in memory", async (t) => {
+  const { page, list, frame, answer, stop } = await detachedPage(t);
+  const hidden = (ord) => ({ ord, seq: ord + 1, id: "hidden" + ord, body: { kind: "agent", done: true, text: "" } });
+  try {
+    list.querySelectorAll = () => [{ dataset: { id: "q50" },
+      getBoundingClientRect: () => ({ top: 0, bottom: 200, height: 200 }) }];
+    list.querySelector = () => list.querySelectorAll()[0];
+    list.scrollTop = 100;
+    page.onScroll();
+    for (let ord = 52; ord <= 59; ord++) {
+      await answer({ from: ord }, [hidden(ord)]);
+      frame();
+    }
+    assert.equal(page.position("q50"), 50);
+    assert.equal(page.pending(), undefined);
+    assert(page.manual("down"));
+    const next = page.more("down", true);
+    await answer({ from: 59 }, [hidden(59)]);
+    await next;
+    assert.equal(page.position("hidden59"), 59);
+  } finally {
+    stop();
+  }
+});
+
 test("scrolling holds the visible row and returning to the end never rewinds a long reply", async (t) => {
   const { receive } = await fixture(t);
   receive({ type: "attention", state: "running", usage: {}, turn: "turn", run_id: "run" });
@@ -918,30 +1131,7 @@ test("scrolling holds the visible row and returning to the end never rewinds a l
       : { kind: "agent", text: "answer", done: true },
   }));
   receive({ type: "upsert", items: rows });
-  const { createPage } = await vite.ssrLoadModule("/src/views/page.ts");
-  const page = createRoot((dispose) => {
-    t.after(dispose);
-    return createPage("a", () => {});
-  });
-  flush();
-  let resize;
-  const mocks = {
-    ResizeObserver: class {
-      constructor(callback) { resize = callback; }
-      observe() {}
-      disconnect() {}
-    },
-    CSS: { escape: String },
-    requestAnimationFrame: () => 1,
-    cancelAnimationFrame() {},
-  };
-  for (const [key, value] of Object.entries(mocks)) {
-    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
-    t.after(() => saved ? Object.defineProperty(globalThis, key, saved) : delete globalThis[key]);
-    Object.defineProperty(globalThis, key, { configurable: true, value });
-  }
-  document.documentElement = { hasAttribute: () => false };
-  t.after(() => { delete document.documentElement; });
+  const { page, resize } = await pageFixture(t);
   const first = page.shown()[0].ord;
   let top = 0;
   let growth = 0;

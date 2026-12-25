@@ -93,7 +93,10 @@ reads JSON from its usage command. Unknown windows stay unknown.
 No prompt, provider fallback or thread is involved.
 
 Registration advertises harnesses without creating directories or projects.
-An explicitly chosen general project still supplies the default for remote execution.
+Every project is an ordinary directory. Require a target project for remote
+execution. Ignore the retired default flag when reading a catalog or backup.
+Keep a false flag only in stored Hub rows for Worker rollback. Existing
+project IDs, names, directories and thread bindings stay intact.
 A thread has a stable ID. Each installed harness has a machine-local identity.
 A thread chooses its own native account or provider ID, model, reasoning effort
 and directory. Agent-created threads always start empty. A manual client fork preserves the source settings.

@@ -373,7 +373,7 @@ machine. Use an absolute path or a path starting with `~/`. Weft creates
 missing directories and defaults to the final directory name. The command
 returns `id`, `name` and `cwd`. Pass the ID to `weft create --project` to
 start a thread there. Retry the same path if confirmation is interrupted.
-An existing project keeps its name and the default directory stays put.
+An existing project keeps its name and directory.
 Both the Worker and daemon must support project registration.
 
 By default `weft send` inserts a message. Weft tries native guidance,
@@ -435,7 +435,6 @@ in the source thread on desktop or mobile.
 ```sh
 weft machines
 weft projects --machine Birch
-weft exec Birch -- pwd
 weft exec Birch --project Workshop -- git status --short
 weft create --machine Birch --project Workshop --title 'Check build'
 ```
@@ -443,8 +442,8 @@ weft create --machine Birch --project Workshop --title 'Check build'
 Use a name or ID. If names collide, use the ID from the listing. Include
 `--turn` before the subcommand only when Weft supplies it for this prompt.
 Machine discovery includes offline peers. Project listings and thread
-creation run directly on eligible paired machines. Either specify `--project` or set
-a general directory on the target first. Arguments after `--` are separate values.
+creation run directly on eligible paired machines. Specify `--project` for
+each remote command. Arguments after `--` are separate values.
 To use shell syntax, explicitly invoke the destination shell.
 
 - `weft exec` runs directly between paired, non-isolated machines with

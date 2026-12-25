@@ -5,7 +5,6 @@ import type { JSX } from "@solidjs/web";
 
 import { reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
-import { projectName } from "../lib/names";
 import { baseName } from "../lib/paths";
 import type { DirEntry, Project } from "../proto";
 import { removeConfig, hub, saveProject, targetOfMachine } from "../state/hub";
@@ -51,7 +50,6 @@ export function ProjectDialog(props: {
   };
   const [moving, setMoving] = createSignal(copying);
 
-  const [general, setGeneral] = createSignal(false);
   const [name, setName] = createSignal(start.name);
   const [machineId, setMachineId] = createSignal(copying ? untrack(firstTarget) : start.machineId);
   const [cwd, setCwd] = createSignal(copying ? newPath() : start.cwd);
@@ -60,7 +58,7 @@ export function ProjectDialog(props: {
     const list = hub.projects.filter((p) => p.machine_id === machine);
     const named = list.filter((p) => p.name === start.name);
     if (!list.length) return machine ? "new" : "";
-    return named.length === 1 ? named[0].id : list.find((p) => p.general)?.id ?? "";
+    return named.length === 1 ? named[0].id : "";
   };
   // A newly registered project must not change the target under an open preview.
   const [targetId, setChoice] = createSignal(copying ? untrack(() => preferred(machineId())) : "new");
@@ -129,7 +127,7 @@ export function ProjectDialog(props: {
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
     if (disabled()) return;
-    const project = { make_general: general(), id: start.id, name: name().trim(), machine_id: machineId(), cwd: cwd().trim() };
+    const project = { id: start.id, name: name().trim(), machine_id: machineId(), cwd: cwd().trim() };
     const pairing = hub.pairing;
     setProblem("");
     setSaving(true);
@@ -177,7 +175,7 @@ export function ProjectDialog(props: {
           <Show when={copying && machineId()}>
             <Field label={t.project.targetProject} hint={projectHint()}>
               <Select value={targetId()} options={[
-                ...projects().map((p) => ({ value: p.id, label: projectName(p), note: p.cwd })),
+                ...projects().map((p) => ({ value: p.id, label: p.name, note: p.cwd })),
                 { value: "new", label: t.project.withFolder, icon: "folder" },
               ]} onChange={setChoice} placeholder={t.project.targetProject} />
               <Show when={existing()}>{(project) => <code>{project().cwd}</code>}</Show>
@@ -217,11 +215,6 @@ export function ProjectDialog(props: {
               onInput={(event) => setName(event.currentTarget.value)}
             />
           </Field>
-          <label>
-            <input type="checkbox" disabled={saving() || props.project?.general}
-              checked={props.project?.general || general()} onChange={(e) => setGeneral(e.currentTarget.checked)} />
-            {t.project.useGeneral}
-          </label>
           <Show when={problem()}><p class="problem" role="alert">{problem()}</p></Show>
           <Show when={editing && destinations().length > 0}>
             <Button disabled={saving()} onClick={enter}>{t.project.migrate}</Button>

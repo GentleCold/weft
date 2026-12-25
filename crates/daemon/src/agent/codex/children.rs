@@ -96,6 +96,7 @@ impl Adapter {
             for id in &ids {
                 self.asked.remove(id);
                 self.pending.remove(id);
+                self.replies.remove(id);
             }
             self.emit(AgentEvent::CloseItems(ids.into_iter().collect()));
         }

@@ -293,7 +293,6 @@
   gap: 7px;
 }
 .project-name { font-weight: 650; }
-.project-fold small { font-size: 11px; color: var(--muted); white-space: nowrap; }
 .project-grip {
   border: 0;
   background: transparent;
@@ -783,7 +782,7 @@
 }
 .side.rail { container: rail / inline-size; }
 @container rail (width < 75px) {
-  .directory :is(.row-title, .project-name, .machine-name, .project-fold small, .side-head > :not(.not-narrow),
+  .directory :is(.row-title, .project-name, .machine-name, .side-head > :not(.not-narrow),
     .empty-directory, .row-elbow, .side-tools .icon-btn span, .project-fold .icon-chevron) { visibility: hidden; }
   .directory .project .row { width: 34px; }
   .directory .project .row-main { padding-left: 9px; }

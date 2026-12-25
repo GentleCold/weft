@@ -839,9 +839,7 @@ async function request<K extends HubToClient["type"]>(
 }
 
 export function emptyMachines() {
-  const used = new Set(raw.sessions.map((s) => s.project_id));
-  const occupied = new Set([...raw.presets.filter((p) => p.env_id),
-    ...raw.projects.filter((p) => !p.general || used.has(p.id))].map((one) => one.machine_id));
+  const occupied = new Set([...raw.presets.filter((p) => p.env_id), ...raw.projects].map((one) => one.machine_id));
   return raw.machines.filter((m) => m.online && !!m.endpoint && !occupied.has(m.id));
 }
 
@@ -864,8 +862,8 @@ export function portableSpaces() {
       machine_id, order: machine.project_order,
       pin_order: orderedPins(pins, owned, [machine]).map((s) => s.id),
       // Keep transient catalog fields out of the portable project format.
-      projects: owned.map(({ id, name, general, cwd, created_at }) =>
-        ({ id, name, general, machine_id, cwd, created_at })),
+      projects: owned.map(({ id, name, cwd, created_at }) =>
+        ({ id, name, machine_id, cwd, created_at })),
       presets: agents,
       sessions: threads.map(({ notice_seq: _, question_seq: _question, ...s }) => ({ ...s, title: s.named ? s.title : "" })),
     };

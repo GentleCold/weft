@@ -71,8 +71,8 @@ before changing a boundary. Document changes to these rules first.
   Accept whole-thread references only. Expose ordered native session IDs to agents.
   Bind cross-machine links to
   both live revisions and a blinded scope. A live main turn can register
-  a project directory on its own machine. Preserve existing names and the
-  general project. Let a live agent create independent threads in registered
+  a project directory on its own machine. Preserve existing names. Require an explicit
+  project for remote execution. Let a live agent create independent threads in registered
   projects and schedule timed or event-driven wakes. Keep
   the subscription and its instruction on the receiving daemon.
   Active main turns may run commands directly between paired, non-isolated

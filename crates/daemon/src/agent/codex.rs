@@ -58,6 +58,7 @@ struct Adapter {
     /// Codex may run many native turns for one explicit goal.
     goal: Option<Goal>,
     thoughts: HashMap<String, Thought>,
+    replies: HashMap<String, Reply>,
     children: HashMap<String, Child>,
     stopping: HashSet<u64>,
     activities: Activities,
@@ -83,6 +84,66 @@ struct Adapter {
 enum Thought {
     Streaming,
     Finished,
+}
+
+// A tool-only step can start and finish an empty message. Wait for prose
+// before placing a row, preserving indentation across the first deltas.
+enum Reply {
+    Waiting(String),
+    Streaming,
+}
+
+impl Reply {
+    fn item(
+        replies: &mut HashMap<String, Self>,
+        id: String,
+        text: String,
+        done: bool,
+        parent: Option<&str>,
+    ) -> Option<AgentEvent> {
+        if done {
+            let previous = replies.remove(&id);
+            // A blank completion must not erase text already delivered.
+            if text.trim().is_empty() {
+                return matches!(previous, Some(Self::Streaming)).then(|| AgentEvent::finished(id));
+            }
+        } else if text.trim().is_empty() {
+            replies.entry(id).or_insert(Self::Waiting(text));
+            return None;
+        } else {
+            replies.insert(id.clone(), Self::Streaming);
+        }
+        Some(AgentEvent::placed(
+            id,
+            ItemBody::Agent { text, done },
+            parent,
+        ))
+    }
+
+    fn delta(&mut self, id: String, text: &str, parent: Option<&str>) -> Option<AgentEvent> {
+        if text.is_empty() {
+            return None;
+        }
+        match self {
+            Self::Waiting(prefix) => {
+                prefix.push_str(text);
+                if text.trim().is_empty() {
+                    return None;
+                }
+                let text = std::mem::take(prefix);
+                *self = Self::Streaming;
+                Some(AgentEvent::placed(
+                    id,
+                    ItemBody::Agent { text, done: false },
+                    parent,
+                ))
+            }
+            Self::Streaming => Some(AgentEvent::Append {
+                id,
+                text: text.to_owned(),
+            }),
+        }
+    }
 }
 
 pub enum Control {
@@ -291,6 +352,7 @@ pub async fn run(
         interrupted_turn: None,
         goal: None,
         thoughts: HashMap::new(),
+        replies: HashMap::new(),
         children: HashMap::new(),
         stopping: HashSet::new(),
         activities: Activities::default(),
@@ -516,6 +578,7 @@ impl Adapter {
             .collect();
         self.asked.retain(|id, _| continuing.contains(id));
         self.pending.retain(|id, _| continuing.contains(id));
+        self.replies.retain(|id, _| continuing.contains(id));
         let outcome = self.outcome.take().unwrap_or(Outcome::Completed);
         let end = AgentEvent::TurnEnd {
             outcome: error.map_or(outcome, Outcome::Failed),
@@ -889,14 +952,11 @@ impl Adapter {
             if let Some(parent) = self.owner(thread).cloned() {
                 if reasoning {
                     self.reasoning(method, params, Some((thread, &parent)));
-                } else if matches!(method, "item/agentMessage/delta") {
+                } else if matches!(method, "item/agentMessage/delta" | "item/plan/delta") {
                     if let (Some(id), Some(text)) =
                         (params["itemId"].as_str(), params["delta"].as_str())
                     {
-                        self.emit(AgentEvent::Append {
-                            id: self.child_id(thread, params["turnId"].as_str(), id),
-                            text: text.to_string(),
-                        });
+                        self.reply_delta(self.child_id(thread, turn, id), text, Some(&parent));
                     }
                 } else if matches!(method, "item/started" | "item/completed") {
                     self.item(
@@ -987,8 +1047,14 @@ impl Adapter {
             }
             "item/started" => self.item(&params["item"], false, None, params["turnId"].as_str()),
             "item/completed" => self.item(&params["item"], true, None, params["turnId"].as_str()),
-            "item/agentMessage/delta" if self.review => self.append("review", delta),
-            "item/agentMessage/delta" | "item/plan/delta" => self.append(item_id, delta),
+            "item/agentMessage/delta" | "item/plan/delta" => {
+                let raw = if self.review && method == "item/agentMessage/delta" {
+                    "review"
+                } else {
+                    item_id
+                };
+                self.reply_delta(self.item_id(raw), delta, None);
+            }
             "turn/plan/updated" => {
                 let steps = plan_steps(&params["plan"], "step");
                 self.emit(AgentEvent::Upsert {
@@ -1253,31 +1319,42 @@ impl Adapter {
             return;
         };
         if let Some((thread, parent)) = nested {
-            if id != parent {
-                if let Some(child) = self.children.get_mut(thread) {
-                    if !done || self.asked.contains_key(&id) {
-                        child.open.insert(id.clone());
-                    } else {
-                        child.open.remove(&id);
-                    }
+            if id == parent {
+                return;
+            }
+            if let Some(child) = self.children.get_mut(thread) {
+                if !done || self.asked.contains_key(&id) {
+                    child.open.insert(id.clone());
+                } else {
+                    child.open.remove(&id);
                 }
-                self.emit(AgentEvent::Inside {
-                    parent: parent.to_string(),
-                    id,
-                    body,
-                });
             }
-        } else if matches!(body, ItemBody::Agent { done: true, .. }) {
-            self.emit(AgentEvent::Upsert {
-                id: id.clone(),
-                body,
-            });
-            self.context.reply(&self.events, id);
+        } else if matches!(body, ItemBody::Compaction { .. } | ItemBody::Tool { .. }) {
+            self.context.finish(&self.events);
+        }
+        let parent = nested.map(|(_, parent)| parent);
+        if let ItemBody::Agent { text, done } = body {
+            let Some(event) = Reply::item(&mut self.replies, id.clone(), text, done, parent) else {
+                return;
+            };
+            self.emit(event);
+            if done && parent.is_none() {
+                self.context.reply(&self.events, id);
+            }
         } else {
-            if matches!(body, ItemBody::Compaction { .. } | ItemBody::Tool { .. }) {
-                self.context.finish(&self.events);
+            // An asynchronous question can start as an empty agent message.
+            if matches!(body, ItemBody::Question { .. }) {
+                self.replies.remove(&id);
             }
-            self.emit(AgentEvent::Upsert { id, body });
+            self.emit(AgentEvent::placed(id, body, parent));
+        }
+    }
+
+    fn reply_delta(&mut self, id: String, text: &str, parent: Option<&str>) {
+        if let Some(reply) = self.replies.get_mut(&id) {
+            if let Some(event) = reply.delta(id, text, parent) {
+                self.emit(event);
+            }
         }
     }
 
@@ -1591,6 +1668,58 @@ fn command_text(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_messages_never_create_replies_or_overwrite_streamed_text() {
+        let mut replies = HashMap::new();
+        let item = |replies: &mut HashMap<_, _>, text: &str, done| {
+            Reply::item(replies, "r".into(), text.into(), done, None)
+        };
+        assert!(item(&mut replies, "", true).is_none());
+        assert!(item(&mut replies, "", false).is_none());
+        let message = replies.get_mut("r").unwrap();
+        assert!(message.delta("r".into(), " \n", None).is_none());
+        assert!(item(&mut replies, " \n", true).is_none());
+        assert!(replies.is_empty());
+
+        assert!(item(&mut replies, "", false).is_none());
+        let message = replies.get_mut("r").unwrap();
+        assert!(message.delta("r".into(), "    ", None).is_none());
+        let Some(AgentEvent::Upsert { mut body, .. }) = message.delta("r".into(), "code", None)
+        else {
+            panic!("missing first text");
+        };
+        let Some(AgentEvent::Append { text, .. }) = message.delta("r".into(), " block", None)
+        else {
+            panic!("missing continuation");
+        };
+        assert!(body.append(&text));
+        let Some(AgentEvent::Update { apply, .. }) = item(&mut replies, "", true) else {
+            panic!("missing completion");
+        };
+        apply(&mut body);
+        assert!(matches!(body, ItemBody::Agent { text, done: true } if text == "    code block"));
+        assert!(replies.is_empty());
+    }
+
+    #[test]
+    fn nested_replies_keep_their_parent_and_accept_final_corrections() {
+        let mut replies = HashMap::new();
+        let parent = Some("call");
+        assert!(Reply::item(&mut replies, "r".into(), "".into(), false, parent).is_none());
+        let message = replies.get_mut("r").unwrap();
+        assert!(matches!(
+            message.delta("r".into(), "draft", parent),
+            Some(AgentEvent::Inside { parent, body: ItemBody::Agent { text, done: false }, .. })
+                if parent == "call" && text == "draft"
+        ));
+        assert!(matches!(
+            Reply::item(&mut replies, "r".into(), "final".into(), true, parent),
+            Some(AgentEvent::Inside { parent, body: ItemBody::Agent { text, done: true }, .. })
+                if parent == "call" && text == "final"
+        ));
+        assert!(replies.is_empty());
+    }
 
     #[test]
     fn silent_completion_is_unexpected_for_prompts_and_delayed_answers() {

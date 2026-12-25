@@ -3,7 +3,6 @@ import { createMemo, createSignal, untrack } from "solid-js";
 
 import { branchLabel, clockTime } from "../lib/format";
 import { byId } from "../lib/list";
-import { projectName } from "../lib/names";
 import type { IconName } from "../lib/icons";
 import type { Machine, Session } from "../proto";
 import { t } from "../strings";
@@ -104,7 +103,7 @@ function caption(thread: Session, qualified = false) {
   let title = thread.title || t.side.untitled;
   if (qualified) {
     const project = byId(hub.projects, thread.project_id);
-    title = [machine(thread.id)?.name, project && projectName(project), title].filter(Boolean).join(" / ");
+    title = [machine(thread.id)?.name, project?.name, title].filter(Boolean).join(" / ");
   }
   const tag = qualifiers().get(thread.id);
   // The picker and inline chips elide on the right, especially on phones.
@@ -183,7 +182,7 @@ export function referenceChoices(id: string, input: () => string | undefined) {
     const machines = new Map(hub.machines.filter((m) => m.endpoint &&
       (m.id === owner.id || !m.endpoint.isolated && m.online && owner.online)).map((m) => [m.id, m.name]));
     const places = new Map(hub.projects.filter((p) => machines.has(p.machine_id))
-      .map((p) => [p.id, { machine: p.machine_id, note: machines.get(p.machine_id) + " / " + projectName(p) }]));
+      .map((p) => [p.id, { machine: p.machine_id, note: machines.get(p.machine_id) + " / " + p.name }]));
     const sessions = hub.sessions;
     const presets = new Map(hub.presets.map(p => [p.id, p]));
     const peers = hub.machines.flatMap((target) => {

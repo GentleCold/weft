@@ -145,6 +145,8 @@ fn local_and_remote_proposals_require_explicit_argument_boundaries() {
         "current",
         "exec",
         "machine",
+        "--project",
+        "Workshop",
         "--",
         "tool",
         "a b",
@@ -154,14 +156,16 @@ fn local_and_remote_proposals_require_explicit_argument_boundaries() {
     .unwrap();
     let Some(Command::Workspace {
         turn,
-        command: reader::Command::Propose(reader::Action::Exec { argv, .. }),
+        command: reader::Command::Propose(reader::Action::Exec { project, argv, .. }),
     }) = cli.command
     else {
         panic!()
     };
     assert_eq!(turn.as_deref(), Some("current"));
     assert_eq!(argv, ["tool", "a b", "--turn", "unchanged"]);
-    assert!(parse(&["exec", "machine", "tool"]).is_err());
+    assert_eq!(project, "Workshop");
+    assert!(parse(&["exec", "machine", "--", "tool"]).is_err());
+    assert!(parse(&["exec", "machine", "--project", "Workshop", "tool"]).is_err());
     assert!(parse(&["machines"]).is_ok());
     assert!(parse(&["switch"]).is_err());
     assert!(parse(&["switch", "--project", "Demo", "--list"]).is_ok());

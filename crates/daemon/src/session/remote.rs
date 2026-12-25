@@ -117,7 +117,7 @@ impl Session {
                     argv,
                 } => {
                     payload.argv = argv;
-                    (RemoteKind::Exec, machine, project, None)
+                    (RemoteKind::Exec, machine, Some(project), None)
                 }
                 Action::Create {
                     machine: Some(machine),

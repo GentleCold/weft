@@ -7,7 +7,7 @@ import { planTask } from "../lib/slash";
 import { lowerBound } from "../lib/list";
 import { sourceHtml } from "../lib/source";
 import {
-  briefOf, firstStep, needsReply, type ChildPage, type Run, STEP_PAGE, type StepPage, type ToolActivity,
+  briefOf, firstStep, needsReply, thoughtTitle, type ChildPage, type Run, STEP_PAGE, type StepPage, type ToolActivity,
 } from "../lib/steps";
 import type { Attachment, ItemBody, MessageRoute } from "../proto";
 import { sessionOf } from "../state/hub";
@@ -441,7 +441,7 @@ function Fold(props: {
 /** A thought. Closed, it reads as its own first line: that says more than
  *  the word "thought" does. */
 function Thought(props: { sessionId: string; id: string; body: Body<"thought"> }): JSX.Element {
-  const brief = () => (props.body.done ? props.body.text.trim().split("\n", 1)[0] : "");
+  const brief = createMemo(() => props.body.done ? thoughtTitle(props.body.text) : "");
   return (
     <Fold sessionId={props.sessionId} id={props.id}
       class="thought"
@@ -456,7 +456,7 @@ function Thought(props: { sessionId: string; id: string; body: Body<"thought"> }
         </>
       }
     >
-      <p class="thought-text">{props.body.text}</p>
+      <p class="thought-text">{brief() ? props.body.text.replace(/\S[^\r\n]*/, brief) : props.body.text}</p>
     </Fold>
   );
 }

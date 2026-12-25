@@ -121,7 +121,7 @@ function catalog(emit = () => {}) {
   const hub = new Catalog(vault, emit, () => {});
   const machine = "a".repeat(32), project = "b".repeat(32), preset = "c".repeat(32), id = "d".repeat(32);
   hub.machines.set(machine, { id: machine, endpoint: {}, clis: ["codex", "claude"], online: true, purged: [] });
-  hub.projects.set(project, { id: project, machine_id: machine, cwd: "/example" });
+  hub.projects.set(project, { id: project, machine_id: machine, cwd: "/example", name: "Example" });
   hub.presets.set(preset, { id: preset, machine_id: machine, cli: "codex" });
   const parent = { id, project_id: project, preset_id: preset, run_id: id, avatar: 0, worktree: null,
     model: "sample", effort: "medium", cwd: "/example", state: "idle", archived: null };
@@ -311,12 +311,11 @@ test("Antigravity effort overrides stay with the thread and can return to the mo
   assert.equal(hub.sessions.get(parent.id).effort, null);
 });
 
-test("a live machine adds a project once, preserving the default, existing names and other machines", async () => {
+test("a live machine adds a project once, preserving existing names and other machines", async () => {
   const { hub, machine, project, parent, vault } = catalog();
   const source = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
   const request = { type: "register_project", source, cwd: "/examples/new", name: "Workshop",
     make_general: true, id: project, machine_id: "b".repeat(32) };
-  hub.projects.get(project).general = true;
   for (const bad of [{ archive_seen: 1 }, { run_id: "f".repeat(32) }]) {
     await assert.rejects(hub.registerProject(machine, { ...request, source: { ...source, ...bad } }));
   }
@@ -334,17 +333,18 @@ test("a live machine adds a project once, preserving the default, existing names
   await hub.registerProject(machine, request);
   await hub.registerProject(machine, { ...request, name: "Ignored" });
   assert.equal(hub.projects.size, 2);
-  assert.equal(hub.projects.get(project).general, true);
+  assert.equal(hub.projects.get(project).name, "Example");
   const added = [...hub.projects.values()].find(p => p.cwd === request.cwd);
   assert.equal(added.name, "Workshop");
   assert.equal(added.machine_id, machine);
-  assert.equal(added.general, false);
+  assert.equal("general" in added, false);
   const config = hub.config(hub.machines.get(machine), []);
   assert.equal(config.project_registration, true);
   assert.ok(config.projects.some(p => p.id === added.id));
   const changed = await hub.update({ type: "save_project", request_id: "rename",
-    project: { ...added, name: "Renamed", make_general: false } });
+    project: { ...added, name: "Renamed", make_general: true } });
   assert.equal(changed, machine);
+  assert.equal("general" in hub.projects.get(added.id), false);
   await hub.registerProject(machine, request);
   assert.equal(hub.config(hub.machines.get(changed), []).projects.find(p => p.id === added.id).name, "Renamed");
 });
@@ -544,6 +544,7 @@ test("loading never merges harnesses, rewrites bindings or publishes an unsuppor
   const index = create();
   await index.load();
   assert.deepEqual([...index.presets.keys()], [preset, other]);
+  assert.deepEqual(index.projects.get(project), hub.projects.get(project));
   assert.equal(index.sessions.get(parent.id).preset_id, other);
   assert.equal(index.sessions.get(parent.id).provider_id, provider_id);
   for (const binding of [{ native_auth: true }, { provider_id }]) {
@@ -666,7 +667,7 @@ test("registration and reconnect leave an empty project list empty", async () =>
   await hub.register(id, "public", hello);
   assert.deepEqual(projects(), []);
   assert([...hub.presets.values()].some(p => p.machine_id === id));
-  const manual = { id: "8".repeat(32), machine_id: id, cwd: hello.workspace, name: "Manual", general: false };
+  const manual = { id: "8".repeat(32), machine_id: id, cwd: hello.workspace, name: "Manual" };
   hub.projects.set(manual.id, manual);
   await hub.register(id, "public", hello);
   assert.deepEqual(projects(), [manual]);
