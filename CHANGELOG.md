@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.36 - 2026-12-25
+
+### Fixes
+
+- **chat**: Group Codex activity, simplify navigation and retire default projects
+
 ## 0.1.35 - 2026-12-24
 
 ### Features
