@@ -991,36 +991,41 @@ async function pageFixture(t) {
   } };
 }
 
+async function detachedPage(t) {
+  const { link, sent, target } = await fixture(t, 100);
+  preloadRecent(() => target);
+  const { page, resize, frame } = await pageFixture(t);
+  const list = Object.assign(new EventTarget(), {
+    isConnected: true, clientHeight: 500, scrollHeight: 600, scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelectorAll: () => [],
+    querySelector: () => ({ getBoundingClientRect: () => ({ top: 112 }) }),
+    scrollTo({ top }) { this.scrollTop = top; },
+  });
+  const stop = page.watch(list);
+  const answer = async (cursor, items) => {
+    await tick();
+    const request = sent.findLast((m) => m.query?.kind === "history");
+    assert.deepEqual(request.query.cursor, cursor);
+    link.onMessage({ type: "response", request_id: request.request_id,
+      reply: { kind: "history", items, len: 101, through: 101 } });
+    await tick();
+    flush();
+  };
+  const seeking = page.seek("q51");
+  await answer({ around: "q51" }, [50, 51].map((ord) => ({
+    ord, seq: ord + 1, id: "q" + ord, body: { kind: "user", text: "question", attachments: [] },
+  })));
+  assert(await seeking);
+  resize();
+  frame();
+  return { page, frame, list, answer, stop() { page.toEnd(); stop(); } };
+}
+
 for (const travel of [false, true]) {
   test("history continues after " + (travel ? "a smooth turn jump" : "an earlier page fails"), async (t) => {
-    const { link, sent, target } = await fixture(t, 100);
-    preloadRecent(() => target);
-    const { page, resize, frame } = await pageFixture(t);
-    const list = Object.assign(new EventTarget(), {
-      isConnected: true, clientHeight: 500, scrollHeight: 600, scrollTop: 0,
-      getBoundingClientRect: () => ({ top: 0 }),
-      querySelectorAll: () => [],
-      querySelector: () => ({ getBoundingClientRect: () => ({ top: 112 }) }),
-      scrollTo({ top }) { this.scrollTop = top; },
-    });
-    const stop = page.watch(list);
-    const answer = async (cursor, items) => {
-      await tick();
-      const request = sent.findLast((m) => m.query?.kind === "history");
-      assert.deepEqual(request.query.cursor, cursor);
-      link.onMessage({ type: "response", request_id: request.request_id,
-        reply: { kind: "history", items, len: 101, through: 101 } });
-      await tick();
-      flush();
-    };
+    const { page, list, frame, answer, stop } = await detachedPage(t);
     try {
-      const seeking = page.seek("q51");
-      await answer({ around: "q51" }, [50, 51].map((ord) => ({
-        ord, seq: ord + 1, id: "q" + ord, body: { kind: "user", text: "question", attachments: [] },
-      })));
-      assert(await seeking);
-      resize();
-      frame();
       if (travel) {
         await page.toTurn(51);
         frame();
@@ -1031,22 +1036,67 @@ for (const travel of [false, true]) {
         const loading = page.more("up", true);
         await answer({ before: 50 }, []);
         await loading;
-        assert.equal(page.failed(), "up");
+        assert.equal(page.blocked(), "up");
         frame();
         list.scrollTop = 100;
         page.onScroll();
       }
       frame();
       await answer({ from: 52 }, []);
-      assert.equal(page.failed(), "down");
+      assert.equal(page.blocked(), "down");
       frame();
       assert.equal(page.pending(), undefined);
     } finally {
-      page.toEnd();
       stop();
     }
   });
 }
+
+test("scrolling after a failed jump keeps the target available for retry", async (t) => {
+  const { page, list, frame, answer, stop } = await detachedPage(t);
+  try {
+    const jump = page.toTurn(12);
+    await answer({ from: 12 }, []);
+    await jump;
+    list.scrollTop = 100;
+    page.onScroll();
+    flush();
+    frame();
+    assert.equal(page.blocked(), "seek");
+    assert.equal(page.pending(), undefined);
+    page.retry();
+    flush();
+    assert.equal(page.pending(), "seek");
+    await answer({ from: 12 }, []);
+  } finally {
+    stop();
+  }
+});
+
+test("automatic paging through empty completions keeps the visible prompt in memory", async (t) => {
+  const { page, list, frame, answer, stop } = await detachedPage(t);
+  const hidden = (ord) => ({ ord, seq: ord + 1, id: "hidden" + ord, body: { kind: "agent", done: true, text: "" } });
+  try {
+    list.querySelectorAll = () => [{ dataset: { id: "q50" },
+      getBoundingClientRect: () => ({ top: 0, bottom: 200, height: 200 }) }];
+    list.querySelector = () => list.querySelectorAll()[0];
+    list.scrollTop = 100;
+    page.onScroll();
+    for (let ord = 52; ord <= 59; ord++) {
+      await answer({ from: ord }, [hidden(ord)]);
+      frame();
+    }
+    assert.equal(page.position("q50"), 50);
+    assert.equal(page.pending(), undefined);
+    assert(page.manual("down"));
+    const next = page.more("down", true);
+    await answer({ from: 59 }, [hidden(59)]);
+    await next;
+    assert.equal(page.position("hidden59"), 59);
+  } finally {
+    stop();
+  }
+});
 
 test("scrolling holds the visible row and returning to the end never rewinds a long reply", async (t) => {
   const { receive } = await fixture(t);

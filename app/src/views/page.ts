@@ -258,7 +258,9 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
   const later = () => !source.reachesLive() && to() === count();
   type Direction = "up" | "down" | "seek";
   const [pending, setPending] = createSignal<Direction>();
-  const [failed, setFailed] = createSignal<Direction>();
+  const [blocked, setBlocked] = createSignal<Direction | "limit">();
+  const manual = (side: "up" | "down") =>
+    blocked() === side || blocked() === "seek" || side === "down" && blocked() === "limit";
   let request: AbortController | undefined;
   let retryPrompt: number | undefined;
   const cancel = () => {
@@ -266,7 +268,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     request?.abort();
     request = undefined;
     setPending(undefined);
-    setFailed(undefined);
+    setBlocked(undefined);
   };
   const fetchPage = async (cursor: HistoryCursor, side: Direction) => {
     cancel();
@@ -275,10 +277,10 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     try {
       const apply = await source.load(cursor, current.signal, side === "seek");
       if (request !== current || !list?.isConnected) return;
-      if (!apply && side !== "seek") setFailed(side);
+      if (!apply && side !== "seek") setBlocked(side);
       return apply;
     } catch {
-      if (request === current) setFailed(side);
+      if (request === current) setBlocked(side);
     } finally {
       if (request === current) {
         request = undefined;
@@ -290,7 +292,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
   // the data was in flight. Never jump back to the request's old anchor.
   const more = async (side: "up" | "down", clicked = false) => {
     const up = side === "up";
-    if (request || (!clicked && failed() === side) || !(up ? earlier() : later())) return;
+    if (request || (!clicked && manual(side)) || !(up ? earlier() : later())) return;
     const edge = up ? firstLoaded() : source.end();
     const apply = await fetchPage(up ? { before: edge } : { from: edge }, side);
     if (!apply || !list.isConnected || !(up ? earlier() : later()) || edge !== (up ? firstLoaded() : source.end())) return;
@@ -301,7 +303,11 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       pinned = false;
       setAway(true);
     }
-    apply();
+    const keep = !clicked && !up && held ? position(held.id) : undefined;
+    if (apply(keep) === "limit") {
+      setBlocked("limit");
+      return;
+    }
     if (up) {
       extend(edge - 1);
       setStop(last);
@@ -332,9 +338,9 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       }
       if (!wanted() || !list.isConnected) return;
       if (!apply) {
-        if (typeof id === "number" && (apply === false || failed() === "seek")) {
+        if (typeof id === "number" && (apply === false || blocked() === "seek")) {
           retryPrompt = id;
-          setFailed("seek");
+          setBlocked("seek");
         }
         return apply;
       }
@@ -530,7 +536,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       fill();
       // A seek may land on a short page with no room for a downward
       // scroll. Continue in place without making the reader jump to live.
-      if (!travelling && later() && fromBottom() < AT_BOTTOM && failed() !== "seek") void more("down");
+      if (!travelling && later() && fromBottom() < AT_BOTTOM) void more("down");
     });
   };
   // A Git-filtered page may add no height at all. Keep looking across
@@ -558,14 +564,14 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
             setWaiting(locator);
             return;
           }
-          if (content.views[sessionId]?.start && !failed()) {
+          if (content.views[sessionId]?.start && !blocked()) {
             if (locating !== locator) {
               locating = locator;
               void seek(locator, saved.page, () => resume === saved).then((found) => {
                 locating = undefined;
                 if (resume !== saved || !resize) return;
                 if (!found) {
-                  if (failed() === "seek") retryAnchor = saved;
+                  if (blocked() === "seek") retryAnchor = saved;
                   resume = undefined;
                   pinned = true;
                   setAway(false);
@@ -644,5 +650,5 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
 
   return { turns: source.prompts, activeAgents: source.activeAgents, item, shown, parts: () => page().parts, attached, lastReply, away, watch, onScroll, preserve,
     hold: () => (pinned = false), toEnd, bring, toTurn, position, facts: source.facts, answer: source.answer,
-    children: source.children, toolActivity: source.toolActivity, earlier, later, more, pending, failed, seek, retry };
+    children: source.children, toolActivity: source.toolActivity, earlier, later, more, pending, blocked, manual, seek, retry };
 }

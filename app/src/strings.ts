@@ -622,6 +622,7 @@ export const t = {
     emptySession: "从一个问题开始",
     notFound: "这条消息已移除或不在会话中显示。",
     earlier: "更早的消息",
+    continueReading: "继续阅读",
     moreRecords: "加载更早的记录",
     retryEdits: "重试加载较早的文件改动",
     locating: "正在定位消息…",

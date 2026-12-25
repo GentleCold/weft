@@ -156,7 +156,12 @@ export function createTranscript(id: string, reading: () => string | undefined) 
       void cache.write(page);
     }
     const chunks = join(replace ? [] : retained() ?? [], { rows, bytes, cursor }, cursor);
-    return () => { if (applicable()) setPast({ chunks, epoch }); };
+    return (keep?: number) => {
+      if (!applicable()) return;
+      // Never evict the row being read to fill a short screen automatically.
+      if (keep !== undefined && keep < chunks[0].rows[0].ord) return "limit";
+      setPast({ chunks, epoch });
+    };
   };
 
   // Approximate a screen before mounting Markdown. The step index rounds

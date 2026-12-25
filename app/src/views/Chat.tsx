@@ -686,7 +686,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     <button type="button" class="history-edge" data-direction={side} disabled={!!page.pending()}
       onClick={() => void page.more(side, true)}>
       <Show when={page.pending() === side} fallback={<Icon name={side} />}><ThreadLoader /></Show>
-      {page.failed() === side ? t.attach.retry : t.chat.earlier}
+      {page.blocked() === side ? t.attach.retry : side === "up" ? t.chat.earlier : t.chat.continueReading}
     </button>
   );
   // Antigravity cannot go back in a conversation, and no session can in the
@@ -858,7 +858,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                   </>
                 )}
               </For>
-              <Show when={page.later() && page.failed() === "down"}>{historyButton("down")}</Show>
+              <Show when={page.later() && page.manual("down")}>{historyButton("down")}</Show>
               <Show when={page.pending() === "down"}>
                 <div class="history-progress" role="status"><ThreadLoader />{t.chat.loading}</div>
               </Show>
@@ -968,7 +968,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
           <Match when={view()?.error !== t.chat.draftStorage && view()?.error !== t.chat.storageFull && view()?.error}>
             {(text) => <p class="notice-line problem">{text()}</p>}
           </Match>
-          <Match when={page.failed() === "seek"}>
+          <Match when={page.blocked() === "seek"}>
             <button type="button" class="notice-line problem" onClick={() => {
               const target = sought();
               if (target?.sessionId === id) setSought({ ...target });
