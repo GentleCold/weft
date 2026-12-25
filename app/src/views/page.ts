@@ -260,7 +260,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
   const [pending, setPending] = createSignal<Direction>();
   const [blocked, setBlocked] = createSignal<Direction | "limit">();
   const manual = (side: "up" | "down") =>
-    blocked() === side || blocked() === "seek" || side === "down" && blocked() === "limit";
+    !synchronized(sessionId) || blocked() === side || blocked() === "seek" || side === "down" && blocked() === "limit";
   let request: AbortController | undefined;
   let retryPrompt: number | undefined;
   const cancel = () => {
@@ -402,7 +402,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     // Away from the end the page begins where it does, whatever is added.
     else if (start() === null) extend(from());
     fill();
-    if (!pinned && moved && !travelling && synchronized(sessionId)) {
+    if (!pinned && moved && !travelling) {
       if (direction < 0 && list.scrollTop < REACH) void more("up");
       if (direction > 0 && fromBottom() < REACH) void more("down");
     }
@@ -539,9 +539,9 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       if (!travelling && later() && fromBottom() < AT_BOTTOM) void more("down");
     });
   };
-  // A Git-filtered page may add no height at all. Keep looking across
-  // empty pages even when neither scroll nor ResizeObserver fires.
-  createEffect(() => [from(), to(), later(), pending()], scheduleFill);
+  // Filtered pages and an unchanged reconnect can leave a reader at the
+  // edge without triggering another scroll or ResizeObserver callback.
+  createEffect(() => [from(), to(), later() && synchronized(sessionId), pending()], scheduleFill);
   const watch = (element: HTMLElement) => {
     list = element;
     // Whatever moves the bottom keeps it in view: new output, an answer

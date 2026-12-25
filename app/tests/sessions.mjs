@@ -992,7 +992,7 @@ async function pageFixture(t) {
 }
 
 async function detachedPage(t) {
-  const { link, sent, target } = await fixture(t, 100);
+  const { link, sent, target, receive } = await fixture(t, 100);
   preloadRecent(() => target);
   const { page, resize, frame } = await pageFixture(t);
   const list = Object.assign(new EventTarget(), {
@@ -1019,7 +1019,7 @@ async function detachedPage(t) {
   assert(await seeking);
   resize();
   frame();
-  return { page, frame, list, answer, stop() { page.toEnd(); stop(); } };
+  return { page, frame, list, answer, link, receive, stop() { page.toEnd(); stop(); } };
 }
 
 for (const travel of [false, true]) {
@@ -1051,6 +1051,30 @@ for (const travel of [false, true]) {
     }
   });
 }
+
+test("an unchanged reconnect resumes reading at the bottom of a detached page", async (t) => {
+  const { page, list, frame, answer, link, receive, stop } = await detachedPage(t);
+  try {
+    link.onStatus("connecting");
+    flush();
+    link.onStatus("online");
+    await tick();
+    flush();
+    frame();
+    list.scrollTop = 100;
+    page.onScroll();
+    flush();
+    frame();
+    assert.equal(page.pending(), undefined);
+    receive({ type: "opened", window: { start: 100, through: 101, unchanged: 101 }, len: 101, items: [] });
+    frame();
+    await answer({ from: 52 }, [{ id: "q52", ord: 52, seq: 53,
+      body: { kind: "user", text: "continued", attachments: [] } }]);
+    assert.equal(page.position("q52"), 52);
+  } finally {
+    stop();
+  }
+});
 
 test("scrolling after a failed jump keeps the target available for retry", async (t) => {
   const { page, list, frame, answer, stop } = await detachedPage(t);
