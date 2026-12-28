@@ -38,6 +38,7 @@ globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({}), s
 const {
   discardLocalDraft, draftMarks, markComposer, restoreDraftMarks, restoreEdits, resolveDraft,
   content, watch, unwatch, setDraft, resumeDraft, preloadRecent, rewind, prompt, closeAll, respond, liveIndex, interrupt,
+  runningPlan,
 } = await vite.ssrLoadModule("/src/state/sessions.ts");
 const { pastPrompts } = await vite.ssrLoadModule("/src/lib/history.ts");
 
@@ -611,6 +612,38 @@ test("the rail includes insertions and excludes automated and nested messages ac
   steps.cut(3, ords);
   assert.deepEqual(steps.prompts, [0, 2]);
   assert.deepEqual(steps.agents, []);
+});
+
+test("only the latest plan of each running agent shows progress", async (t) => {
+  const { view, receive, link } = await fixture(t, 100);
+  const setState = (state, turn = "turn") => receive({ type: "attention", state, usage: {}, turn, run_id: "run" });
+  const plan = (ord, parent) => ({
+    id: "plan" + ord, ord, seq: ord + 1, parent, body: { kind: "plan", steps: [{ status: "active", text: "Build" }] },
+  });
+  const running = (index) => runningPlan("a", view.items[index]);
+  setState("running");
+  receive({ type: "upsert", items: [plan(101)] });
+  assert.equal(running(1), true);
+  receive({ type: "upsert", items: [plan(102), plan(103, "child")] });
+  receive({ type: "controls", order: [18], items: [{ id: "child", ord: 17, seq: 18,
+    body: { kind: "tool", label: "Test", status: "running", agent: {}, diffs: [] } }] });
+  assert.deepEqual([1, 2, 3].map(running), [false, true, true]);
+  receive({ type: "controls", order: [], items: [] });
+  assert.equal(running(3), false);
+  setState("needs_input");
+  assert.equal(running(2), false);
+  setState("idle");
+  assert.equal(running(2), false);
+  receive({ type: "upsert", items: [
+    { id: "next", ord: 104, seq: 105, body: { kind: "user", text: "next", attachments: [] } },
+  ] });
+  setState("running", "next");
+  assert.equal(running(2), false);
+  receive({ type: "upsert", items: [plan(105)] });
+  assert.equal(running(5), true);
+  link.onStatus("connecting");
+  flush();
+  assert.equal(running(5), false);
 });
 
 test("a launcher before the live window is not a question and retires independently", async (t) => {

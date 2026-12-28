@@ -228,6 +228,23 @@ export function readTail<T>(sessionId: string, read: (items: readonly ViewItem[]
   return untrack(() => read(content.views[sessionId]?.items ?? []));
 }
 
+/** Some agents append a new plan on every update. Only the latest one per live agent is in progress. */
+export function runningPlan(sessionId: string, item: ViewItem): boolean {
+  const view = content.views[sessionId];
+  if (!reachable(sessionId) || !synchronized(sessionId)) return false;
+  if (item.parent) {
+    if (!view.activeAgents?.some((agent) => agent.id === item.parent)) return false;
+  } else if (view.state !== "running" || item.ord < (view.turns.at(-1) ?? view.start)) return false;
+  return readTail(sessionId, (items) => {
+    const at = item.ord - view.start;
+    if (items[at]?.id !== item.id) return false;
+    for (let i = at + 1; i < items.length; i++) {
+      if (items[i].body.kind === "plan" && items[i].parent === item.parent) return false;
+    }
+    return true;
+  });
+}
+
 interface Daemon extends MachineLink {
   visit?: { at: number; interval: number };
   preview?: PreviewRequest;
