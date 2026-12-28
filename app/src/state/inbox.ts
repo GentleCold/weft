@@ -2,6 +2,7 @@ import { createEffect, createSignal } from "solid-js";
 
 import { inTauri } from "../lib/device";
 import { saveDocument, suggestedName } from "../lib/documentSave";
+import { SharedRead } from "../lib/load";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import { UPLOAD_LIMIT, type SharingClient } from "../proto";
 import { t } from "../strings";
@@ -112,14 +113,32 @@ export function createInbox() {
       fail(error ? label.changed : "");
     } catch { fail(label.failed); }
   };
-  const download = (row: Row) => saveOnDevice(async report => {
+  // Scrolling away stops further parts unless a save is following the same read.
+  const files = new WeakMap<NonNullable<Row["item"]>, Blob | SharedRead<Blob>>();
+  const read = (row: Row, signal?: AbortSignal): Promise<Blob> => {
     const item = row.item!;
-    const name = suggestedName(item.file!.name);
-    const blob = await item.download(async index => {
-      const { data } = await readShared(row.id, index);
-      if (!data) throw new Error("missing attachment");
-      return data;
-    });
+    const cached = files.get(item);
+    if (cached instanceof Blob) return Promise.resolve(cached);
+    if (cached && !cached.aborted) return cached.follow(signal);
+    const scope = sharingHub();
+    const request = new SharedRead<Blob>(async cancel => {
+      const blob = await item.download(async index => {
+        cancel.throwIfAborted();
+        if (!scope || scope !== sharingHub()) throw new Error("hub changed");
+        const { data } = await readShared(row.id, index);
+        if (!data) throw new Error("missing attachment");
+        return data;
+      });
+      cancel.throwIfAborted();
+      if (signal) files.set(item, blob);
+      return blob;
+    }, () => { if (files.get(item) === request) files.delete(item); });
+    files.set(item, request);
+    return request.follow(signal);
+  };
+  const download = (row: Row) => saveOnDevice(async report => {
+    const name = suggestedName(row.item!.file!.name);
+    const blob = await read(row);
     if (inTauri) return saveDocument(blob, name, report);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
@@ -129,7 +148,7 @@ export function createInbox() {
     return true;
   });
   return {
-    active, rows, clients, text, file, sending, error, failed, refresh, send, remove, download,
+    active, rows, clients, text, file, sending, error, failed, refresh, send, remove, read, download,
     edit(value: string) {
       if (busy) return;
       pending = undefined;

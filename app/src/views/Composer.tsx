@@ -54,6 +54,7 @@ import { Stashes } from "./Stashes";
 import { crossReferences, label, mentionable, referenceChoices, references, visit } from "../state/references";
 import { Choices, type Choice, Select } from "./pick";
 import { BusyDots, Button, CopyMessage, Icon, IconButton } from "./ui";
+import { PREVIEW_LIMIT } from "./visibility";
 
 /** True once the system was asked whether this device may show notifications. */
 let asked = false;
@@ -91,7 +92,8 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
     const remote = [...saved().filter((file) => file.marker && !pending.some((item) => item.marker === file.marker)),
       ...pending.flatMap((held) => !held.file && held.attachment ? [held.attachment] : [])];
     return [...local, ...remote.map((file) => {
-      const preview = file.mime.startsWith("image/") && file.size <= 4 << 20 ? fileOf(sessionId, file.path) : null;
+      const preview = file.mime.startsWith("image/") && file.size <= PREVIEW_LIMIT
+        ? fileOf(sessionId, file.path) : null;
       const image = preview?.status === "ready" ? preview.file.url : null;
       return {
         marker: file.marker!, name: file.name, image, path: file.path, failed: false, status: "", remove: t.attach.remove,
