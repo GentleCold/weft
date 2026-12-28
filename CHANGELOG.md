@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.38 - 2026-12-28
+
+### Fixes
+
+- **ui**: Animate live plans and preview shared images
+
 ## 0.1.37 - 2026-12-25
 
 ### Fixes
