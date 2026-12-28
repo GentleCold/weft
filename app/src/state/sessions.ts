@@ -12,7 +12,7 @@ import {
   type ObservedTurn, writeSession,
 } from "../lib/cache";
 import type { DeviceReader } from "../lib/credentials";
-import { activeAgent, needsReply, startsTurn, StepIndex } from "../lib/steps";
+import { activeAgent, needsReply, runningAgent, startsTurn, StepIndex } from "../lib/steps";
 import { planTask } from "../lib/slash";
 import { lowerBound } from "../lib/list";
 import type { FileBlocks } from "../lib/fileBlocks";
@@ -232,9 +232,18 @@ export function readTail<T>(sessionId: string, read: (items: readonly ViewItem[]
 export function runningPlan(sessionId: string, item: ViewItem): boolean {
   const view = content.views[sessionId];
   if (!reachable(sessionId) || !synchronized(sessionId)) return false;
-  if (item.parent) {
-    if (!view.activeAgents?.some((agent) => agent.id === item.parent)) return false;
-  } else if (view.state !== "running" || item.ord < (view.turns.at(-1) ?? view.start)) return false;
+  if (!item.parent && (view.state !== "running" || item.ord < (view.turns.at(-1) ?? view.start))) return false;
+  // Only top-level launchers are in controls. Follow nested tools back to their live card.
+  let child = item;
+  while (child.parent) {
+    const id = child.parent;
+    if (view.activeAgents?.some((agent) => agent.id === id)) break;
+    const ord = itemPosition(sessionId, id);
+    if (ord === undefined || ord >= child.ord) return false;
+    const parent = view.items[ord - view.start];
+    if (!parent?.parent || !runningAgent(parent)) return false;
+    child = parent;
+  }
   return readTail(sessionId, (items) => {
     const at = item.ord - view.start;
     if (items[at]?.id !== item.id) return false;

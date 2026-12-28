@@ -111,7 +111,7 @@
   .inbox footer { width: calc(100% - 20px); margin-bottom: 8px; }
 }
 @media (hover: hover) {
-  .inbox-attachment button:enabled:hover { background: var(--canvas); }
+  .inbox-attachment button:enabled:not([aria-busy]):hover { background: var(--canvas); }
   .inbox-picture:has(img) { cursor: zoom-in; }
 }
 @media (hover: hover) and (pointer: fine) {

@@ -31,8 +31,9 @@ function InboxPicture(props: { name: string; size: number; load: (signal: AbortS
   createEffect(picture, image => image && (() => URL.revokeObjectURL(image.url)));
   const action = () => failed() ? t.attach.retry : picture() ? t.zoom.larger : t.viewer.preview;
   return (
-    <button type="button" ref={ref} class="inbox-picture" disabled={load.busy()}
+    <button type="button" ref={ref} class="inbox-picture" aria-disabled={load.busy() ? "true" : undefined}
       aria-busy={load.busy() ? "true" : undefined} aria-label={action() + " " + props.name} onClick={event => {
+        if (load.busy()) return;
         const image = picture();
         if (broken()) return setBroken(false);
         if (load.problem()) return load.reload();
