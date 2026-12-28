@@ -10,10 +10,7 @@ import { fileOf } from "../state/files";
 import { showPicture } from "../state/pictures";
 import { view } from "../state/ui";
 import { FileIcon } from "./fileicon";
-import { previewVisibility } from "./visibility";
-
-/** A larger picture is not fetched to be shown small: it opens on a click. */
-const PREVIEW_LIMIT = 4 << 20;
+import { PREVIEW_LIMIT, previewVisibility } from "./visibility";
 
 const described = (name: string, size: number) => `${name} · ${compactBytes(size)}`;
 

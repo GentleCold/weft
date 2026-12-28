@@ -2,6 +2,9 @@
 // A hidden pane releases pending reads without losing already loaded images.
 import { createSignal, onCleanup } from "solid-js";
 
+/** Larger attachments wait for an explicit request before fetching their bytes. */
+export const PREVIEW_LIMIT = 4 << 20;
+
 const targets = new WeakMap<Element, (visible: boolean) => void>();
 let observer: IntersectionObserver | undefined;
 

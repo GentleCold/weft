@@ -18,8 +18,10 @@ the next person you ask about it.
 
 Choose **Shared** beside search to send text or one file up to 20 MiB
 to your paired clients. The Hub must be reachable. Your machines can be
-off. A device paired later receives only new items. Select a file to
-download it, or copy the text. Deleting an item removes it for all
+off. A device paired later receives only new items. Common images up to
+4 MiB appear as you scroll. Select **Preview** to load a larger image.
+Select an image to zoom in, or its file name to download the original.
+You can also copy the text. Deleting an item removes it for all
 recipients. The inbox holds 32 items and 80 one-MiB file parts in total.
 Remove an older item if it fills up. Update the Worker and clients to
 0.1.16 or later. Regular conversations stay separate.

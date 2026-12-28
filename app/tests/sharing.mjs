@@ -7,6 +7,16 @@ const vite = await createServer({
   configFile: false, envDir: false,
   server: { middlewareMode: true, watch: null, hmr: false, ws: false },
   optimizeDeps: { noDiscovery: true },
+  plugins: [{
+    name: "local-inbox",
+    load(id) {
+      if (id.endsWith("/state/ui.ts")) return "export const dialog = () => null";
+      if (id.endsWith("/state/hub.ts")) return `
+        export const sharingHub = () => "local";
+        export const readShared = (id, index) => window.part(id, index);
+      `;
+    },
+  }],
 });
 after(() => vite.close());
 const { openShared, prepareShared, sharingIdentity } = await vite.ssrLoadModule("/src/lib/sharing.ts");
@@ -46,6 +56,37 @@ test("file names stay private and parts cannot be swapped, shortened or mixed be
   const empty = await prepareShared(hub, sender, clients, "", new File([], "empty"));
   const item = await openShared(hub, receiver, empty.message);
   assert.equal((await item.download(assert.fail)).size, 0);
+});
+
+test("inbox previews stop between parts unless a save shares the read", async t => {
+  const file = new File([randomBytes((1 << 20) + 5)], "sample.png");
+  const packet = await prepareShared(hub, sender, clients, "", file);
+  const item = await openShared(hub, receiver, packet.message);
+  const row = { id: packet.message.id, item };
+  const parts = [];
+  globalThis.window = { matchMedia: () => ({}), async part(id, index) {
+    assert.equal(id, row.id);
+    parts.push(index);
+    return { data: await packet.part(index) };
+  } };
+  t.after(() => { delete globalThis.window; });
+  const { createInbox } = await vite.ssrLoadModule("/src/state/inbox.ts");
+  const box = createInbox();
+  const first = new AbortController();
+  const abandoned = box.read(row, first.signal);
+  first.abort();
+  await assert.rejects(abandoned, { name: "AbortError" });
+  assert.deepEqual(parts, [0]);
+
+  const next = new AbortController();
+  const preview = box.read(row, next.signal);
+  const save = box.read(row);
+  next.abort();
+  const blob = await save;
+  assert.equal(blob, await preview);
+  assert.equal(blob, await box.read({ ...row }));
+  assert.deepEqual(parts, [0, 0, 1]);
+  assert.deepEqual(await blob.arrayBuffer(), await file.arrayBuffer());
 });
 
 test("only local image links become automatic thumbnails", () => {

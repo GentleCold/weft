@@ -12,7 +12,7 @@ import {
   type ObservedTurn, writeSession,
 } from "../lib/cache";
 import type { DeviceReader } from "../lib/credentials";
-import { activeAgent, needsReply, startsTurn, StepIndex } from "../lib/steps";
+import { activeAgent, needsReply, runningAgent, startsTurn, StepIndex } from "../lib/steps";
 import { planTask } from "../lib/slash";
 import { lowerBound } from "../lib/list";
 import type { FileBlocks } from "../lib/fileBlocks";
@@ -226,6 +226,32 @@ export function markComposer(id: string, owner: string, change: MarkChange) {
 export function readTail<T>(sessionId: string, read: (items: readonly ViewItem[]) => T): T {
   void content.views[sessionId]?.rev;
   return untrack(() => read(content.views[sessionId]?.items ?? []));
+}
+
+/** Some agents append a new plan on every update. Only the latest one per live agent is in progress. */
+export function runningPlan(sessionId: string, item: ViewItem): boolean {
+  const view = content.views[sessionId];
+  if (!reachable(sessionId) || !synchronized(sessionId)) return false;
+  if (!item.parent && (view.state !== "running" || item.ord < (view.turns.at(-1) ?? view.start))) return false;
+  // Only top-level launchers are in controls. Follow nested tools back to their live card.
+  let child = item;
+  while (child.parent) {
+    const id = child.parent;
+    if (view.activeAgents?.some((agent) => agent.id === id)) break;
+    const ord = itemPosition(sessionId, id);
+    if (ord === undefined || ord >= child.ord) return false;
+    const parent = view.items[ord - view.start];
+    if (!parent?.parent || !runningAgent(parent)) return false;
+    child = parent;
+  }
+  return readTail(sessionId, (items) => {
+    const at = item.ord - view.start;
+    if (items[at]?.id !== item.id) return false;
+    for (let i = at + 1; i < items.length; i++) {
+      if (items[i].body.kind === "plan" && items[i].parent === item.parent) return false;
+    }
+    return true;
+  });
 }
 
 interface Daemon extends MachineLink {

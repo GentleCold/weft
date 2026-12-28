@@ -13,7 +13,9 @@ import type { Attachment, ItemBody, MessageRoute } from "../proto";
 import { sessionOf } from "../state/hub";
 import { label, linkedThread, mentionable, type Reference, references, visit } from "../state/references";
 import { locations } from "../state/runs";
-import { content, itemPosition, reachable, respond, stopTask, type Body, type ViewItem } from "../state/sessions";
+import {
+  content, itemPosition, reachable, respond, runningPlan, stopTask, type Body, type ViewItem,
+} from "../state/sessions";
 import { reading } from "../state/reading";
 import { clockTime, spanText } from "../lib/format";
 import { t } from "../strings";
@@ -106,7 +108,9 @@ export function ItemView(props: {
             </Tool>
           )}
         </Match>
-        <Match when={as("plan")}>{(body) => <Plan body={body()} />}</Match>
+        <Match when={as("plan")}>
+          {(body) => <Plan body={body()} running={runningPlan(props.sessionId, props.item)} />}
+        </Match>
         <Match when={remote()}>
           {(record) => <RemoteCard session={props.sessionId} record={record()} />}
         </Match>
@@ -575,9 +579,9 @@ function Tool(props: {
   );
 }
 
-function Plan(props: { body: Body<"plan"> }): JSX.Element {
+function Plan(props: { body: Body<"plan">; running: boolean }): JSX.Element {
   return (
-    <div class="plan">
+    <div class="plan" data-running={props.running ? "" : undefined}>
       <strong>{t.item.plan}</strong>
       <ol>
         <For each={props.body.steps}>

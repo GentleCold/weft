@@ -1,6 +1,9 @@
 /* Motion, for those who have not asked for less of it. */
 
 @media (prefers-reduced-motion: no-preference) {
+  @keyframes progress-spin { to { rotate: 1turn; } }
+  .switch[aria-busy] i::before,
+  .plan[data-running] [data-task="active"] { animation: progress-spin 800ms linear infinite; }
   .tree-kids, .tool > .fold-body, .tree-note { animation: arrive 130ms ease-out; }
   .icon-btn > .icon, .send > .icon { transition: transform 120ms ease-out; }
   .icon-btn:active > .icon, .send:active > .icon { transform: scale(.88); }

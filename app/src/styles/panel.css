@@ -413,8 +413,6 @@
   .switch.on i { background: Highlight; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  @keyframes switch-pending { to { rotate: 1turn; } }
-  .switch[aria-busy] i::before { animation: switch-pending 800ms linear infinite; }
   .switch::before { transition: background-color 145ms; }
   .switch i { transition: transform 155ms cubic-bezier(.22,.76,.3,1); }
 }

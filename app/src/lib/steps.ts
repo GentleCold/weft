@@ -144,8 +144,11 @@ function parentOf(item: Item | undefined, ords: ReadonlyMap<string, number>) {
 }
 
 export function activeAgent(item: Item) {
-  const { body, parent } = item;
-  return !parent && body.kind === "tool" && !!body.agent && (body.status === "running" || body.status === "background");
+  return !item.parent && runningAgent(item);
+}
+
+export function runningAgent({ body }: Item) {
+  return body.kind === "tool" && !!body.agent && (body.status === "running" || body.status === "background");
 }
 
 export function isAnswer(item?: Item): item is Item & { body: Extract<Item["body"], { kind: "agent" }> } {

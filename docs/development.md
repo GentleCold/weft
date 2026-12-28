@@ -447,8 +447,10 @@ Keep the inbox separate from the catalog and machine backups. The Hub
 stores up to 32 messages and 80 file parts. A pending upload reserves
 capacity for 15 minutes. Commit its last part and publish the message
 atomically. Only original recipients still registered can read or delete
-a message. Refresh open inboxes after a change and fetch file parts only
-on request. No daemon participates.
+a message. Refresh open inboxes after a change. Fetch raster images up to
+4 MiB near the viewport and other files only on request. Preview and save
+use the same authenticated download. Keep previews in memory and release
+their object URLs when the view closes. No daemon participates.
 
 ## Session sync
 

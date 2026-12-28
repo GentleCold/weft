@@ -28,7 +28,45 @@
 .inbox article header .icon-btn { width: 28px; height: 28px; }
 .inbox article header .icon { width: 16px; height: 16px; color: var(--muted); --thread-color: currentColor; }
 .inbox p { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.62; user-select: text; }
-.inbox-file { border: var(--line); background: var(--canvas); padding: 9px 12px; margin-top: 8px; max-width: 100%; }
+.inbox-attachment {
+  width: min(100%, 332px);
+  margin-top: 8px;
+  border: 1px solid var(--soft);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.inbox-attachment button {
+  width: 100%;
+  padding: 10px 13px;
+  border: 0;
+  border-radius: 0;
+  background: var(--bar);
+  font-size: 13px;
+}
+.inbox-attachment button:focus-visible { outline-offset: -2px; }
+.inbox-picture {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  aspect-ratio: 16 / 10;
+  color: var(--muted);
+  position: relative;
+}
+.inbox-attachment .inbox-picture { background: var(--tint); border-bottom: 1px solid var(--soft); }
+.inbox-picture img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.inbox-file { max-width: 100%; text-align: start; }
+.inbox-file .file-icon { width: 22px; height: 22px; }
+.inbox-details { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.inbox .inbox-details bdi {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.inbox-file .icon-download { width: 18px; height: 18px; margin-inline-start: 4px; }
 .inbox bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .inbox small { flex: none; }
 .inbox footer { width: calc(100% - 32px); margin-bottom: 14px; }
@@ -46,7 +84,14 @@
   font: inherit;
   line-height: 1.5;
 }
-.inbox-draft .inbox-file { margin: 0 0 5px; padding: 2px 8px; border-radius: 8px; width: fit-content; }
+.inbox-draft .inbox-file {
+  margin: 0 0 5px;
+  padding-inline: 8px 2px;
+  border-radius: 8px;
+  background: var(--tint);
+  width: fit-content;
+  font-size: 13px;
+}
 .inbox-empty {
   display: grid;
   justify-items: center;
@@ -64,6 +109,10 @@
   .inbox { grid-area: 1 / 1 / -1 / -1; margin: 0; border: none; border-radius: 0; z-index: 11; }
   .inbox > header { padding: 4px 8px; }
   .inbox footer { width: calc(100% - 20px); margin-bottom: 8px; }
+}
+@media (hover: hover) {
+  .inbox-attachment button:enabled:not([aria-busy]):hover { background: var(--canvas); }
+  .inbox-picture:has(img) { cursor: zoom-in; }
 }
 @media (hover: hover) and (pointer: fine) {
   .inbox article:not(:hover, :focus-within) .icon-btn { opacity: 0; }
