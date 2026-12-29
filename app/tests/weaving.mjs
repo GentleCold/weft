@@ -88,3 +88,16 @@ test("survival runs weave their picks and yarns, previous rhythm records retain 
   ]);
   assert.throws(() => ribbons(JSON.stringify({ pieces: [{ seed: 2, picks: [101] }] })));
 });
+
+test("ruler crests are distinct and every decorative pick binds on its return pass", () => {
+  const crests = new Set();
+  for (const motif of [1, 2, 3, ...Array.from({ length: 24 }, (_, i) => i + 10)]) {
+    const cloth = weaveRush({ seed: 12, picks: [75], yarns: [3], motifs: [motif] });
+    assert.equal(unbound(cloth), 0);
+    for (let i = 0; i < cloth.rows.length; i += 2) assert.equal(cloth.rows[i].lift ^ cloth.rows[i + 1].lift, 255);
+    if (motif >= 10) crests.add(cloth.rows.map(row => row.lift).join());
+    if (motif >= 22) assert.equal(cloth.rows[0].yarn, GOLD);
+    assert(wif(cloth).includes("[LIFTPLAN]"));
+  }
+  assert.equal(crests.size, 24);
+});

@@ -1,7 +1,12 @@
 import {
-  arms, arsenal, crossroads, isBoss, realms, rulers, shrines, species, variant, variants,
-  type Dye, type Insect, type Kind, type Realm, type Route, type Ruler, type Shrine, type Weapon,
+  arms, arsenal, bosses, crossroads, isBoss, realms, rulers, shrines, species, traits, variant, variants,
+  type Dye, type Insect, type Kind, type Realm, type Route, type Ruler, type Shrine, type Trait, type Weapon,
 } from "./expedition";
+import {
+  angle, copy, crosses, inside, length, loop, move, offset, pattern, touches, type Knot, type Point,
+} from "./knots";
+
+export { inside, loop, offset, type Point } from "./knots";
 
 // Weave Rush. Only this simulation owns the clock and random stream.
 // One fixed step per input makes pausing independent of paint frequency.
@@ -14,8 +19,14 @@ export const core = [
   "power", "haste", "pierce", "scope", "crit", "magnet", "step", "heart", "mend", "shield",
   "silk", "knot", "echo", "dash",
 ] as const;
-export const skills = [...core, ...arms];
+export const relics = [
+  "double", "enduring", "reverse", "living", "rewind", "threads", "gravity", "borrow", "replica", "greed",
+] as const;
+export const skills = [...core, ...arms, ...relics];
 export type Skill = typeof skills[number];
+export const rare = (key: Skill) => (relics as readonly Skill[]).includes(key);
+export const events = ["courier", "clash", "rain", "wanderer", "rescue"] as const;
+type Incident = typeof events[number];
 export const weapons = new Set<Skill>([...core.slice(0, 9), ...arms]);
 export const weapon = (key: Skill) => arsenal.get(key as Weapon);
 export const pairs = {
@@ -64,9 +75,9 @@ const groups: Insect[][] = [
 function wave(at: number) {
   return waves.filter(start => at >= start).length - 1;
 }
-export interface Point { x: number; y: number }
 interface Bug extends Point {
   id: number; kind: Kind; hp: number; max: number; radius: number; elite: boolean; armor: boolean;
+  extra?: Trait; stun: number; special?: "courier" | "wanderer"; cache: number;
   angle: number; timer: number; flash: number; ice: number; stain: number; bite: number;
 }
 const windup = Math.floor(.62 * HZ);
@@ -78,24 +89,28 @@ const chargeSpeed = (b: Bug) => b.elite ? 465 : 380;
 // Timers count whole simulation steps. The warning marks the full
 // unobstructed path, even if a slow effect wears off during the charge.
 export function chargeRange(b: Bug) {
-  return charges(b) && b.timer > 0 && b.timer <= windup ? chargeSpeed(b) * chargeSteps / HZ : 0;
+  return !b.stun && charges(b) && b.timer > 0 && b.timer <= windup ? chargeSpeed(b) * chargeSteps / HZ : 0;
 }
 
 interface Shot extends Point {
   side: "enemy" | "needle" | "return"; vx: number; vy: number; left: number; strength: number;
-  hits: number; returning?: boolean; hit: Set<number>;
+  hits: number; grazed?: boolean; stolen?: boolean; returning?: boolean; hit: Set<number>;
 }
 interface Fiber extends Point { value: number; pull: boolean; gift: boolean }
 interface Mark { closed: boolean; points: Point[]; color: string; left: number; duration: number; radius: number }
 interface Stitch extends Point { time: number }
+interface Thread { a: Point; b: Point; armed: number; ends: number; source: number }
+interface Pulse extends Point { at: number; radius: number; power: number }
 interface Building extends Point { kind: Shrine; lit: boolean }
 const encounters = [55, 130, FINAL];
 const deadlines = [95, 172, LIMIT];
-export interface Piece { seed: number; picks: number[]; yarns: number[]; points: number }
+export interface Piece { seed: number; picks: number[]; yarns: number[]; motifs?: number[]; points: number }
 // Only permanent rewards cross an endless gate. Starting a fresh board
 // here bounds both replay cost and save size independently of run length.
 interface Gate extends Piece {
-  act: number; tick: number; route: Route; recent: Realm[]; build: Build; color: number;
+  motifs: number[];
+  act: number; tick: number; level: number; mastery: number; spent: boolean;
+  route: Route; recent: Realm[]; build: Build; color: number;
   hp: number; xp: number; kills: number; loops: number; captured: number; spools: number; rerolls: number;
 }
 export const geometry = {
@@ -106,59 +121,6 @@ export const pigments: Record<Dye, string> = {
   rime: ice, cinder: gold, tide: teal, blight: plum, volt: "#4368c3", quartz: "#b76494",
 };
 const TAU = Math.PI * 2;
-const copy = ({ x, y }: Point) => ({ x, y });
-// Round distances so equidistant split enemies keep their spawn order
-// across engines with slightly different trigonometric implementations.
-const length = (a: Point, b: Point) => Math.fround(Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2));
-const angle = (a: Point, b: Point) => Math.atan2(b.y - a.y, b.x - a.x);
-export function offset(p: Point, a: number, d: number) {
-  return { x: Math.fround(p.x + Math.cos(a) * d), y: Math.fround(p.y + Math.sin(a) * d) };
-}
-function move(p: Point, a: number, d: number) {
-  p.x = Math.fround(p.x + Math.cos(a) * d);
-  p.y = Math.fround(p.y + Math.sin(a) * d);
-}
-
-function touches(p: Point, start: Point, end: Point, radius: number) {
-  const x = p.x - start.x, y = p.y - start.y;
-  const dx = end.x - start.x, dy = end.y - start.y;
-  const squared = dx * dx + dy * dy;
-  const t = squared ? Math.max(0, Math.min(1, (x * dx + y * dy) / squared)) : 0;
-  return (x - t * dx) ** 2 + (y - t * dy) ** 2 <= radius * radius;
-}
-
-export function inside(p: Point, polygon: Point[]) {
-  let hit = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const a = polygon[i], b = polygon[j];
-    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) hit = !hit;
-  }
-  return hit;
-}
-
-// Intersect the swept segment, including a dash. Reject backtracking
-// and tiny hand tremors. The small closing tolerance helps touch input.
-export function loop(trail: Point[], end: Point) {
-  const start = trail.at(-1);
-  if (!start) return;
-  const dx = end.x - start.x, dy = end.y - start.y;
-  for (let i = trail.length - 5; i >= 0; i--) {
-    const a = trail[i], b = trail[i + 1], sx = b.x - a.x, sy = b.y - a.y;
-    const cross = dx * sy - dy * sx;
-    const t = ((a.x - start.x) * sy - (a.y - start.y) * sx) / cross;
-    const u = ((a.x - start.x) * dy - (a.y - start.y) * dx) / cross;
-    const cuts = cross !== 0 && t >= 0 && t <= 1 && u >= 0 && u <= 1;
-    if (!cuts && length(a, end) > 10) continue;
-    const at = cuts ? { x: start.x + t * dx, y: start.y + t * dy } : a;
-    const points = [at, ...trail.slice(i + 1)];
-    let twice = 0;
-    for (let k = 1; k < points.length - 1; k++) {
-      const p = points[k], q = points[k + 1];
-      twice += (p.x - at.x) * (q.y - at.y) - (q.x - at.x) * (p.y - at.y);
-    }
-    if (Math.abs(twice) >= 1600) return { points, area: Math.abs(twice) / 2 };
-  }
-}
 
 export class Rush {
   seed: number;
@@ -187,6 +149,9 @@ export class Rush {
   visited: Realm[];
   buildings: Building[] = [];
   captured = 0;
+  mastery = 0;
+  private spent = false;
+  private reward = false;
   private weaveAt = 0;
   private forgeUntil = 0;
   private volley = 0;
@@ -201,6 +166,38 @@ export class Rush {
   marks: Mark[] = [];
   hazards: (Point & { ends: number; radius: number; delay: number })[] = [];
   phase = 0;
+  cores: Point[] = [];
+  webs: Thread[] = [];
+  beam?: Thread;
+  private beamAt = 0;
+  shadow: Point[] = [];
+  history: Stitch[] = [];
+  private anchor?: Point;
+  private back?: Point;
+  private drift = { x: 0, y: 0 };
+  private portalAt = 0;
+  light = 0;
+  current = 0;
+  flames = 0;
+  doors: Point[] = [];
+  second: Stitch[] = [];
+  private pivot?: Point;
+  private knots: Knot[] = [];
+  private repeats?: { points: Point[]; at: number; power: number };
+  pulls: Pulse[] = [];
+  grace = 0;
+  focus = 0;
+  grazes = 0;
+  charge = false;
+  private fusion: Trait[] = [];
+  private fusedUntil = 0;
+  private nextThread = 0;
+  private startTick = 0;
+  incident?: { kind: Incident; until: number; progress: number; point: Point };
+  private motif = 0;
+  private threadColor?: number;
+  private flawless = true;
+  motifs: number[] = [];
   ward = 0;
   private trapAt = 16;
   picks: number[] = [];
@@ -228,9 +225,11 @@ export class Rush {
       this.route = gate.route;
       this.visited = gate.recent;
       this.build = { ...gate.build };
-      this.level = 0;
+      this.level = gate.level;
+      this.mastery = gate.mastery;
+      this.spent = gate.spent;
+      this.motifs = [...gate.motifs];
       for (const skill of Object.keys(this.build) as Skill[]) {
-        this.level += this.rank(skill);
         if (weapon(skill)) this.equipped.push(skill as Weapon);
       }
       for (const key of bonds) if (linked(this.build, key)) this.active.add(key);
@@ -260,30 +259,52 @@ export class Rush {
   get boss() {
     for (let i = this.bugs.length - 1; i >= 0; i--) if (this.bugs[i].elite) return this.bugs[i];
   }
-  get max() { return 8 + 2 * this.rank("heart"); }
+  get max() { return this.rank("borrow") ? 1 : 8 + 2 * this.rank("heart"); }
   get goal() { return 2 + Math.ceil(this.level ** 1.45 * 1.22); }
   get held() { return skills.filter(s => weapons.has(s) && this.rank(s)).length; }
   get cooldown() { return 3.2 - .48 * this.rank("dash"); }
   get act() { return this.checkpoint?.act ?? this.visited.length - 1; }
   get depth() { return Math.max(0, this.act - 2); }
+  get chapter() { return this.act + 1; }
+  get mirror() { return this.chapter === 15 || this.chapter > 20 && (this.seed + this.act) % 4 === 0; }
+  get twins() {
+    return this.chapter === 10 || this.chapter === 20 || this.chapter > 20 && (this.seed + this.act) % 3 === 1;
+  }
+  get counter() { return this.chapter >= 11 && this.chapter <= 14 || this.chapter > 20; }
+  terrain(realm: Realm) {
+    return this.route.realm === realm || this.chapter >= 7 && this.visited.at(-2) === realm;
+  }
+  get rage() { return Math.max(0, this.tick - this.deadlineTick) / HZ; }
   get encounter() {
-    return this.checkpoint ? this.checkpoint.tick + HZ * Math.max(18, 34 - 2 * this.depth) : encounters[this.act] * HZ;
+    return this.checkpoint ? this.checkpoint.tick + HZ * Math.max(18, 34 - 2 * this.depth) :
+      Math.max(this.startTick + 18 * HZ, encounters[this.act] * HZ);
   }
   get deadlineTick() {
-    return this.checkpoint ? this.encounter + HZ * Math.max(32, 54 - this.depth * 2) : deadlines[this.act] * HZ;
+    return this.checkpoint ? this.encounter + HZ * Math.max(32, 54 - this.depth * 2) :
+      Math.max(this.encounter + 30 * HZ, deadlines[this.act] * HZ);
   }
   get canFinish() { return this.act >= 2 && !!this.routes.length; }
   get choosing() { return !!(this.routes.length || this.choices.length); }
-  get done() { return this.won || this.hp <= 0 || this.tick >= this.deadlineTick && !this.routes.length; }
+  get done() { return this.won || this.hp <= 0; }
   rank(key: Skill) { return rank(this.build, key); }
   has(bond: Bond) { return this.active.has(bond); }
   private roll() {
     this.random = (Math.imul(this.random, 1664525) + 1013904223) >>> 0;
     return this.random / 4294967296;
   }
-  private offer() {
+  private offer(special = false) {
+    if (special) {
+      const pool = relics.filter(s => !this.rank(s));
+      if (pool.length >= 3) {
+        this.choices = [];
+        while (pool.length && this.choices.length < 3) {
+          this.choices.push(...pool.splice(Math.floor(this.roll() * pool.length), 1));
+        }
+        return;
+      }
+    }
     const full = this.held >= 6;
-    const pool = skills.filter(s => this.rank(s) < 3 && !this.choices.includes(s) &&
+    const pool = skills.filter(s => !rare(s) && this.rank(s) < 3 && !this.choices.includes(s) &&
       (!full || !weapons.has(s) || this.rank(s)));
     const result: Skill[] = [];
     const take = (options: Skill[]) => {
@@ -309,7 +330,7 @@ export class Rush {
     this.choices = result;
   }
   redraw() {
-    if (!this.rerolls || !this.choices.length) return;
+    if (!this.rerolls || !this.choices.length || rare(this.choices[0])) return;
     this.rerolls--;
     this.offer();
   }
@@ -327,9 +348,9 @@ export class Rush {
         const gifts = this.fibers.filter(f => f.gift).length;
         const gate: Gate = {
           ...this.piece(), act: this.act + 1, tick: this.tick, route, recent: [...this.visited.slice(-2), route.realm],
-          build: { ...this.build }, color: this.color,
+          build: { ...this.build }, color: this.color, level: this.level, mastery: this.mastery, spent: this.spent,
           hp: Math.min(this.max, this.hp + gifts + (route.peril ? 0 : 2)),
-          xp: this.xp + this.fibers.reduce((sum, f) => sum + f.value, 0),
+          xp: this.xp + this.fibers.reduce((sum, f) => sum + (this.rank("greed") && !f.pull ? 0 : f.value), 0),
           kills: this.kills, loops: this.loops, captured: this.captured,
           spools: this.spools + Number(route.peril), rerolls: this.rerolls + (route.peril ? 2 : 0),
         };
@@ -338,6 +359,17 @@ export class Rush {
       }
       this.route = route;
       this.visited.push(route.realm);
+      this.history = [];
+      this.second = [];
+      this.knots = [];
+      this.pulls = [];
+      this.shadow = [];
+      this.webs = [];
+      this.anchor = this.back = this.pivot = undefined;
+      this.repeats = undefined;
+      this.incident = undefined;
+      this.flames = this.light = this.portalAt = 0;
+      this.drift = { x: 0, y: 0 };
       this.routes = [];
       this.place();
       this.immune = Math.max(this.immune, 1.5);
@@ -365,13 +397,16 @@ export class Rush {
     if (!this.rank(card) && weapon(card)) this.equipped.push(card as Weapon);
     this.build[card] = this.rank(card) + 1;
     this.color = skills.indexOf(card) % 6;
+    if (card === "borrow") { this.hp = 1; this.grace = this.time + 4; }
     if (card === "heart") this.heal(2);
     if (card === "shield") this.shield = 0;
     this.choices = [];
     for (const key of bonds) if (linked(this.build, key)) this.active.add(key);
   }
-  piece(): Piece {
-    return { seed: this.seed, picks: [...this.picks], yarns: [...this.yarns], points: this.points };
+  piece(): Piece & { motifs: number[] } {
+    return {
+      seed: this.seed, picks: [...this.picks], yarns: [...this.yarns], motifs: [...this.motifs], points: this.points,
+    };
   }
   private heal(n: number) { if (this.hp > 0) this.hp = Math.min(this.max, this.hp + n); }
   private signal(event: string) {
@@ -388,12 +423,16 @@ export class Rush {
     const [health, , radius] = stats[species(kind)];
     const elite = isBoss(kind);
     if (!elite && this.bugs.length >= 108) return;
-    const bossScale = this.depth ? 8.75 + this.depth * (1.7 + this.depth * .18) : [1, 3.4, 8.75][this.act];
-    const scale = elite ? bossScale : (1 + this.time / 70) * (variant(kind) ? 1.22 : 1);
+    const bossScale = this.depth ? 9 + this.depth * (1.45 + this.depth * .12) : [1.6, 4, 8.75][this.act];
+    const scale = elite ? bossScale * (this.twins ? .62 : 1) : (1 + this.time / 70) * (variant(kind) ? 1.22 : 1);
     const hp = Math.round(health * scale * (this.route.peril ? 1.23 : 1));
-    this.bugs.push({ ...copy(p), id: ++this.serial, kind, radius, elite, hp, max: hp,
-      armor: variant(kind)?.trait === "armored", angle: this.roll() * TAU,
-      timer: Math.ceil((1 + this.roll() * 1.7) * HZ), flash: 0, ice: 0, bite: 0, stain: 0 });
+    const trait = variant(kind)?.trait;
+    const extra = trait && this.chapter >= 4 ? traits[(traits.indexOf(trait) + 1 + this.serial % 5) % 6] : undefined;
+    const bug: Bug = { ...copy(p), id: ++this.serial, kind, radius, elite, hp, max: hp,
+      extra, cache: 0, stun: 0, armor: trait === "armored" || extra === "armored", angle: this.roll() * TAU,
+      timer: Math.ceil((1 + this.roll() * 1.7) * HZ), flash: 0, ice: 0, bite: 0, stain: 0 };
+    this.bugs.push(bug);
+    return bug;
   }
   private waves() {
     const phase = wave(this.time);
@@ -402,7 +441,10 @@ export class Rush {
       const locals = variants.filter(v => v.realm === this.route.realm);
       const kind = this.time >= 12 && this.roll() < (this.route.peril ? .55 : .34) ?
         locals[Math.floor(this.roll() * locals.length)].key : group[Math.floor(this.roll() * group.length)];
-      this.spawn(kind, offset(this.player, this.roll() * TAU, 285 + this.roll() * 48));
+      const rival = this.rank("needle") + this.rank("pierce") > this.rank("wheel") + this.rank("pulse") ?
+        "guard" : "archer";
+      this.spawn(this.counter && this.serial % 4 === 0 ? rival : kind,
+        offset(this.player, this.roll() * TAU, 285 + this.roll() * 48));
       this.spawnAt = this.time + Math.max(.125, .69 / (1 + this.time / 49));
     }
     // A closing circle has a deliberate escape gap.
@@ -414,13 +456,33 @@ export class Rush {
       for (let i = 1; i < n - 1; i++) this.spawn(i % 3 ? "mite" : "gnat", offset(this.player, gap + TAU * i / n, 246));
       this.signal("ring");
     }
+    // A staggered fan cuts across a fixed orbit. The center lane stays open.
+    if (elapsed >= 24 * HZ && elapsed % (HZ * (this.depth ? 6 : 9)) === 0) {
+      const center = this.facing + Math.sin(this.time) * .72;
+      const origin = offset(this.player, center, 191);
+      for (const k of [-3, -2, -1, 1, 2, 3]) this.fire(origin, center + Math.PI + k * .17, "enemy");
+    }
+    // In later waves a second archer fires across the gap, one beat later.
+    if (this.time >= 50 && elapsed % (7 * HZ) === HZ) {
+      const origin = offset(this.player, this.facing + .85, 184);
+      const a = angle(origin, this.player);
+      for (let i = -2; i <= 2; i++) this.fire(origin, a + i * .31, "enemy");
+    }
     if (this.tick === this.encounter) {
       this.spawn(this.route.ruler, offset(this.player, this.facing + Math.PI, 218));
+      if (this.twins) {
+        const companion = bosses[(bosses.indexOf(this.route.ruler) + 1 + this.seed % 11) % bosses.length];
+        this.spawn(companion, offset(this.player, this.facing, 202));
+      }
       this.signal("boss");
     }
   }
   private place() {
+    this.startTick = this.tick;
+    this.flawless = true;
     const start = this.roll() * TAU;
+    this.doors = this.terrain("ruins") ?
+      [-1, 1].map(side => offset(this.player, start + 1, side * 114)) : [];
     const pool = shrines.filter(s => s !== this.route.shrine);
     this.buildings = [0, 1, 2].map(i => ({
       ...offset(this.player, start + i * TAU / 3, 117 + this.roll() * 48),
@@ -476,7 +538,171 @@ export class Rush {
   private trap(p: Point, radius: number, delay: number) {
     if (this.hazards.length < 14) this.hazards.push({ ...copy(p), radius, ends: this.time + delay, delay });
   }
-  private barrage(kind: Ruler, origin: Point, a: number) {
+  private incidentStep() {
+    const elapsed = this.tick - this.startTick;
+    if (elapsed === (this.depth ? 5 : 17) * HZ) {
+      const kind = events[(this.seed + this.act * 3) % events.length];
+      const point = offset(this.player, this.facing, 113);
+      this.incident = { kind, point, until: this.time + 10, progress: 0 };
+      if (kind === "courier" || kind === "wanderer") {
+        const guest = this.spawn(kind === "courier" ? "leech" : "shell", point);
+        if (guest) {
+          guest.special = kind;
+          guest.radius = kind === "courier" ? 14 : 23;
+          guest.hp = guest.max = (kind === "courier" ? 75 : 380) * (1 + this.time / 84);
+        }
+      }
+      if (kind === "clash") {
+        for (const side of [-1, 1]) for (let i = -3; i <= 3; i++) {
+          this.spawn(side < 0 ? "mite" : "dart", { x: this.player.x + side * 200, y: this.player.y + i * 39 });
+        }
+      }
+    }
+    const event = this.incident;
+    if (!event) return;
+    const { kind, progress, until } = event;
+    if (this.time >= until) {
+      this.bugs = this.bugs.filter(b => !b.special);
+      this.incident = undefined;
+      if (kind === "rain" && progress >= 3) this.prize();
+      return;
+    }
+    if (kind === "rain" && elapsed % 10 === 0) {
+      const pos = offset(this.player, elapsed / 20, 210);
+      for (const side of [-1, 0, 1]) this.fire(pos, angle(pos, this.player) + side * .24, "enemy");
+    }
+    if (kind === "clash" && elapsed % 8 === 0) {
+      for (const b of this.bugs) {
+        if (b.kind !== "mite" || b.hp <= 0) continue;
+        const rival = this.bugs.find(f => f.kind === "dart" && f.hp > 0 && length(b, f) < 52);
+        if (rival) {
+          this.mark([b, rival], plum);
+          this.hit(b, 6);
+          this.hit(rival, 6);
+        }
+      }
+    }
+  }
+  private prize() {
+    this.points += 350;
+    this.heal(1);
+    this.rerolls++;
+    this.signal("prize");
+  }
+  private fieldStep(from: Point, dashed: boolean) {
+    const p = this.player;
+    this.incidentStep();
+    if (this.terrain("grove") && this.buildings.length) {
+      const vine = this.buildings[0];
+      if (length(p, vine) < 22 && !this.anchor) this.anchor = copy(vine);
+      if (this.anchor && length(p, this.anchor) > 275) this.anchor = undefined;
+    }
+    if (this.terrain("kiln") && this.tick % (7 * HZ) === 0) this.flames = this.time + 2.5;
+    if (this.terrain("frost") && dashed) {
+      for (const b of this.bugs) if (touches(b, from, p, 52)) {
+        this.hit(b, b.ice ? 115 : 28, true);
+        this.mark([b], ice, 38);
+      }
+    }
+    if (this.doors.length && this.time >= this.portalAt) {
+      const i = this.doors.findIndex(d => touches(d, from, p, 16));
+      if (i >= 0) {
+        this.trail.push({ ...this.doors[i], time: this.time });
+        Object.assign(p, this.doors[1 - i]);
+        this.portalAt = this.time + 1.1;
+        this.mark(this.doors, plum, 0, .55);
+        this.immune = Math.max(this.immune, .35);
+      } else if (this.doors.every(d => length(d, p) > 430)) {
+        this.doors = [-1, 1].map(side => offset(p, this.facing + side * .84, 177));
+      }
+    }
+    this.history.push({ ...p, time: this.time });
+    if (this.history.length > 3 * HZ + 1) this.history.shift();
+    if (this.rage > 0) {
+      const over = this.tick - this.deadlineTick;
+      if (over === 1) this.signal("rage");
+      if (over % (2 * HZ) === 0) {
+        this.ring(offset(p, this.time, 124), 10, this.time);
+        if (this.rage >= 6) {
+          // Escalating attrition keeps the input log bounded even with regeneration.
+          this.hp = Math.max(0, this.hp - Math.floor(this.rage / 6));
+          this.flawless = false;
+          this.impact = { time: this.time, blocked: false };
+        }
+      }
+    }
+  }
+  weak(b: Bug) {
+    return offset(b, angle(b, this.player), b.radius + 19);
+  }
+  private interrupt(b: Bug) {
+    b.stun = 1.6;
+    b.timer = Math.ceil(1.8 * HZ);
+    this.webs = this.webs.filter(w => w.source !== b.id);
+    this.mark([b], gold, 68, .45);
+    this.points += 80;
+    this.signal("break");
+  }
+  private bossStep(from: Point, dashed: boolean) {
+    const p = this.player;
+    const boss = this.boss;
+    if (!boss) return;
+    if (this.cores.length && this.ward <= this.time) this.cores = [];
+    if (dashed) this.breakCores(q => touches(q, from, p, 18));
+    const cut = dashed && this.webs.find(web => web.ends > this.time &&
+      (crosses(from, p, web.a, web.b) || touches(p, web.a, web.b, 8)));
+    if (cut) {
+      const spider = this.bugs.find(b => b.id === cut.source);
+      if (spider) this.interrupt(spider);
+      this.dash = 0;
+    }
+    this.webs = this.webs.filter(web => {
+      if (web.ends <= this.time) return false;
+      if (web.armed <= this.time && touches(p, web.a, web.b, 8)) this.hurt();
+      return true;
+    });
+    if ((this.mirror || boss.kind === "oracle") && !boss.stun) {
+      const past = this.history.at(-2 * HZ - 1);
+      if (past) {
+        this.shadow.push(past);
+        if (this.shadow.length > HZ) this.shadow.shift();
+        if (this.shadow.some((q, i, line) => i && touches(p, line[i - 1], q, 8))) this.hurt();
+        if (this.mirror && this.tick % 12 === 0) this.fire(past, angle(past, p), "enemy");
+      }
+    }
+    if (!this.twins) return;
+    const other = this.bugs.find(b => b.elite && b !== boss && b.hp > 0);
+    if (!other) { this.beam = undefined; return; }
+    if (this.time >= this.beamAt && !this.beam) {
+      this.beam = { a: boss, b: other, armed: this.time + 1.2, ends: this.time + 4, source: boss.id };
+    }
+    if (!this.beam) return;
+    if (this.time >= this.beam.ends) { this.beamAt = this.time + 1; this.beam = undefined; }
+    else if (dashed && (crosses(from, p, boss, other) || touches(p, boss, other, 12))) this.breakBeam();
+    else if (this.time >= this.beam.armed && touches(p, boss, other, 10)) this.hurt();
+  }
+  private breakBeam() {
+    for (const b of this.bugs) if (b.elite) this.interrupt(b);
+    this.beamAt = this.time + 5;
+    this.beam = undefined;
+    this.dash = 0;
+  }
+  private breakCores(caught: (p: Point) => boolean) {
+    if (!this.cores.length) return;
+    this.cores = this.cores.filter(q => {
+      if (!caught(q)) return true;
+      this.ward -= .95;
+      this.mark([q], gold, 32);
+      this.points += 50;
+      return false;
+    });
+    if (!this.cores.length && this.boss) {
+      this.ward = 0;
+      this.interrupt(this.boss);
+      this.burst(this.boss, 134, 160);
+    }
+  }
+  private barrage(kind: Ruler, origin: Bug, a: number) {
     const p = this.player;
     const t = this.volley++ * .63;
     const fan = (at: Point, center: number, n: number, arc: number) => {
@@ -522,22 +748,31 @@ export class Rush {
         this.ring(origin, 12, a);
         for (let k = 0; k < 3; k++) this.spawn("gnat", offset(origin, k * TAU / 3, 22));
         break;
-      case "widow":
+      case "widow": {
+        const mid = offset(p, this.facing, 73);
+        this.webs.push({ a: offset(mid, a + 1.57, 136), b: offset(mid, a + 1.57, -136),
+          armed: this.time + .8, ends: this.time + 4, source: origin.id });
         for (const side of [-1, 1]) this.spawn("shear", offset(origin, a + side, 28));
         for (const s of this.trail.filter((_, i) => i % 28 === 0)) this.trap(s, 36, 1.04);
         break;
+      }
     }
   }
   // A warning stays at its original world position. The attack lands
   // once, so a clean sidestep or a timed dash always clears it.
   private hazardsStep() {
+    if (this.boss && this.tick % (3 * HZ) === 0 && !this.boss.stun) {
+      const boss = this.boss;
+      const a = angle(boss, this.player);
+      for (const i of [-2, -1, 0, 1, 2]) this.fire(boss, a + i * .26, "enemy");
+    }
     if (this.time >= this.trapAt) {
-      this.trapAt = this.time + (this.time < FINAL ? 7 - this.time / 46 : 2.25 - this.phase * .32);
+      this.trapAt = this.time + (this.time < FINAL ? 6 - this.time / 58 : 2.25 - this.phase * .32);
       const p = this.player;
       const r = Math.min(92, 50 + this.time * .1);
       const delay = Math.max(.62, 1.1 - this.time * .0011);
       this.trap(p, r, delay);
-      if (this.time >= 65) {
+      if (this.time >= 42) {
         const a = this.facing + Math.sin(this.tick) * .3;
         this.trap(offset(p, a, 141), r * .88, delay);
         if (this.time >= 145) this.trap(offset(p, a + Math.PI, 111), r * .76, delay);
@@ -551,16 +786,30 @@ export class Rush {
   }
   private hurt() {
     if (this.immune > 0) return;
-    const block = this.rank("shield") && this.shield <= 0;
-    if (block) {
+    const borrowed = this.grace > this.time;
+    const block = borrowed || this.rank("shield") && this.shield <= 0;
+    if (borrowed) this.grace = 0;
+    else if (block) {
       this.shield = 21 - this.rank("shield") * 3;
       if (this.has("shelter")) this.heal(1);
       if (this.has("halo")) this.burst(this.player, 138, 52);
     } else {
       this.hp = Math.max(0, this.hp - 1);
+      this.flawless = false;
       this.combo = this.chain = 0;
+      if (!this.hp && this.rank("rewind") && !this.spent) {
+        this.spent = true;
+        this.hp = Math.min(3, this.max);
+        this.burst(this.player, 178, 520, true);
+        this.mark(this.history, gold, 0, .75);
+        if (this.history.length) Object.assign(this.player, copy(this.history[0]));
+        this.trail = [];
+        this.immune = 2;
+        this.signal("rewind");
+        return;
+      }
     }
-    this.immune = 1.12;
+    this.immune = .96;
     this.impact = { time: this.time, blocked: !!block };
     this.signal(block ? "block" : "hurt");
   }
@@ -569,6 +818,12 @@ export class Rush {
     let amount = power * (1 + this.rank("power") * .2);
     if (this.roll() < this.rank("crit") * .12) amount *= this.has("forge") ? 3.5 : 2;
     amount *= 1 + this.spools * .14;
+    amount *= 1 + Math.sqrt(this.mastery) * .15;
+    if (bug.elite) {
+      const guarded = !bug.stun && this.tick - this.encounter < 8 * HZ;
+      amount *= bug.stun ? 1.7 : guarded ? .14 : .72;
+      if (this.chapter === 20 && this.phase >= 2) amount *= .78;
+    }
     if (this.time < this.forgeUntil) amount *= 1.4;
     if (radial && bug.ice > 0 && this.has("shatter")) amount *= 2.5;
     if (bug.armor) { amount *= .22; bug.armor = false; }
@@ -581,12 +836,14 @@ export class Rush {
   }
   private damage(bug: Bug, amount: number) {
     bug.hp -= amount;
-    if (!bug.elite || this.act < 2 || this.phase >= 2) return;
-    const threshold = bug.max * (2 - this.phase) / 3;
+    const stages = this.chapter === 20 ? 4 : 3;
+    if (!bug.elite || this.act < 2 || this.phase >= stages - 1 || bug !== this.boss) return;
+    const threshold = bug.max * (stages - 1 - this.phase) / stages;
     if (bug.hp <= threshold) {
       bug.hp = threshold;
       this.phase++;
       this.ward = this.time + 3.5;
+      this.cores = [0, 1, 2].map(i => offset(bug, angle(bug, this.player) + i * TAU / 3, 65));
       this.trapAt = this.time;
       this.signal("ward");
       for (let i = 0; i < 12; i++) this.fire(bug, i * TAU / 12, "enemy");
@@ -751,7 +1008,15 @@ export class Rush {
       for (const source of this.companions()) {
         const target = this.nearest(source, 330);
         if (!target) continue;
-        const count = source === p || this.has("prism") ? n : 1;
+        if (source === p && this.rank("threads") && this.time >= this.nextThread) {
+          const closed = loop(this.trail, target);
+          if (closed) {
+            this.nextThread = this.time + 1;
+            this.mark([source, target], teal);
+            this.close(closed, 2, false);
+          }
+        }
+        const count = source === p || this.has("prism") ? n + Number(this.mastery >= 1) : 1;
         for (let i = 0; i < count; i++) {
           const a = angle(source, target) + (i - (count - 1) / 2) * .135;
           this.fire(source, a, "needle", source === p ? 12 + n * 2 : 9);
@@ -798,18 +1063,33 @@ export class Rush {
   }
   private projectiles() {
     for (const s of this.shots) {
+      if (s.stolen) {
+        const target = this.nearest(s, 510);
+        if (target) {
+          const a = angle(s, target);
+          s.vx = Math.cos(a) * 390;
+          s.vy = Math.sin(a) * 390;
+        }
+      }
       const back = s.side === "return" && s.left <= 1;
       if (back) {
         if (!s.returning) { s.hit.clear(); s.returning = true; }
         move(s, angle(s, this.player), 455 / HZ);
         if (length(s, this.player) < 14) s.left = 0;
       } else {
-        s.x += s.vx / HZ;
-        s.y += s.vy / HZ;
+        const speed = s.side === "enemy" && this.time < this.focus ? .28 : 1;
+        s.x += s.vx * speed / HZ;
+        s.y += s.vy * speed / HZ;
       }
       s.left -= 1 / HZ;
       if (s.side === "enemy") {
-        if (s.left > 0 && length(s, this.player) < 12) {
+        const distance = length(s, this.player);
+        if (!s.grazed && s.left > 0 && distance >= 12 && distance < 23 && !this.immune) {
+          s.grazed = true;
+          this.grazes = Math.min(5, this.grazes + 1);
+          this.mark([s], gold, 16);
+        }
+        if (s.left > 0 && distance < 12) {
           this.hurt();
           s.left = 0;
         }
@@ -834,7 +1114,8 @@ export class Rush {
       const b = this.bugs[i];
       if (b.hp <= 0) continue;
       const kind = species(b.kind);
-      const trait = variant(b.kind)?.trait;
+      const local = variant(b.kind)?.trait;
+      const trait = (t: Trait) => local === t || b.extra === t;
       const d = length(b, p);
       if (d > 460) {
         Object.assign(b, offset(p, this.facing + (this.roll() - .5) * 3.8, 295));
@@ -844,6 +1125,7 @@ export class Rush {
       b.flash = Math.max(0, b.flash - 1 / HZ);
       b.ice = Math.max(0, b.ice - 1 / HZ);
       b.bite -= 1 / HZ;
+      if (b.stun > 0) { b.stun = Math.max(0, b.stun - 1 / HZ); continue; }
       if (b.stain > 0 && !(b.elite && this.ward > this.time)) {
         this.damage(b, 5 * Math.max(1, this.rank("dye")) / HZ);
         if (b.hp <= 0) continue;
@@ -852,6 +1134,12 @@ export class Rush {
       const target = angle(b, p);
       let a = target;
       let speed = stats[kind][1] * (1 + Math.min(.95, this.time / 630));
+      if (b.special === "courier") { a += d < 154 ? 2.3 : 1.2; speed = 132; }
+      if (kind === "scissors" && this.trail.length > 2) a = angle(b, this.trail[this.trail.length >> 1]);
+      if (kind === "queen" && this.tick % 9 === 0) {
+        const f = this.fibers.find(f => !f.gift && !f.pull && f.value && length(f, b) < 170);
+        if (f) { b.cache += f.value; f.value = 0; this.mark([f, b], plum); }
+      }
       b.timer--;
       const charge = charges(b);
       if (charge) {
@@ -864,7 +1152,7 @@ export class Rush {
         if (d < 165) a += d < 115 ? Math.PI : Math.PI / 2;
       }
       if (kind === "moth") a += Math.sin(this.time * 4 + b.id) * 1.12;
-      if (kind === "leech" && this.fibers.length) {
+      if (kind === "leech" && !b.special && this.fibers.length) {
         const f = this.fibers[b.id % this.fibers.length];
         if (f.value && !f.pull && !f.gift && length(b, f) < d) {
           a = angle(b, f);
@@ -873,16 +1161,23 @@ export class Rush {
       }
       const committed = charge && b.timer <= windup;
       if (b.timer <= (charge ? 1 - chargeSteps : 0)) {
-        const pace = 1 + Math.min(.55, this.depth * .04);
+        const pace = 1.14 + Math.min(.55, this.depth * .04) + Math.min(.65, this.rage * .05);
         const cooldown = b.elite ? (b.hp < b.max / 2 ? 1.75 : 2.7) / pace : 2.8 + this.roll() * 1.8;
         b.timer = Math.ceil(cooldown * HZ);
-        if (isBoss(kind)) this.barrage(kind, b, target);
+        if (isBoss(kind)) {
+          this.barrage(kind, b, target);
+          if (this.chapter === 20 && this.phase) this.barrage(bosses[this.phase * 3], b, target);
+        }
+        if (b.special === "wanderer") {
+          this.ring(b, 12, this.time);
+          this.trap(p, 55, .85);
+        }
         if (kind === "archer") this.fire(b, target, "enemy");
-        if (trait === "hunter") {
+        if (trait("hunter")) {
           this.fire(b, target - .19, "enemy");
           this.fire(b, target + .19, "enemy");
         }
-        if (trait === "nurse") {
+        if (trait("nurse")) {
           for (const other of this.bugs) {
             if (other !== b && !other.elite && other.hp > 0 && other.hp < other.max && length(b, other) < 90) {
               other.hp = Math.min(other.hp + 12, other.max);
@@ -890,7 +1185,7 @@ export class Rush {
             }
           }
         }
-        if (trait === "sapper") this.trap(p, 34, 1.15);
+        if (trait("sapper")) this.trap(p, 34, 1.15);
         if (kind === "brood") {
           for (let k = 0; k < 3; k++) this.spawn("gnat", offset(b, k * TAU / 3, 22));
         }
@@ -909,6 +1204,7 @@ export class Rush {
         const separation = length(near, b);
         if (separation > 0 && separation < .85 * (near.radius + b.radius)) move(b, angle(near, b), 1.4);
       }
+      if (this.time < this.focus) speed *= .32;
       move(b, a, speed * (b.ice && !committed ? .28 : 1) / HZ);
       if (length(b, p) < b.radius + 8) {
         this.hurt();
@@ -928,12 +1224,24 @@ export class Rush {
       if (b.hp > 0) { left.push(b); continue; }
       this.kills++;
       this.points += b.elite ? 500 : 10;
-      if (b.elite && this.hp > 0) {
+      if (b.special) {
+        if (b.special === "wanderer") this.reward = true;
+        else for (let k = 0; k < 6; k++) this.drop(offset(b, k * TAU / 6, 32), 3);
+        this.prize();
+        this.incident = undefined;
+      }
+      if (b.elite) {
+        this.motif = 10 + bosses.indexOf(b.kind as Ruler) + (this.flawless ? 12 : 0);
+        this.beam = undefined;
+        this.shadow = [];
+      }
+      if (b.elite && this.hp > 0 && !this.routes.length && !this.bugs.some(f => f.elite && f.hp > 0)) {
         this.routes = crossroads(this.visited, () => this.roll());
       }
-      const trait = variant(b.kind)?.trait;
-      if (trait === "barbed") this.ring(b, 4, b.angle);
-      if (trait === "spawn") this.spawn("dart", b);
+      const local = variant(b.kind)?.trait;
+      const trait = (t: Trait) => local === t || b.extra === t;
+      if (trait("barbed")) this.ring(b, 4, b.angle);
+      if (trait("spawn")) this.spawn("dart", b);
       if (species(b.kind) === "split") for (let k = 0; k < 3; k++) this.spawn("gnat", offset(b, k * TAU / 3, 17));
       if (species(b.kind) === "bloom") for (let k = 0; k < 6; k++) this.fire(b, k * TAU / 6, "enemy");
       if (this.has("plague") && b.stain > 0) {
@@ -944,12 +1252,13 @@ export class Rush {
       this.drop(b, b.elite ? 10 : 1, gift);
     }
     this.bugs = left.concat(this.bugs.slice(count));
+    if (this.webs.length) this.webs = this.webs.filter(w => this.bugs.some(b => b.id === w.source));
     const radius = 84 + this.rank("magnet") * 43;
     if (this.has("harvest") && this.tick % (8 * HZ) === 0) this.vacuum = Math.max(this.vacuum, this.time + 1);
     for (const f of this.fibers) {
       const d = length(f, this.player);
       if (!f.value || d > 780 && !f.pull) { f.value = 0; continue; }
-      if (f.pull || d < radius || this.time < this.vacuum) {
+      if (f.pull || !this.rank("greed") && (d < radius || this.time < this.vacuum)) {
         f.pull = true;
         if (d < 19) {
           if (f.gift) { this.heal(1); this.vacuum = Math.max(this.vacuum, this.time + 1); }
@@ -960,46 +1269,251 @@ export class Rush {
     }
     this.fibers = this.fibers.filter(f => f.value);
   }
-  private stitch() {
-    const p = this.player;
-    const tail = this.trail;
+  private steal(b: Bug, power: number) {
+    if (!isBoss(b.kind)) return;
+    this.interrupt(b);
+    this.shadow = [];
+    this.motif = 10 + bosses.indexOf(b.kind);
+    switch (b.kind) {
+      case "queen":
+        this.xp += b.cache * 2;
+        b.cache = 0;
+        this.vacuum = this.time + 3;
+        break;
+      case "widow": case "glacier": case "bastion":
+        this.burst(b, 185, power, true);
+        break;
+      case "anvil": case "oracle":
+        for (const q of this.hazards) this.sigils.push({ point: q, at: this.time + .2, power });
+        this.hazards = [];
+        break;
+      case "phoenix": case "scissors": case "eclipse":
+        this.charge = true;
+        this.dash = 0;
+        break;
+      default:
+        for (let i = 0; i < 10; i++) this.fire(b, i * TAU / 10, "needle", power * .3);
+    }
+    this.hit(b, power * 1.6);
+  }
+  private close(closed: NonNullable<ReturnType<typeof loop>>, lane: number, late: boolean) {
+    const { points, area, turn } = closed;
+    const { center, shape, axis } = pattern(points, area, turn, this.time, this.knots[lane]);
+    const contains = (p: Point) => inside(p, points);
+    const previous = this.knots[lane];
+    this.knots[lane] = center;
+    const power = (42 + Math.sqrt(area) * .43) * (1 + .4 * this.rank("knot")) *
+      (1 + this.grazes * .18 + Number(late) * .6 + Number(this.flames > this.time) * .5);
+    const sites = this.buildings.filter(s => !s.lit && contains(s));
+    const enemies = this.bugs.filter(b => b.hp > 0 && contains(b));
+    const shots = this.shots.filter(s => s.side === "enemy" && s.left > 0 && contains(s));
+    const loot = this.fibers.filter(f => !f.pull && f.value && contains(f));
+    const cores = this.cores.filter(contains);
+    const weak = this.bugs.filter(b => b.elite && !b.stun && b.hp > 0 && contains(this.weak(b)));
+    const mirror = this.shadow.some(contains);
+    const beam = this.beam && shape === "eight";
+    const rescue = this.incident?.kind === "rescue" && contains(this.incident.point);
+    const slash = [offset(center, axis, -208), offset(center, axis, 208)];
+    const targets = shape === "slash" ? this.bugs.filter(b => touches(b, slash[0], slash[1], b.radius + 12)) : [];
+    const effective = enemies.length || shots.length || sites.length || loot.length || weak.length ||
+      cores.length || mirror || beam || rescue || targets.length;
+    this.mark([...points, points[0]], effective ? late ? gold : teal : geometry.indigo, 0, effective ? .48 : .22);
+    if (this.has("seam")) {
+      for (const b of this.bugs) if (length(this.player, b) <= 104 && !enemies.includes(b)) this.hit(b, power);
+    }
+    if (!effective) return;
+    this.loops++;
+    this.area += area;
+    this.chain = this.time - this.lastLoop <= 4.5 ? this.chain + 1 : 1;
+    this.lastLoop = this.time;
+    this.light = this.time + 4;
+    this.grazes = 0;
+    if (this.rank("borrow")) this.grace = this.time + 3;
+    if (this.rank("replica")) this.repeats = { points, power, at: this.repeats?.at ?? this.time + 5 };
+    if (shape === "eight") this.motif = 1;
+    else if (shape === "rings") this.motif = 2;
+    if (late) this.threadColor = 6;
+    this.signal(late ? "late" : shape);
+    if (this.incident?.kind === "rescue" && ++this.incident.progress >= 2 ||
+        this.incident?.kind === "clash" &&
+        enemies.some(b => b.kind === "mite") && enemies.some(b => b.kind === "dart")) {
+      this.prize();
+      this.incident = undefined;
+    }
+    if (sites.length && enemies.length) {
+      this.burst(center, 154, power * 1.5, true);
+      this.dash = 0;
+      this.signal("resonance");
+    }
+    for (const site of sites) this.kindle(site);
+    if (cores.length) this.breakCores(contains);
+    if (beam) this.breakBeam();
+    if (mirror && this.boss && !weak.includes(this.boss)) this.steal(this.boss, power);
+    for (const b of weak) this.steal(b, power);
+    for (const f of loot) {
+      f.pull = true;
+      if (this.rank("greed")) f.value *= 2;
+    }
+    for (const s of shots) {
+      s.side = "needle";
+      s.stolen = true;
+      s.strength = power * .64;
+      s.left = 1.4;
+      s.hits = 1;
+      this.mark([s], teal, 14);
+    }
+    if (shots.length) {
+      this.focus = this.time + .2;
+      this.threadColor ??= 3;
+      if (this.incident?.kind === "rain") this.incident.progress += shots.length;
+      this.signal("steal");
+    }
+    const traits = new Set<Trait>();
+    for (const b of enemies) {
+      const trait = variant(b.kind)?.trait;
+      if (trait) traits.add(trait);
+      if (b.extra) traits.add(b.extra);
+      if (charges(b) && b.timer <= windup) {
+        this.charge = true;
+        this.dash = 0;
+        this.interrupt(b);
+      }
+      if (b.elite && (b.kind === "scissors" || b.kind === "widow")) this.interrupt(b);
+      if (!b.elite) move(b, angle(b, center), length(b, center) * .7);
+      if (shape === "rings") { b.armor = false; b.stun = 1; }
+      this.hit(b, power * (shape === "quick" ? 1.3 : 1));
+    }
+    if (traits.size >= 2) {
+      this.fusion = [...traits].slice(0, 2);
+      this.fusedUntil = this.time + 8;
+      this.signal("fusion");
+    }
+    if (shape === "quick") this.dash = Math.max(0, this.dash - .7);
+    if (shape === "slash") {
+      this.mark(slash, teal, 0, .44);
+      for (const b of targets) this.hit(b, power);
+    }
+    if (shape === "wide") {
+      this.vacuum = this.time + .9;
+      this.burst(center, 152, power * .55);
+    }
+    if (shape === "eight" || this.rank("gravity")) {
+      const q = shape === "eight" ? { x: (center.x + previous.x) / 2, y: (center.y + previous.y) / 2 } : center;
+      this.pulls.push({ ...q, at: this.time + 1, radius: shape === "eight" ? 185 : 133, power });
+    }
+    if (shape === "rings") this.sigils.push({ point: center, at: this.time + .72, power: power * 2.3 });
+    if (this.mastery >= 3 && this.chain % 3 === 0) this.lightning(center, 6, power * .56);
+    if (this.has("feast") && enemies.length >= 4) this.heal(1);
+    if (this.has("bloom")) for (let i = 0; i < 4; i++) this.mine(points[Math.floor(i * points.length / 4)]);
+    for (let i = 1; i <= this.rank("echo") + Number(this.mastery >= 6); i++) {
+      this.echoes.push({ at: this.time + i * .45, points, strength: power * .65 });
+    }
+    this.points += (enemies.length + shots.length + 1) * Math.min(this.chain, 5) * 18;
+    this.combo = enemies.length;
+    if (this.chain % 3 === 0) {
+      this.vacuum = Math.max(this.vacuum, this.time + .6);
+      this.burst(this.player, 156, 46);
+      this.points += 100;
+      this.signal("surge");
+    }
+  }
+  private trace(tail: Stitch[], p: Point, lane: number) {
     const limit = 3.1 + .8 * this.rank("silk");
-    while (tail.length && this.time - tail[0].time > limit) tail.shift();
+    const fixed = this.rank("enduring") || this.anchor && !lane;
+    if (!fixed) while (tail.length && this.time - tail[0].time > limit) tail.shift();
     if (tail.length && length(tail.at(-1)!, p) < 4) return;
     const closed = loop(tail, p);
     if (closed) {
-      const { points, area } = closed;
-      this.loops++;
-      this.area += area;
-      this.chain = this.time - this.lastLoop < 4 ? this.chain + 1 : 1;
-      this.lastLoop = this.time;
-      const power = (42 + Math.sqrt(area) * .43) * (1 + .4 * this.rank("knot"));
-      let caught = 0;
-      for (const b of this.bugs) {
-        const enclosed = inside(b, points);
-        if (enclosed) caught++;
-        if (enclosed || this.has("seam") && length(p, b) <= 104) this.hit(b, power);
-      }
-      for (const s of this.shots) if (s.side === "enemy" && inside(s, points)) s.left = 0;
-      for (const f of this.fibers) if (inside(f, points)) f.pull = true;
-      if (this.has("feast") && caught >= 4) this.heal(1);
-      if (this.has("bloom")) for (let i = 0; i < 4; i++) this.mine(points[Math.floor(i * points.length / 4)]);
-      for (let i = 1; i <= this.rank("echo"); i++) {
-        this.echoes.push({ at: this.time + i * .45, points, strength: power * .65 });
-      }
-      this.mark([...points, points[0]], teal, 0, .47);
-      this.points += caught * Math.min(this.chain, 5) * 26;
-      this.combo = caught;
-      if (this.chain % 3 === 0) {
-        this.vacuum = Math.max(this.vacuum, this.time + .6);
-        this.burst(p, 156, 46);
-        this.points += 100;
-        this.signal("surge");
-      } else this.signal("loop");
-      for (const site of this.buildings) if (!site.lit && inside(site, points)) this.kindle(site);
+      const late = !fixed && this.time - tail[closed.index].time >= limit - .27;
+      this.close(closed, lane, late);
+      if (this.rank("enduring") && !lane) this.hurt();
+      if (!lane) this.anchor = undefined;
       tail.length = 0;
     }
+    // Retain the remote end of a permanent thread at lower resolution.
+    if (tail.length >= 192) tail.splice(0, 128, ...tail.slice(0, 128).filter((_, i) => !(i % 2)));
     tail.push({ ...copy(p), time: this.time });
+  }
+  private stitch() {
+    this.trace(this.trail, this.player, 0);
+    if (this.rank("double")) {
+      const p = this.player;
+      if (!this.pivot || length(this.pivot, p) > 145) {
+        this.pivot = offset(p, this.facing + Math.PI / 2, 47);
+        this.second = [];
+      }
+      this.trace(this.second, { x: 2 * this.pivot.x - p.x, y: 2 * this.pivot.y - p.y }, 1);
+    }
+    if (this.rank("living") && this.tick % 4 === 0) {
+      for (let i = 4; i < this.trail.length - 5; i += 5) {
+        const q = this.trail[i], b = this.nearest(q, 45);
+        if (b) move(q, angle(q, b), Math.min(4, length(q, b)));
+      }
+    }
+    if (this.repeats && this.time >= this.repeats.at) {
+      const { points, power } = this.repeats;
+      this.echoes.push({ points, strength: power, at: this.time });
+      this.repeats.at += 5;
+    }
+    for (const pulse of this.pulls) {
+      if (pulse.at <= this.time) this.burst(pulse, pulse.radius, pulse.power);
+      else for (const b of this.bugs) if (!b.elite && length(b, pulse) < pulse.radius) {
+        move(b, angle(b, pulse), length(b, pulse) * .14);
+      }
+    }
+    this.pulls = this.pulls.filter(q => q.at > this.time);
+    if (this.fusedUntil > this.time && this.tick % HZ === 0) {
+      for (const trait of this.fusion) {
+        switch (trait) {
+          case "armored": this.grace = this.time + 1; break;
+          case "nurse": if (this.tick % (3 * HZ) === 0) this.heal(1); break;
+          case "barbed": this.burst(this.player, 128, 46); break;
+          case "hunter": this.lightning(this.player, 4, 32); break;
+          case "spawn": this.fire(this.player, this.facing, "return", 70); break;
+          case "sapper": this.mine(this.player); break;
+        }
+      }
+    }
+  }
+  private evade(from: Point) {
+    if (this.has("wake")) this.mine(from);
+    const p = this.player;
+    if (this.back) { Object.assign(p, this.back); this.back = undefined; }
+    else {
+      move(p, this.facing, 94);
+      if (this.rank("reverse")) this.back = copy(from);
+    }
+    this.mark([from, p], teal);
+    let perfect = this.hazards.some(h => h.ends - this.time <= .15 && length(h, from) <= h.radius);
+    for (const b of this.bugs) {
+      if (charges(b) && b.timer <= 4 && touches(b, from, p, b.radius + 14)) perfect = true;
+    }
+    if (this.charge) {
+      const end = offset(p, angle(from, p), 220);
+      this.mark([from, end], gold, 0, .44);
+      for (const b of this.bugs) if (touches(b, from, end, b.radius + 25)) this.hit(b, 214, true);
+      this.charge = false;
+    }
+    for (const shot of this.shots) {
+      if (shot.side !== "enemy" || !touches(shot, from, p, 19)) continue;
+      if (length(shot, from) <= 31) perfect = true;
+      shot.left = 0;
+      this.drop(shot, 2);
+      this.points += 35;
+      this.mark([shot], gold, 28);
+      if (this.incident?.kind === "rain") this.incident.progress++;
+      this.signal("thread");
+    }
+    this.immune = Math.max(this.immune, .4);
+    this.dash = perfect ? .36 : this.cooldown;
+    if (perfect) {
+      this.focus = this.time + .43;
+      this.threadColor = 6;
+      this.points += 90;
+      if (this.rank("borrow")) this.grace = this.time + 3;
+      this.signal("perfect");
+    }
+    if (this.has("crossfire")) this.grid(p);
   }
   step(direction: number | undefined, dash = false) {
     if (this.done || this.choosing) return;
@@ -1015,28 +1529,22 @@ export class Rush {
     const start = this.trail.at(-1);
     if (start) start.time = this.time;
     else this.trail.push({ ...this.player, time: this.time });
-    if (direction !== undefined) {
-      this.facing = direction;
-      move(this.player, direction, (151 + this.rank("step") * 16) / HZ);
+    const from = copy(this.player);
+    const speed = direction === undefined ? 0 : (151 + this.rank("step") * 16) / HZ;
+    if (direction !== undefined) this.facing = direction;
+    const glide = this.terrain("frost") ? .66 : 0;
+    this.drift.x = glide * this.drift.x + (1 - glide) * Math.cos(this.facing) * speed;
+    this.drift.y = glide * this.drift.y + (1 - glide) * Math.sin(this.facing) * speed;
+    this.player.x = Math.fround(this.player.x + this.drift.x);
+    this.player.y = Math.fround(this.player.y + this.drift.y);
+    if (this.terrain("delta")) {
+      this.current = Math.floor(this.time / 5) * 1.75 + this.seed % 6;
+      move(this.player, this.current, 22 / HZ);
     }
-    if (dash && !this.dash) {
-      if (this.has("wake")) this.mine(this.player);
-      const from = copy(this.player);
-      move(this.player, this.facing, 94);
-      this.mark([from, this.player], teal);
-      // Thread a bullet anywhere along the dash, even between ticks.
-      for (const shot of this.shots) {
-        if (shot.side !== "enemy" || !touches(shot, from, this.player, 19)) continue;
-        shot.left = 0;
-        this.drop(shot, 2);
-        this.points += 35;
-        this.mark([shot], gold, 28);
-        this.signal("thread");
-      }
-      this.immune = Math.max(this.immune, .4);
-      this.dash = this.cooldown;
-      if (this.has("crossfire")) this.grid(this.player);
-    }
+    const dashed = dash && !this.dash;
+    if (dashed) this.evade(from);
+    this.fieldStep(from, dashed);
+    this.bossStep(from, dashed);
     this.stitch();
     this.hazardsStep();
     this.network();
@@ -1044,33 +1552,50 @@ export class Rush {
     this.projectiles();
     this.enemies();
     this.loot();
-    if (this.tick === 1 || this.tick % (4 * HZ) === 0 || this.done || this.canFinish) {
+    if (this.time - this.lastLoop > 4.5) this.chain = 0;
+    if (this.tick === 1 || this.tick % (4 * HZ) === 0 || this.done || this.routes.length) {
       const { x, y } = this.player;
       const pick = this.area ? Math.min(100, Math.sqrt(this.area) * .5) :
         50 + 28 * Math.sin(x / 90) + 22 * Math.cos(y / 87);
-      if (this.picks.length === 70) { this.picks.shift(); this.yarns.shift(); }
+      if (this.picks.length === 70) { this.picks.shift(); this.yarns.shift(); this.motifs.shift(); }
       this.picks.push(Math.round(pick));
-      this.yarns.push(this.area ? 6 : this.color);
+      this.yarns.push(this.threadColor ?? (this.area ? 1 : this.color));
+      this.motifs.push(this.motif || (this.rank("double") ? 3 : 0));
+      this.motif = 0;
+      this.threadColor = undefined;
       this.area = 0;
     }
     // Settle full bars before offering a fork, including the option to finish.
+    if (this.reward && !this.choosing && !this.done) {
+      this.reward = false;
+      if (relics.filter(s => !this.rank(s)).length >= 3) this.offer(true);
+    }
     if (this.level === 45 && this.xp >= this.goal) {
       const bars = Math.floor(this.xp / this.goal);
       this.xp %= this.goal;
       this.heal(bars);
+      this.mastery += bars;
       this.points += 200 * bars;
     } else if (!this.choosing && !this.done && this.xp >= this.goal) {
       this.xp -= this.goal;
       this.level++;
-      this.offer();
+      this.offer([5, 12, 21, 32, 41].includes(this.level));
     }
   }
 }
 
-// One character per simulation step, plus upgrades, redraws and forks. Even a
-// five-minute run takes under 18 KiB and contains no raw input events.
-export interface Tape { seed: number; moves: string; gate?: Gate }
-export interface Shelf { round?: Tape; pieces: Piece[]; record: number; sound: boolean; dock: boolean }
+// One character per decision. Keep full games through three acts. Very long
+// runs roll over at a gate so playback never needs unbounded input history.
+export const ROLL_OVER = 24000;
+export interface Tape { seed: number; moves: string; gate?: Gate; day?: number }
+interface RecordRun extends Tape { points: number }
+export interface Shelf {
+  round?: Tape; best?: RecordRun; daily?: RecordRun;
+  pieces: Piece[]; record: number; sound: boolean; dock: boolean;
+}
+export function daySeed(day: number) {
+  return Math.imul(day, 0x9e3779b1) >>> 0;
+}
 export const REDRAW = 260;
 export const SELECT = 261;
 const directions = 128;
@@ -1085,7 +1610,7 @@ export function apply(game: Rush, code: number) {
     if (!game.routes[code - SELECT] && !(game.canFinish && code === SELECT + 2)) return false;
     game.choose(code - SELECT);
   } else if (game.choices.length) {
-    if (code === REDRAW && game.rerolls) game.redraw();
+    if (code === REDRAW && game.rerolls && !rare(game.choices[0])) game.redraw();
     else if (game.choices[code - SELECT]) game.choose(code - SELECT);
     else return false;
   } else {
@@ -1096,34 +1621,45 @@ export function apply(game: Rush, code: number) {
   return true;
 }
 
-export function readShelf(raw: string | null): Shelf {
+export function readShelf(raw: string | null, earlier = false): Shelf {
   if (raw === null) return { sound: false, dock: true, pieces: [], record: 0 };
-  if (raw.length > 120000) throw new Error("Invalid album");
-  const { pieces, record, sound, dock, round }: Shelf = JSON.parse(raw);
+  if (raw.length > 240000) throw new Error("Invalid album");
+  const data: Shelf = JSON.parse(raw);
+  const { pieces, record, sound, dock } = data;
+  const { round, best, daily } = earlier ? {} : data;
   const valid = (n: number, limit = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= 0 && n <= limit;
   const cloth = (piece: Piece) =>
     valid(piece.seed, 0xffffffff) && valid(piece.points, Number.MAX_SAFE_INTEGER) &&
     Array.isArray(piece.picks) && Array.isArray(piece.yarns) && piece.picks.length > 0 && piece.picks.length <= 70 &&
     piece.picks.length === piece.yarns.length && piece.picks.every(n => valid(n, 100)) &&
-    piece.yarns.every(n => valid(n, 6));
+    piece.yarns.every(n => valid(n, 6)) && (piece.motifs === undefined || Array.isArray(piece.motifs) &&
+      piece.motifs.length === piece.picks.length && piece.motifs.every(n => valid(n, 33)));
   if (!Array.isArray(pieces) || pieces.length > KEEP || !pieces.every(cloth) || !valid(record) ||
-    typeof dock !== "boolean" || typeof sound !== "boolean" || round !== undefined && (!valid(round.seed, 0xffffffff) ||
-      typeof round.moves !== "string" || round.moves.length > HZ * LIMIT + 56)) throw new Error("Invalid run");
-  if (round?.gate !== undefined) {
-    const g = round.gate, { realm, ruler, shrine, peril } = g.route;
+    typeof dock !== "boolean" || typeof sound !== "boolean" ||
+    best !== undefined && best.points !== record ||
+    daily !== undefined && (daily.day === undefined || !valid(daily.points))) throw new Error("Invalid run");
+  for (const tape of [round, best, daily]) {
+    if (tape === undefined) continue;
+    if (!valid(tape.seed, 0xffffffff) || typeof tape.moves !== "string" || tape.moves.length > ROLL_OVER + 5000 ||
+      tape.day !== undefined && (!valid(tape.day, 1e7) || tape.seed !== daySeed(tape.day))) {
+      throw new Error("Invalid tape");
+    }
+    if (tape.gate === undefined) continue;
+    const g = tape.gate, { realm, ruler, shrine, peril } = g.route;
     const owned = Object.keys(g.build) as Skill[];
-    if (!cloth(g) || g.seed !== round.seed || !valid(g.act, 1e8) || g.act < 3 ||
+    if (!cloth(g) || g.seed !== tape.seed || !valid(g.act, 1e8) || g.act < 3 ||
       !valid(g.color, 5) || !valid(g.tick, g.act * LIMIT * HZ) || g.tick < FINAL * HZ ||
       !realms.includes(realm) ||
       !(rulers[realm] as readonly Ruler[]).includes(ruler) || shrines[realms.indexOf(realm)] !== shrine ||
       typeof peril !== "boolean" || !Array.isArray(g.recent) || g.recent.length !== 3 || g.recent[2] !== realm ||
       new Set(g.recent).size !== 3 || !g.recent.every(key => realms.includes(key)) ||
-      !owned.every(k => skills.includes(k) && [1, 2, 3].includes(rank(g.build, k))) ||
+      !owned.every(k => skills.includes(k) && (rare(k) ? g.build[k] === 1 : [1, 2, 3].includes(rank(g.build, k)))) ||
       !g.build.needle || owned.filter(k => weapons.has(k)).length > 6 ||
-      owned.reduce((sum, k) => sum + rank(g.build, k), 0) > 45 ||
+      owned.reduce((sum, k) => sum + rank(g.build, k), 0) > 45 + relics.length ||
+      !g.level || !valid(g.level, 45) || typeof g.spent !== "boolean" || !valid(g.mastery) || !g.motifs ||
       !valid(g.hp, 8 + rank(g.build, "heart") * 2) || !g.hp || !valid(g.spools, g.act) ||
-      !valid(g.rerolls, 3 + g.act * 3) || !valid(g.xp, 5000) ||
+      !valid(g.rerolls, 3 + g.act * 4) || !valid(g.xp, 5000) ||
       ![g.loops, g.kills, g.captured].every(n => valid(n))) throw new Error("Invalid gate");
   }
-  return { pieces, record, sound, dock, round };
+  return { pieces, record, sound, dock, round, best, daily };
 }

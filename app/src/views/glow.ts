@@ -244,6 +244,74 @@ function motion() {
   };
 }
 
+function field(c: Pen, g: Rush, p: Point, clock: number, width: number, height: number) {
+  if (g.terrain("dusk") && g.light < g.time) {
+    const shade = c.createRadialGradient(p.x, p.y, 70, p.x, p.y, 255);
+    shade.addColorStop(0, "#28245100");
+    shade.addColorStop(1, "#28245191");
+    c.fillStyle = shade;
+    c.fillRect(p.x - width / 2, p.y - height / 2, width, height);
+  }
+  if (g.terrain("delta")) {
+    const a = g.current;
+    for (let i = -2; i <= 2; i++) for (const side of [-1, 1]) {
+      const center = offset(p, a, i * 128 + clock * 48 % 128);
+      const point = offset(center, a + 1.57, side * 92);
+      path(c, [offset(point, a + 2.5, 12), point, offset(point, a - 2.5, 12)], "#328b9e80", 2);
+    }
+  }
+  if (g.terrain("grove")) {
+    const vine = g.buildings[0];
+    circle(c, vine, 24, "#25a5991a", teal, 1);
+    for (let i = 0; i < 5; i++) kite(c, offset(vine, i * tau / 5, 24), i * tau / 5 + 1, 7, teal, shell);
+  }
+  for (const door of g.doors) {
+    circle(c, door, 18, "#92529a22", plum, 2);
+    for (let i = 0; i < 4; i++) {
+      const a = clock + i * tau / 4;
+      kite(c, offset(door, a, 14), a + 1.57, 8, plum, shell);
+    }
+  }
+  for (const q of g.pulls) {
+    const r = q.radius * Math.min(1, q.at - g.time);
+    circle(c, q, r, "#7467a42c", plum);
+    for (let i = 0; i < 8; i++) {
+      const a = clock * 4 + tau * i / 8;
+      kite(c, offset(q, a, r), a + .95, 7, plum, shell);
+    }
+  }
+  if (g.incident?.kind === "rescue") {
+    const q = g.incident.point;
+    circle(c, q, 22, shell, gold);
+    for (let i = -1; i <= 1; i++) {
+      path(c, [{ x: q.x - 10, y: q.y + 6 * i }, { x: q.x + 10, y: q.y + 6 * i }], teal, 3);
+      path(c, [{ y: q.y - 10, x: q.x + 6 * i }, { y: q.y + 10, x: q.x + 6 * i }], gold, 2);
+    }
+  }
+}
+
+function warnings(c: Pen, g: Rush, clock: number) {
+  for (const web of g.beam ? [...g.webs, g.beam] : g.webs) {
+    const line = [web.a, web.b];
+    const live = web.armed <= g.time;
+    path(c, line, live ? "#bd274346" : "#fffaf0aa", 13);
+    if (!live) c.setLineDash([6, 5]);
+    path(c, line, red, live ? 4 : 2);
+    c.setLineDash([]);
+    if (live) path(c, line, "#ffdec2", 1);
+  }
+  if (g.shadow.length) {
+    path(c, g.shadow, "#cb3a474a", 13);
+    path(c, g.shadow, "#993b52", 2);
+    kite(c, g.shadow.at(-1)!, clock, 14, red, shell);
+  }
+  for (const core of g.cores) {
+    circle(c, core, 15, shell, gold, 2);
+    kite(c, core, clock, 13, gold, ink);
+    kite(c, core, clock + 1.57, 9, gold, ink);
+  }
+}
+
 export function painter() {
   const position = motion();
   // Dense waves can leave hundreds of identical pickups on screen.
@@ -277,6 +345,7 @@ export function painter() {
     c.save();
     c.translate(-p.x, -p.y);
     const clock = still ? 0 : at;
+    if (!intro) field(c, g, p, clock, width, height);
     const lit = g.buildings.filter(b => b.lit);
     if (lit.length > 1) {
       path(c, lit, "#13786f88", 1.9, lit.length === 3 ? "#30bea41a" : undefined);
@@ -329,6 +398,13 @@ export function painter() {
       c.globalAlpha = still ? .6 : k;
       if (m.points.length > 1) {
         const enclosed = m.closed;
+        if (enclosed && !still) {
+          c.save();
+          const pivot = m.points[0];
+          c.translate(pivot.x, pivot.y);
+          c.scale(.45 + .55 * k, .45 + .55 * k);
+          c.translate(-pivot.x, -pivot.y);
+        }
         path(c, m.points, m.color, enclosed ? 6 : 3, enclosed ? m.color + "2b" : undefined);
         if (!still && k > .22) {
           if (enclosed) {
@@ -351,6 +427,7 @@ export function painter() {
             kite(c, m.points[i], k * 4 + i, 8 * k, "#fff2a1", m.color);
           }
         }
+        if (enclosed && !still) c.restore();
       } else if (m.radius > 18 || still) {
         circle(c, m.points[0], m.radius * (still ? 1 : 1 - k * .8), m.color + "19", m.color, 3);
       } else {
@@ -380,8 +457,14 @@ export function painter() {
     if (g.trail.length > 1) {
       path(c, g.trail, "#25a59936", 12);
       path(c, g.trail, shell, 6);
-      path(c, g.trail, teal, 3.4);
+      const active = g.flames > g.time || g.charge;
+      path(c, g.trail, active ? gold : teal, active ? 4.8 : 3.4);
       circle(c, g.trail[0], 4.5, teal, shell);
+    }
+    if (g.second.length) {
+      path(c, g.second, shell, 5);
+      path(c, g.second, plum, 2.8);
+      kite(c, g.second.at(-1)!, g.facing + Math.PI, 18, plum, shell, 2.5);
     }
     if (!still && g.trail.length > 4) {
       const tip = g.trail[Math.floor((clock * 1.6 % 1) * g.trail.length)];
@@ -409,11 +492,24 @@ export function painter() {
       c.drawImage(img, -size, -size, size * 2, size * 2);
       c.restore();
       const ward = b.elite && g.ward > g.time;
+      if (b.special || b.extra) {
+        circle(c, pos, b.radius + 5, "#ffffff08", b.special ? gold : plum, 1.8);
+        kite(c, offset(pos, -1.57, b.radius + 7), 1.57, 7, b.special ? gold : plum, shell);
+      }
       if (b.elite) {
+        if (!ward && !b.stun) {
+          const core = g.weak(b);
+          path(c, [b, core], gold, 2);
+          circle(c, core, 12, "#fff5c3", gold);
+          kite(c, core, clock, 9, gold, ink);
+        }
         for (let i = 0; i < 6; i++) {
           const a = i * tau / 6 + clock * .64;
           kite(c, offset(pos, a, b.radius + 7), a + 1.57, 5.8, "#ffce69", "#74304a");
         }
+      }
+      if (b.stun) {
+        for (let i = 0; i < 3; i++) kite(c, offset(pos, i * tau / 3 + clock, b.radius + 6), clock, 8, gold, shell);
       }
       if (b.ice || b.stain > 0 || ward) {
         circle(c, pos, b.radius + 4, "#ffffff24", ward ? gold : b.ice ? ice : plum, 2.5);
@@ -423,8 +519,8 @@ export function painter() {
       if (s.side === "enemy" || !visible(s, 38)) continue;
       const shot = position(s, g.tick, mix);
       if (s.side === "needle") {
-        path(c, [shot, { x: shot.x - s.vx / 24, y: shot.y - s.vy / 24 }], indigo, 3);
-        circle(c, shot, 2.8, gold);
+        path(c, [shot, { x: shot.x - s.vx / 24, y: shot.y - s.vy / 24 }], s.stolen ? teal : indigo, s.stolen ? 5 : 3);
+        circle(c, shot, s.stolen ? 4 : 2.8, s.stolen ? "#a1ffe3" : gold);
       } else {
         circle(c, shot, 8, "#faf3c4", plum, 3);
         kite(c, shot, clock * 8, 12, plum, shell);
@@ -437,6 +533,11 @@ export function painter() {
     if (g.impact && g.time - g.impact.time < .34) {
       impact(c, p, width, height, g.impact.blocked, Math.max(0, at - g.impact.time) / .34, still);
     }
+    warnings(c, g, clock);
+    for (let i = 0; i < g.grazes; i++) {
+      kite(c, offset(p, -2.2 + i * .32, 31), 1.57, 5, gold, shell);
+    }
+    if (g.time < g.focus) circle(c, p, 42, "#ecc56930", gold);
     // Hostile projectiles stay above friendly effects, with a contrasting core.
     for (const s of g.shots) if (s.side === "enemy") {
       if (!visible(s, 30)) continue;
@@ -453,7 +554,7 @@ export function painter() {
         kite(c, offset(p, a, 26), a, 4.8, "#ffe683", gold, 1);
       }
     }
-    if (g.rank("shield") && g.shield === 0) circle(c, p, 25, "#33998112", teal, 2.6);
+    if (g.grace > g.time || g.rank("shield") && g.shield === 0) circle(c, p, 25, "#33998112", teal, 2.6);
     for (const q of g.companions(p, at).reverse()) {
       const r = intro ? 42 : p === q ? 23 : 13;
       if (q === p) {

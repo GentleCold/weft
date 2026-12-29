@@ -6,13 +6,14 @@ import { arms, arsenal, bosses, enemies, shrines, terrain, variants } from "../s
 
 const imports = registerHooks({
   resolve(name, context, next) {
-    return next(name === "./expedition" || name === "./loom" ? name + ".ts" : name, context);
+    return next(name === "./knots" || name === "./expedition" || name === "./loom" ? name + ".ts" : name, context);
   },
 });
 const {
   apply, bonds, chargeRange, command, core, empowered, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs,
-  readShelf, REDRAW, Rush, SELECT, skills, unlocks, weapons,
+  daySeed, readShelf, relics, REDRAW, Rush, SELECT, skills, unlocks, weapons,
 } = await import("../src/lib/loom.ts");
+const { pattern } = await import("../src/lib/knots.ts");
 const { pilot } = await import("../src/lib/pilot.ts");
 imports.deregister();
 
@@ -106,6 +107,7 @@ test("the opening dash has a full tail lifetime regardless of idle time before d
       }
     };
     move(undefined, idle);
+    g.buildings = [{ x: 74, y: 24, lit: false, kind: "well" }];
     g.step(0, true);
     move(Math.PI / 2, 10);
     move(Math.PI, 10);
@@ -134,18 +136,26 @@ test("cutters and snares detect the midpoint between the distant ends of a dash"
   }
 });
 
-test("three connected loops release a wave, draw distant pickups and weave a gold row", () => {
+test("three effective loops release a wave and draw distant pickups, empty loops earn nothing", () => {
   const g = new Rush(3);
-  g.immune = 10;
-  for (let i = 0; i < 10 * HZ && g.loops < 3; i++) {
-    if (g.choices.length) g.choose(0);
-    g.fibers = [{ x: 500, y: 0, value: 1, pull: false }];
-    g.step(g.time * 2.5);
+  g.bugs = [];
+  g.buildings = [];
+  const ring = () => {
+    g.trail = square();
+    g.stitch();
+  };
+  ring();
+  assert.equal(g.loops, 0);
+  assert.equal(g.chain, 0);
+  g.fibers = [{ x: 500, y: 0, value: 1, pull: false }];
+  for (let i = 0; i < 3; i++) {
+    g.drop({ x: 40, y: 40 }, 1);
+    ring();
   }
   assert.equal(g.chain, 3);
   assert.equal(g.event, "surge");
+  g.loot();
   assert(g.fibers[0].pull);
-  assert(g.piece().yarns.includes(6));
 });
 
 test("seam damages outside enemies without inflating the capture count or triggering feast", () => {
@@ -183,7 +193,7 @@ test("the charge lane ends where an unobstructed attacker stops", () => {
 });
 
 test("all 42 sigils strike, inherit their own element and resonate only with the matching ability", () => {
-  assert.equal(new Set(skills).size, 66);
+  assert.equal(new Set(skills).size, 76);
   assert.equal(weapons.size, 51);
   for (const key of arms) {
     const { catalyst, dye } = arsenal.get(key);
@@ -367,14 +377,14 @@ test("plague spreads when the last tick of dye is lethal", () => {
   assert.equal(neighbor.stain, 2);
 });
 
-test("even lethal hits must wait out both final boss wards", () => {
+test("lethal hits cannot skip the two unopened cocoons", () => {
   const g = new Rush(12);
   g.visited = ["grove", "kiln", "frost"];
   g.tick = FINAL * HZ - 1;
   g.step();
   const boss = g.boss;
   const strike = () => {
-    g.shots.push({ side: "needle", x: boss.x, y: boss.y, vx: 0, vy: 0, left: 1, strength: boss.max,
+    g.shots.push({ side: "needle", x: boss.x, y: boss.y, vx: 0, vy: 0, left: 1, strength: boss.max * 10,
       hits: 1, hit: new Set() });
     g.step();
   };
@@ -399,16 +409,8 @@ function play(seed, move) {
   while (!game.done) {
     let code;
     if (game.routes.length) code = game.canFinish ? SELECT + 2 : SELECT;
-    else if (game.choices.length) {
-      const options = game.choices.map((key, index) => ({
-        index, weight: (unlocks(game.build, key).length ? 10 : 0) + Number(!!game.rank(key)) +
-          (key === "mend" || key === "shield" ? 4 : 0),
-      }));
-      code = SELECT + options.sort((a, b) => b.weight - a.weight)[0].index;
-    } else {
-      const t = game.time;
-      code = command(move ? t * 2.4 + Math.sin(t * .8) * .25 : undefined, move && game.hp <= 3 && t % 3 < .04);
-    }
+    else if (move || game.choices.length) code = pilot(game);
+    else code = command(undefined, false);
     assert(apply(game, code));
     moves += String.fromCharCode(48 + code);
     game.bugs.forEach(b => seen.add(b.kind));
@@ -509,7 +511,7 @@ test("the automatic pilot takes ordinary inputs across gates, with bounded, repl
   edge.tick = 15949;
   assert(!edge.done);
   edge.step();
-  assert(edge.done && !apply(edge, 0));
+  assert(!edge.done && apply(edge, 0) && edge.rage > 0);
   const later = new Rush(g.seed, { ...gate, act: 99 });
   const briefing = x => (x.deadlineTick - x.encounter) / HZ;
   assert(briefing(later) < briefing(g) && briefing(later) >= 30);
@@ -526,18 +528,25 @@ test("each region cycles through six grounds without consuming simulation random
   }
 });
 
-test("a time limit ends the round and malformed or oversized saves are rejected", () => {
+test("enrage gives time to rally, attrition ends stalemates and oversized saves are rejected", () => {
   const game = new Rush(3);
-  game.tick = game.deadlineTick - 1;
+  game.tick = game.deadlineTick;
+  game.bugs = [];
+  game.immune = 200;
   game.step();
-  assert(game.done && !game.won && game.hp);
+  assert(!game.done && game.hp === 8 && game.rage > 0);
+  for (let i = 0; i < 24 * HZ && !game.done; i++) {
+    if (game.choices.length) game.choose(0);
+    game.step();
+  }
+  assert(game.done && !game.won && !game.hp);
   const piece = game.piece();
   const data = { ...readShelf(null), pieces: [piece] };
   assert.deepEqual(readShelf(JSON.stringify(data)).pieces[0], piece);
   for (const invalid of [
     { pieces: Array(KEEP + 1).fill(piece) }, { pieces: [{ ...piece, yarns: [] }] },
     { pieces: [{ ...piece, picks: [101] }] }, { pieces: [{ ...piece, yarns: [7] }] },
-    { round: { seed: 1, moves: "a".repeat(9000) } }, { round: { seed: -1, moves: "" } },
+    { round: { seed: 1, moves: "a".repeat(30000) } }, { round: { seed: -1, moves: "" } },
   ]) assert.throws(() => readShelf(JSON.stringify({ ...data, ...invalid })));
 });
 
@@ -637,5 +646,186 @@ test("leaving a live round saves once, releases the frame and restores a paused 
     assert.equal(paints - first, hz);
     assert.equal(frame.tick, 1 + HZ);
     dispose();
+  }
+  saved = undefined;
+  const daily = open();
+  daily.mode(true);
+  await Promise.resolve();
+  const day = daily.daily();
+  assert.equal(frame.seed, daySeed(day));
+  daily.start();
+  await Promise.resolve();
+  for (let i = 0; i < 5000; i++) {
+    if (!draw) {
+      if (frame.done) break;
+      daily.choose(0);
+    } else draw(clock += 100);
+  }
+  await Promise.resolve();
+  assert(frame.done && daily.saved().daily.points === frame.points);
+  const after = writes;
+  const best = daily.saved().daily;
+  daily.watch(best);
+  await Promise.resolve();
+  daily.faster();
+  daily.toggle();
+  daily.dash();
+  await Promise.resolve();
+  assert(!daily.automatic() && daily.fast());
+  for (let i = 0; i < 2000 && draw; i++) draw(clock += 100);
+  await Promise.resolve();
+  assert(!daily.replay() && !daily.failed() && !daily.playing());
+  assert.equal(writes, after);
+  assert.equal(daily.saved().pieces.length, 1);
+  assert.equal(daily.daily(), day);
+  dispose();
+});
+
+function square(time = 0) {
+  return [[0, 0], [40, 0], [80, 0], [80, 80], [0, 80], [0, 20]].map(([x, y]) => ({ x, y, time }));
+}
+
+test("shape recognition follows the long axis, winding and time between closures", () => {
+  const points = square();
+  const first = pattern(points, 6400, 1, 0);
+  assert.equal(first.shape, "quick");
+  assert.equal(pattern(points, 6400, 1, 2, first.center).shape, "rings");
+  assert.equal(pattern(points, 6400, 1, 6, first.center).shape, "quick");
+  const adjacent = points.map(p => ({ x: p.x + 81, y: p.y }));
+  assert.equal(pattern(adjacent, 6400, -1, 2, first.center).shape, "eight");
+  assert.equal(pattern(adjacent, 6400, 1, 2, first.center).shape, "quick");
+  assert.equal(pattern(points, 16000, 1, 0).shape, "wide");
+  const diagonal = pattern(points.map(({ x, y }) => ({ x: x * 4 + y, y: x * 4 - y })), 6400, 1, 0);
+  assert.equal(diagonal.shape, "slash");
+  assert(Math.abs(diagonal.axis - Math.PI / 4) < .1);
+});
+
+test("stealing a charge, two traits and a projectile uses the same closing segment", () => {
+  const g = new Rush(6);
+  g.bugs = [];
+  g.buildings = [];
+  for (const key of ["dart", "kiln_hunter", "kiln_nurse"]) g.spawn(key, { x: 24, y: 25 });
+  g.bugs[0].timer = 1;
+  g.fire({ x: 45, y: 42 }, 0, "enemy");
+  g.trail = square();
+  g.stitch();
+  assert(g.charge && g.focus > 0 && g.shots[0].stolen);
+  assert.equal(g.shots[0].side, "needle");
+  assert.deepEqual(g.fusion, ["hunter", "nurse"]);
+  assert.equal(g.fusedUntil, 8);
+  const target = g.spawn("shell", { x: 175, y: 0 });
+  g.step(0, true);
+  assert(!g.charge && target.hp <= 0);
+});
+
+test("a graze counts once, a close dash refunds cooldown and leaves gold in the cloth", () => {
+  const g = new Rush(5);
+  g.bugs = [];
+  g.fire({ x: 20, y: 0 }, 0, "enemy");
+  g.shots[0].vx = 0;
+  g.projectiles();
+  g.projectiles();
+  assert.equal(g.grazes, 1);
+  g.step(0, true);
+  assert(g.focus > g.time && g.dash < .5);
+  assert.deepEqual(g.yarns, [6]);
+});
+
+test("a dash cracks cores, the last core interrupts the ward and hits its owner", () => {
+  const g = new Rush(5);
+  g.visited = ["kiln", "delta", "grove"];
+  g.tick = FINAL * HZ;
+  const boss = g.spawn("spindle", { x: 120, y: 0 });
+  g.damage(boss, boss.max);
+  const before = boss.hp;
+  assert.equal(g.cores.length, 3);
+  g.player.x = 94;
+  g.bossStep({ x: 0, y: 0 }, true);
+  assert.equal(g.cores.length, 2);
+  assert(g.ward < g.time + 3);
+  g.breakCores(() => true);
+  assert(!g.ward && boss.stun && boss.hp < before);
+});
+
+test("twin rulers share a breakable beam and the exit waits for both", () => {
+  const g = new Rush(5);
+  g.checkpoint = { act: 9, tick: 7000 };
+  g.tick = g.encounter - 1;
+  g.step();
+  assert(g.beam);
+  const [a, b] = g.bugs.filter(b => b.elite);
+  Object.assign(a, { x: 0, y: 10 });
+  Object.assign(b, { x: 0, y: -10 });
+  g.player.x = 42;
+  g.bossStep({ x: -42, y: 0 }, true);
+  assert(!g.beam && a.stun && b.stun);
+  a.hp = 0;
+  g.loot();
+  assert(!g.routes.length);
+  b.hp = 0;
+  g.loot();
+  assert(g.canFinish);
+});
+
+test("relic offers are distinct and change the rules without taking a weapon slot", () => {
+  const g = new Rush(29);
+  assert.equal(relics.length, 10);
+  g.offer(true);
+  assert.equal(new Set(g.choices).size, 3);
+  assert(g.choices.every(k => relics.includes(k)));
+  assert(!apply(g, REDRAW));
+  for (const key of ["double", "greed", "gravity", "replica", "reverse", "rewind", "borrow"]) {
+    g.choices = [key];
+    g.choose(0);
+  }
+  assert.equal(g.held, 1);
+  assert.equal(g.max, 1);
+  g.drop({ x: 30, y: 30 }, 3);
+  g.loot();
+  assert(!g.fibers[0].pull);
+  g.trail = square();
+  g.stitch();
+  assert.equal(g.fibers[0].value, 6);
+  assert(g.second.length && g.pulls.length && g.repeats && g.grace);
+  g.evade({ ...g.player });
+  g.evade({ ...g.player });
+  assert.deepEqual(g.player, { x: 0, y: 0 });
+  g.grace = g.immune = 0;
+  g.history = [{ x: 17, y: 9, time: 0 }];
+  g.hurt();
+  assert(g.spent && g.hp === 1 && g.player.x === 17);
+  g.immune = 0;
+  g.hurt();
+  assert(g.done);
+});
+
+test("all five field challenges expire and permanent threads stay bounded", () => {
+  const seen = new Set();
+  for (let seed = 1; seed <= 5; seed++) {
+    const g = new Rush(seed);
+    g.tick = HZ * 17;
+    g.incidentStep();
+    seen.add(g.incident.kind);
+    g.tick += 10 * HZ;
+    g.incidentStep();
+    assert(!g.incident && !g.bugs.some(b => b.special));
+    g.build.enduring = 1;
+    for (let i = 0; i < 900; i++) {
+      g.player.x += 5;
+      g.tick++;
+      g.stitch();
+    }
+    assert(g.trail.length <= 192 && g.trail[0].time < 18 + 10);
+  }
+  assert.equal(seen.size, 5);
+});
+
+test("daily and personal tapes are validated separately from the active run", () => {
+  const day = 20816;
+  const tape = { day, seed: daySeed(day), points: 42, moves: "A" };
+  const shelf = { ...readShelf(null), best: tape, daily: tape, record: 42 };
+  assert.deepEqual(readShelf(JSON.stringify(shelf)).daily, tape);
+  for (const fields of [{ day: day + 1 }, { seed: 0 }, { gate: {} }, { points: -1 }]) {
+    assert.throws(() => readShelf(JSON.stringify({ ...shelf, daily: { ...tape, ...fields } })));
   }
 });

@@ -1,13 +1,15 @@
 import { createSignal, onCleanup } from "solid-js";
 
-import { apply, command, HZ, KEEP, readShelf, REDRAW, Rush, SELECT, type Shelf, type Skill } from "../lib/loom";
+import {
+  apply, command, daySeed, HZ, KEEP, readShelf, REDRAW, ROLL_OVER, Rush, SELECT, type Shelf, type Skill, type Tape,
+} from "../lib/loom";
 import { pilot } from "../lib/pilot";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
 export function createLoom(
   paint: (r: Rush, mix: number) => void, direction: () => number | undefined, reset: () => void, smooth = () => false,
 ) {
-  const key = profileKey("weft.expedition");
+  const key = profileKey("weft.tide");
   let shelf: Shelf;
   let damaged = false;
   try {
@@ -16,7 +18,8 @@ export function createLoom(
     if (raw === null) {
       // Keep preferences across rulesets. Old replays belong to the old simulation.
       try {
-        const previous = readShelf(localStorage.getItem(profileKey("weft.rush")));
+        const previous = readShelf(localStorage.getItem(profileKey("weft.expedition")) ??
+          localStorage.getItem(profileKey("weft.rush")), true);
         shelf.dock = previous.dock;
         shelf.sound = previous.sound;
       } catch { /* The album reports unreadable earlier work. */ }
@@ -28,8 +31,14 @@ export function createLoom(
   const [restoring, restore] = createSignal(!!shelf.round);
   const [automatic, automate] = createSignal(false);
   const [picked, showPick] = createSignal<{ skill: Skill; until: number }>();
+  const [daily, setDay] = createSignal<number | undefined>(shelf.round?.day);
+  const [replay, setReplay] = createSignal<Tape>();
+  const [fast, speed] = createSignal(false);
   const [record, mark] = createSignal(false);
   let game = new Rush(shelf.round?.seed ?? seed(), shelf.round?.gate);
+  let origin = shelf.round?.gate;
+  let playback: Tape | undefined;
+  let index = 0;
   let moves = shelf.round?.moves ?? "";
   let running = false, dash = false, frame = 0, timer = 0, last = 0, elapsed = 0;
   let audio: AudioContext | undefined;
@@ -53,9 +62,9 @@ export function createLoom(
       save();
     }
   }
+  function tape(): Tape { return { seed: game.seed, moves, gate: origin, day: daily() }; }
   function persist() {
-    const gate = game.checkpoint;
-    const round = (moves || gate) && !game.done ? { seed: game.seed, moves, gate } : undefined;
+    const round = playback ? shelf.round : (moves || origin) && !game.done ? tape() : undefined;
     shelf = { ...shelf, round };
     if (damaged || restoring() || !currentProfile()) return false;
     try {
@@ -85,12 +94,16 @@ export function createLoom(
     running = false;
     play(false);
     update(game);
-    save();
+    if (!playback) save();
   }
   function input(code: number) {
     const previous = game.checkpoint;
     if (!apply(game, code)) return false;
-    moves = previous === game.checkpoint ? moves + String.fromCharCode(48 + code) : "";
+    moves += String.fromCharCode(48 + code);
+    if (previous !== game.checkpoint && moves.length > ROLL_OVER) {
+      origin = game.checkpoint;
+      moves = "";
+    }
     return true;
   }
   function autoPick() {
@@ -101,6 +114,10 @@ export function createLoom(
     save();
   }
   function finish() {
+    const run = { ...tape(), points: game.points };
+    if (!shelf.best || run.points > shelf.record) shelf.best = run;
+    if (run.day !== undefined && (!shelf.daily || run.day > shelf.daily.day! ||
+        run.day === shelf.daily.day && run.points > shelf.daily.points)) shelf.daily = run;
     mark(game.points > shelf.record);
     shelf.record = Math.max(shelf.record, game.points);
     shelf.pieces = [game.piece(), ...shelf.pieces].slice(0, KEEP);
@@ -108,10 +125,30 @@ export function createLoom(
     if (running) pause();
     else { reset(); update(game); save(); }
   }
+  function change(next?: Tape) {
+    if (running || restoring() || !playback && game.tick && !game.done) return;
+    game = new Rush(next?.seed ?? seed(), next?.gate);
+    origin = next?.gate;
+    moves = "";
+    setDay(next?.day);
+    mark(false);
+    update(game);
+    draw();
+  }
+  function watch(tape?: Tape) {
+    if (restoring() || !playback && game.tick && !game.done) return;
+    pause();
+    change(tape ?? (daily() === undefined ? undefined : today()));
+    index = 0;
+    playback = tape;
+    setReplay(tape);
+    speed(false);
+    if (tape) start();
+  }
   function tick(now: number) {
     if (!running) return;
     if (now - last > 350) return pause();
-    elapsed += Math.max(0, now - last) * HZ;
+    elapsed += Math.max(0, now - last) * HZ * (playback && fast() ? 3 : 1);
     last = now;
     // The display clock drives interpolation. Only fixed ticks consume input.
     if (elapsed < 1000) {
@@ -122,6 +159,16 @@ export function createLoom(
     const step = Math.floor(game.tick / 3), loops = game.loops, hp = game.hp, kills = game.kills;
     while (elapsed >= 1000) {
       elapsed -= 1000;
+      if (playback) {
+        do {
+          const ok = apply(game, playback.moves.charCodeAt(index++) - 48);
+          if (!ok || game.done || index === playback.moves.length) {
+            if (!ok || !game.done || index !== playback.moves.length) setFailed(true);
+            return watch();
+          }
+        } while (game.choosing);
+        continue;
+      }
       input(automatic() ? pilot(game) : command(direction(), dash));
       dash = false;
       if (game.choosing && automatic()) { autoPick(); sound(4); }
@@ -144,10 +191,8 @@ export function createLoom(
   }
   function start() {
     if (running || restoring() || game.choosing) return;
-    if (game.done) {
-      game = new Rush(seed());
-      moves = "";
-      mark(false);
+    if (game.done || !playback && !game.tick && daily() !== undefined && daily() !== today().day) {
+      change(daily() === undefined ? undefined : today());
     }
     running = true;
     last = performance.now();
@@ -158,7 +203,7 @@ export function createLoom(
     frame = requestAnimationFrame(tick);
   }
   function toggle() {
-    if (restoring()) return;
+    if (restoring() || playback) return;
     if (automatic()) return manual();
     reset();
     dash = false;
@@ -167,7 +212,7 @@ export function createLoom(
     if (!running) start();
   }
   function choose(code: number) {
-    if (restoring() || !game.choosing || !input(code)) return;
+    if (restoring() || playback || !game.choosing || !input(code)) return;
     if (game.done) return finish();
     update(game);
     save();
@@ -179,7 +224,7 @@ export function createLoom(
   function resume() {
     const deadline = performance.now() + 6;
     while (cursor < moves.length) {
-      if (!apply(game, moves.charCodeAt(cursor++) - 48) || game.done || game.checkpoint !== shelf.round?.gate) {
+      if (!apply(game, moves.charCodeAt(cursor++) - 48) || game.done) {
         damaged = true;
         setFailed(true);
         game = new Rush(seed());
@@ -192,17 +237,23 @@ export function createLoom(
     update(game);
     draw();
   }
+  function today() {
+    const day = Math.floor(Date.now() / 86400000);
+    return { day, seed: daySeed(day), moves: "" };
+  }
   if (shelf.round) timer = window.setTimeout(resume, 0);
   onCleanup(() => {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
-    if (running) persist();
+    if (running && !playback) persist();
     if (audio) void audio.close();
   });
   return {
     saved, failed, playing, restoring, record, snapshot, draw, pause, start,
-    automatic, toggle, manual, picked,
-    dash() { if (running) { manual(); dash = true; } },
+    automatic, toggle, manual, picked, daily, watch, replay, fast,
+    faster() { speed(!fast()); },
+    mode(challenge: boolean) { if (!playback) change(challenge ? today() : undefined); },
+    dash() { if (running && !playback) { manual(); dash = true; } },
     choose(index: number) { choose(SELECT + index); },
     redraw() { choose(REDRAW); },
     sound() { shelf.sound = !shelf.sound; save(); sound(3); },

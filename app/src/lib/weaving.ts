@@ -65,7 +65,7 @@ export function ribbons(raw: string | null) {
 }
 
 export function weaveRush(piece: Piece): Fabric {
-  return liftPlan(piece, piece.yarns);
+  return liftPlan(piece, piece.yarns, piece.motifs);
 }
 
 export function weave(run: Run, gaps: number[], perfect: number): Fabric {
@@ -74,14 +74,35 @@ export function weave(run: Run, gaps: number[], perfect: number): Fabric {
 
 // Each sampled opening lifts a wider group of ends. Mirror the
 // threading and bind each pick with its complement on the return pass.
-function liftPlan(run: Run, yarns: number[]): Fabric {
+function liftPlan(run: Run, yarns: number[], motifs?: number[]): Fabric {
   const palette = run.seed % palettes.length;
   const threading = "01234567654321";
   const warp = Array.from({ length: 42 }, (_, i) => [0, 0, 3, 1, 1, 2, 5, 0][Number(threading[i % 14])]);
   const rows: Pick[] = [];
+  const pair = (lift: number, yarn: number, back: number) => {
+    rows.push({ lift, yarn }, { lift: 255 ^ lift, yarn: back });
+  };
+  const crests = [0x99, 0x5a, 0x3c, 0x69, 0x33, 0x56, 0x81, 0x66, 0x24, 0x18, 0x42, 0xa5];
   for (const [i, pick] of run.picks.entries()) {
     const lift = (1 << (1 + Math.round(pick * .06))) - 1;
-    rows.push({ lift, yarn: yarns[i] }, { lift: 255 ^ lift, yarn: i % 2 ? 2 : 5 });
+    const motif = motifs?.[i] ?? 0;
+    const yarn = yarns[i], back = i % 2 ? 2 : 5;
+    if (motif >= 10) {
+      const mask = crests[(motif - 10) % crests.length];
+      if (motif >= 22) pair(0x55, GOLD, 0);
+      pair(mask, yarn, 0);
+      pair((mask << 1 & 255) | mask >> 7, 4, back);
+      pair(mask, yarn, 0);
+      if (motif >= 22) pair(0xaa, GOLD, 0);
+    } else if (motif === 1) {
+      for (const band of [0x18, 0x24, 0x42, 0x24, 0x18]) pair(band, yarn, back);
+    } else if (motif === 2) {
+      pair(0x99, yarn, back);
+      pair(0x66, yarn, back);
+    } else {
+      pair(lift, yarn, back);
+      if (motif === 3) pair(255 ^ lift, yarn, back);
+    }
   }
   return { shafts: 8, threading, ends: warp.length, palette, warp, rows };
 }
