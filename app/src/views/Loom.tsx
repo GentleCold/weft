@@ -6,7 +6,7 @@ import {
 } from "../lib/expedition";
 import { bondGlyphs, loomGlyphs } from "../lib/icons";
 import {
-  bonds, empowered, HZ, linked, pairs, rank, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
+  bonds, empowered, HZ, linked, pairs, rank, rare, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
 } from "../lib/loom";
 import { dialogTrail } from "../state/back";
 import { sessionOf, threadNotice } from "../state/hub";
@@ -72,6 +72,8 @@ function Foe(props: { kind: Kind }) {
 
 function Guide(props: { build: Build; realm: Realm }) {
   const [tab, select] = createSignal<typeof tabs[number]>("weapons");
+  const collection = () => skills.filter(k => weapons.has(k) === (tab() === "weapons"))
+    .sort((a, b) => +rare(b) - +rare(a));
   const groups = ["bosses", "common", "local"] as const;
   const [group, filter] = createSignal<typeof groups[number]>("bosses");
   const listOfBugs = () => group() === "common" ? [...insects] : group() === "bosses" ? bosses :
@@ -96,10 +98,13 @@ function Guide(props: { build: Build; realm: Realm }) {
       </Show>
       <Show when={tab() === "skill" || tab() === "weapons"}>
         <p>{tab() === "skill" ? label.tricks : label.equipment}</p>
-        <For each={skills.filter(k => weapons.has(k) === (tab() === "weapons"))}>{key =>
+        <Show when={tab() === "skill"}>
+          <p><strong>{label.atlas}</strong></p><p>{label.shapes}</p><p>{label.capture}</p><p>{label.counters}</p>
+        </Show>
+        <For each={collection()}>{key =>
           <div data-yarn={yarn(key)} class={{ unlocked: !!props.build[key] }}>
             <Badge item={key} />
-            <strong>{name(key)}</strong><span>{rank(props.build, key)} / 3</span>
+            <strong>{name(key)}</strong><span>{rare(key) ? label.relic : rank(props.build, key) + " / 3"}</span>
             <Show when={weapon(key)}>{spec =>
               <span>{empowered(props.build, key) ? label.attuned : "+ " + name(spec().catalyst)}</span>
             }</Show>
@@ -111,8 +116,12 @@ function Guide(props: { build: Build; realm: Realm }) {
         <For each={listOfBugs()} keyed={k => k}>{key => <Foe kind={key()} />}</For>
       </Show>
       <Show when={tab() === "map"}>
-        <p>{label.chapters}</p><p>{label.road}</p><p>{label.network}</p>
-        <p>{label.restGift}</p><p>{label.challenge}</p><p>{label.pilot}</p>
+        <p>{label.chapters}</p><p>{label.breakRule}</p><p>{label.encounters}</p>
+        <For each={Object.entries(label.grounds)}>{([realm, rule]) =>
+          <p><strong>{label.regions[realm as Realm]}</strong> · {rule}</p>
+        }</For>
+        <p>{label.road}</p><p>{label.network}</p>
+        <p>{label.restGift}</p><p>{label.challenge}</p><p>{label.growth}</p><p>{label.pilot}</p>
         <For each={shrines}>{key => <div>
           <Badge item={key} /><strong>{label.buildings[key][0]}</strong><p>{label.buildings[key][1]}</p>
         </div>}</For>
@@ -134,17 +143,21 @@ function Card(props: { build: Build; skill: Skill; index: number; choose: () => 
     const [a, b] = pairs[key];
     return a === skill ? [b] : b === skill ? [a] : [];
   });
-  return <button type="button" class={{ "rush-card": true, linked: !!gains.length }}
+  return <button type="button" class={{ "rush-card": true, linked: !!gains.length, rare: rare(skill) }}
     data-yarn={yarn(skill)} onClick={props.choose}>
     <b><Badge item={skill} /></b>
     <span>
-      <strong>{name(skill)} <small>{level ? label.level(level + 1) : label.fresh}</small></strong>
+      <strong>{name(skill)} <small>
+        {rare(skill) ? label.relic : level ? label.level(level + 1) : label.fresh}
+      </small></strong>
       <span>{detail(skill)[1]}</span>
-      <small>
-        <For each={recipes}>{key => <Recipe bond={key} />}</For>
-        {gains.length ? label.unlock + " · " + gains.map(gain => gain[0]).join(" / ") :
-          label.bonus + " · " + partners.map(name).join(" / ")}
-      </small>
+      <Show when={!rare(skill)}>
+        <small>
+          <For each={recipes}>{key => <Recipe bond={key} />}</For>
+          {gains.length ? label.unlock + " · " + gains.map(gain => gain[0]).join(" / ") :
+            label.bonus + " · " + partners.map(name).join(" / ")}
+        </small>
+      </Show>
       <Show when={gains.length === 1}><span>{gains[0][1]}</span></Show>
     </span>
     <kbd>{props.index + 1}</kbd>
@@ -163,6 +176,7 @@ function Fork(props: { paths: Route[]; act: number; seed: number; choose: (index
         <span>
           <strong>{scene(path.realm, props.seed, props.act + 1)} · {path.peril ? label.risk : label.calm}</strong>
           <span>{label.bugs[path.ruler][0]} · {label.buildings[path.shrine][0]}</span>
+          <span>{label.grounds[path.realm]}</span>
           <small>{path.peril ? label.riskGift : label.calmGift}</small>
         </span>
         <kbd>{i() + 1}</kbd>
@@ -193,13 +207,38 @@ export function Loom(props: { onClose: () => void }) {
   const game = createLoom((r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still());
   const { saved, snapshot: run, playing, pause } = game;
   const done = () => run().done;
-  const choices = () => !game.restoring() && run().choosing;
+  const choices = () => !game.replay() && !game.restoring() && run().choosing;
   const start = () => { focus(); game.start(); };
   const focus = () => root.focus({ preventScroll: true });
   const show = (art?: Artwork) => { view(art); focus(); };
   const nested = () => book() || album() || !!viewed();
   const reward = createMemo(() => done() ? woven(run().piece()) : undefined);
-  const level = () => label.level(run().level);
+  const level = () => run().mastery ? label.mastery(run().mastery) : label.level(run().level);
+  const challenge = () => game.daily() !== undefined;
+  const best = () => challenge() ? saved().daily?.day === game.daily() ? saved().daily : undefined : saved().best;
+  const shielded = () => run().grace > run().time || run().rank("shield") && !run().shield;
+  const current = () => {
+    const event = run().incident;
+    if (!event) return;
+    const goal = event.kind === "rescue" ? 2 : event.kind === "rain" ? 3 : 0;
+    return label.events[event.kind] + (goal ? " " + Math.min(goal, event.progress) + "/" + goal : "");
+  };
+  const hint = () => {
+    const g = run();
+    if (g.cores.length) return label.crack;
+    if (g.beam) return label.cut;
+    if (g.boss) return label.bugs[species(g.boss.kind)][1] + " · " + label.core;
+    return label.grounds[g.route.realm];
+  };
+  const countdown = () => run().rage ? label.enraged :
+    label.patience + " " + clock(Math.ceil((run().deadlineTick - run().tick) / HZ));
+  const replayControls = () => <div class="rush-actions">
+    <Show when={!playing()}><button type="button" class="loom-main" onClick={start}>{label.resume}</button></Show>
+    <button type="button" class="rush-redraw" onClick={() => { game.faster(); focus(); }}>
+      {game.fast() ? label.normal : label.fast}
+    </button>
+    <button type="button" class="rush-redraw" onClick={() => { game.watch(); focus(); }}>{label.exit}</button>
+  </div>;
   const capacity = createMemo(() => run().max);
   const lives = createMemo(() => Array.from({ length: capacity() }, (_, i) => i));
   const impact = () => {
@@ -208,7 +247,10 @@ export function Loom(props: { onClose: () => void }) {
   };
   const boss = createMemo(() => {
     const target = run().boss;
-    if (target) return { kind: species(target.kind), hp: target.hp, max: target.max };
+    if (!target) return;
+    const rivals = run().bugs.filter(b => b.elite);
+    const name = rivals.length > 1 ? label.twins : label.bugs[species(target.kind)][0];
+    return { name, hp: rivals.reduce((n, b) => n + b.hp, 0), max: rivals.reduce((n, b) => n + b.max, 0) };
   });
   const action = () => done() ? label.next : run().tick ? label.resume : label.start;
   const toggle = () => { focus(); game.toggle(); };
@@ -217,15 +259,18 @@ export function Loom(props: { onClose: () => void }) {
     <Icon name={game.automatic() ? "takeOver" : "autoplay"} />
     {game.automatic() ? label.manual : playing() ? label.auto : label.playAuto}
   </button>;
-  const result = () => run().won ? label.won : run().hp ? label.timeUp : label.lost;
+  const result = () => run().won ? label.won : label.lost;
   const status = () => {
     const g = run();
     if (g.time < g.until) {
       if (g.event === "boss") return label.bugs[g.route.ruler][0];
       if (shrines.includes(g.event as Shrine)) return label.active(label.buildings[g.event as Shrine][0]);
-      if (g.event === "loop") return label.chain(g.chain, g.combo);
       if (g.event in label.status) return label.status[g.event as keyof typeof label.status];
     }
+    if (g.cores.length) return label.cocoon(g.cores.length);
+    if (g.boss) return label.core;
+    if (g.chain > 1) return label.chainCount(g.chain, g.combo);
+    if (g.grazes) return label.graze(g.grazes);
     return actName(g.act) + " · " + scene(g.route.realm, g.seed, g.act);
   };
   const move = (event: PointerEvent) => {
@@ -239,7 +284,7 @@ export function Loom(props: { onClose: () => void }) {
     }
   };
   const press = (event: PointerEvent) => {
-    if (!playing() || event.button || drag || !event.isPrimary) return;
+    if (!playing() || game.replay() || event.button || drag || !event.isPrimary) return;
     event.preventDefault();
     focus();
     game.manual();
@@ -318,6 +363,7 @@ export function Loom(props: { onClose: () => void }) {
     if (event.key === "Escape") { event.preventDefault(); return back(); }
     if (nested() || game.restoring()) return;
     const key = event.code;
+    if (game.replay() && key !== "KeyP" && key !== "Space") return;
     if (playing() && steering.has(key)) {
       event.preventDefault();
       if (game.automatic() && event.repeat) return;
@@ -336,7 +382,7 @@ export function Loom(props: { onClose: () => void }) {
       event.preventDefault();
       if (event.repeat || choices()) return;
       if (!playing()) start();
-      else if (key === "KeyP") pause();
+      else if (key === "KeyP" || game.replay()) pause();
       else game.dash();
     }
   };
@@ -384,13 +430,17 @@ export function Loom(props: { onClose: () => void }) {
             <progress value={run().xp} max={run().goal} aria-label={level()} />
           </div>
           <Show when={boss()}>{target => <div class="rush-boss">
-            {label.bugs[target().kind][0]}
-            <progress value={target().hp} max={target().max} aria-label={label.bugs[target().kind][0]} />
+            {target().name}
+            <progress value={target().hp} max={target().max} aria-label={target().name} />
+          </div>}</Show>
+          <Show when={current()}>{incident => <div class="rush-event">
+            {incident()}
+            <span>{Math.ceil((run().incident?.until ?? run().time) - run().time)}s</span>
           </div>}</Show>
           <Show when={game.picked()} keyed>{pick =>
             <Show when={run().time < pick.until}>
               <div class="rush-picked">
-                <Badge item={pick.skill} />{name(pick.skill)} {run().rank(pick.skill)}
+                <Badge item={pick.skill} />{name(pick.skill)} {rare(pick.skill) ? label.relic : run().rank(pick.skill)}
               </div>
             </Show>
           }</Show>
@@ -404,7 +454,7 @@ export function Loom(props: { onClose: () => void }) {
           </div>
           <div class="rush-hp" data-impact={impact()} aria-label={label.lives(run().hp)}>
             <For each={lives()}>{i => <i class={{ lost: i >= run().hp }} />}</For>
-            <Show when={run().rank("shield") && !run().shield}><span>{label.shield}</span></Show>
+            <Show when={shielded()}><span>{label.shield}</span></Show>
           </div>
         </Show>
         <Show when={!run().tick && !playing()}>
@@ -414,54 +464,69 @@ export function Loom(props: { onClose: () => void }) {
       <Show when={game.restoring()}><p role="status">{label.restoring}</p></Show>
       <Show when={choices()} fallback={
         <div class="loom-tools" hidden={game.restoring()}>
-          <Show when={playing()} fallback={<>
-            <Show when={reward()} fallback={
-              <div class="rush-guide">
-                <strong>{run().tick ? label.paused : label.intro}</strong>
-                <p>{run().tick ? label.hint : label.rule}</p>
-                <small>{touch ? label.touch : label.key}</small>
+          <Show when={!game.replay()} fallback={<>
+            <small>{label.watching} · {status()}</small>
+            {replayControls()}
+          </>}>
+            <Show when={playing()} fallback={<>
+              <Show when={reward()} fallback={
+                <div class="rush-guide">
+                  <strong>{run().tick ? label.paused : label.intro}</strong>
+                  <p>{run().tick ? hint() : label.rule}</p>
+                  <small>{touch ? label.touch : label.key}</small>
+                </div>
+              }>{art => <button class="loom-result" aria-label={label.view} type="button" onClick={() => show(art())}>
+                <FabricView art={art()} small />
+                <span>
+                  <strong>{result()}{game.record() && label.record}</strong>
+                  <small>{label.points(run().points)} · {actName(run().act)}</small>
+                  <small>{label.results(run().kills, run().loops)}</small>
+                </span>
+                <Icon name="tiles" />
+              </button>}</Show>
+              <Show when={!run().tick || done()} fallback={
+                <div class="rush-build" aria-label={label.build}>
+                  <For each={skills.filter(k => run().rank(k))}>{k =>
+                    <span data-yarn={yarn(k)}>
+                      <Badge item={k} />{name(k)} {!rare(k) && run().rank(k)}
+                      {empowered(run().build, k) && " · " + label.attuned}
+                    </span>
+                  }</For>
+                  <strong>{label.captured(run().captured)}</strong>
+                  <For each={[...run().active]}>{b =>
+                    <strong><Recipe bond={b} />{label.bonds[b][0]}</strong>
+                  }</For>
+                </div>
+              }>
+                <div class="rush-mode">
+                  <Segmented label={label.mode} value={challenge() ? "daily" : "random"}
+                    options={[{ value: "random", label: label.random }, { value: "daily", label: label.daily }]}
+                    onChange={mode => { game.mode(mode === "daily"); focus(); }} />
+                  <Show when={best()} fallback={<small>{challenge() ? label.dailyHint : label.goal}</small>}>{tape =>
+                    <button type="button" onClick={() => { game.watch(tape()); focus(); }}
+                      title={tape().gate ? label.fromGate(tape().gate!.act + 1) : label.playback}>
+                      {label.best(tape().points)} · {label.playback}
+                    </button>
+                  }</Show>
+                </div>
+              </Show>
+              <div class="rush-actions">
+                <button type="button" class="loom-main" onClick={start}>{action()}</button>
+                <Auto />
               </div>
-            }>{art => <button class="loom-result" aria-label={label.view} type="button" onClick={() => show(art())}>
-              <FabricView art={art()} small />
-              <span>
-                <strong>{result()}{game.record() && label.record}</strong>
-                <small>{label.points(run().points)} · {actName(run().act)}</small>
-                <small>{label.results(run().kills, run().loops)}</small>
-              </span>
-              <Icon name="tiles" />
-            </button>}</Show>
-            <Show when={run().tick} fallback={
-              <small>{saved().record ? label.best(saved().record) : label.goal}</small>
-            }>
-              <div class="rush-build" aria-label={label.build}>
-                <For each={skills.filter(k => run().rank(k))}>{k =>
-                  <span data-yarn={yarn(k)}>
-                    <Badge item={k} />{name(k)} {run().rank(k)}{empowered(run().build, k) && " · " + label.attuned}
-                  </span>
-                }</For>
-                <strong>{label.captured(run().captured)}</strong>
-                <For each={[...run().active]}>{b =>
-                  <strong><Recipe bond={b} />{label.bonds[b][0]}</strong>
-                }</For>
+            </>}>
+              <div class="rush-controls">
+                <span><strong>{status()}</strong>
+                  <small>{boss() ? countdown() :
+                    label.loops(run().loops) + " · " + label.points(run().points)}</small>
+                </span>
+                <Auto />
+                <button class="loom-main" type="button" disabled={run().dash > 0}
+                  onClick={() => { game.dash(); focus(); }}>
+                  {run().charge ? label.ready : label.dash}{run().dash > 0 && " " + run().dash.toFixed(1)}
+                </button>
               </div>
             </Show>
-            <div class="rush-actions">
-              <button type="button" class="loom-main" onClick={start}>{action()}</button>
-              <Auto />
-            </div>
-          </>}>
-            <div class="rush-controls">
-              <span><strong>{status()}</strong>
-                <small>{boss() ?
-                  label.countdown + " " + clock(Math.ceil((run().deadlineTick - run().tick) / HZ)) :
-                  label.loops(run().loops) + " · " + label.points(run().points)}</small>
-              </span>
-              <Auto />
-              <button class="loom-main" type="button" disabled={run().dash > 0}
-                onClick={() => { game.dash(); focus(); }}>
-                {label.dash}{run().dash > 0 && " " + run().dash.toFixed(1)}
-              </button>
-            </div>
           </Show>
         </div>
       }>
@@ -478,15 +543,17 @@ export function Loom(props: { onClose: () => void }) {
         }>
           <div class="rush-offer">
             <div>
-              <strong>{label.choose}</strong>
+              <strong>{rare(run().choices[0]) ? label.chooseRelic : label.choose}</strong>
               <span>{label.weaponsHeld(run().held)} · {level()}</span>
             </div>
             <For each={run().choices} keyed={skill => skill}>{(skill, i) =>
               <Card skill={skill()} index={i()} build={run().build} choose={() => choose(i())} />
             }</For>
             <footer class="rush-actions">
-              <button type="button" class="rush-redraw" disabled={!run().rerolls}
-                onClick={redraw}>{label.redraw(run().rerolls)}</button>
+              <Show when={!rare(run().choices[0])}>
+                <button type="button" class="rush-redraw" disabled={!run().rerolls}
+                  onClick={redraw}>{label.redraw(run().rerolls)}</button>
+              </Show>
               <Auto />
             </footer>
           </div>

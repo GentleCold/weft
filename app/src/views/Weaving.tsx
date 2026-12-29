@@ -42,10 +42,12 @@ export function FabricView(props: { art: Artwork; face?: Face; count?: number; s
 export function Album(props: { runs: Piece[]; hidden: boolean; view: (art: Artwork) => void }) {
   const previous: Artwork[] = [];
   let failed = false;
-  try {
-    const earlier = readShelf(localStorage.getItem(profileKey("weft.rush")));
-    previous.push(...earlier.pieces.map(woven));
-  } catch { failed = true; }
+  for (const key of ["weft.expedition", "weft.rush"]) {
+    try {
+      const earlier = readShelf(localStorage.getItem(profileKey(key)), true);
+      previous.push(...earlier.pieces.map(woven));
+    } catch { failed = true; }
+  }
   try {
     for (const cloth of ribbons(localStorage.getItem(profileKey("weft.glow")))) {
       previous.push({ title: word.colors[cloth.palette], cloth });

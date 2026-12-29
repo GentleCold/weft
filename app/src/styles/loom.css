@@ -152,7 +152,18 @@
 }
 .rush-auto .icon { width: 17px; height: 17px; }
 .rush-auto.active { background: var(--green-soft); color: var(--green-t); border-color: #b6cfbe; }
-.rush-picked {
+.rush-mode {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  text-align: right;
+  justify-content: space-between;
+}
+.rush-mode .segmented { flex: none; }
+.rush-mode button { min-height: 40px; min-width: 44px; }
+.rush-mode > button { background: none; border: 0; color: var(--green-t); font-size: 13px; }
+.rush-card.rare { background: #fff8e9; border-color: #e6c783; }
+.rush-event, .rush-picked {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
@@ -168,6 +179,9 @@
   font-size: 12px;
   padding: 5px 9px;
 }
+.rush-event { bottom: auto; top: 38px; white-space: nowrap; color: #754815; }
+.rush-event span { font-variant-numeric: tabular-nums; }
+.rush-controls :is(strong, small) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rush-paths { display: grid; gap: 12px; width: 100%; }
 .rush-card small .rush-symbol { vertical-align: middle; margin-right: 4px; }
 .loom-main {

@@ -4,6 +4,8 @@ import { command, empowered, SELECT, unlocks, type Rush, type Skill } from "./lo
 // Make ordinary inputs. A replay records the resulting decisions, so it
 // needs neither an autoplay flag nor a second random stream.
 function value(g: Rush, key: Skill) {
+  if (key === "double" || key === "rewind" || key === "gravity") return 12;
+  if (key === "borrow" || key === "greed" || key === "enduring" || key === "reverse") return -5;
   const next = { ...g.build, [key]: g.rank(key) + 1 };
   const match = arms.some(k => !empowered(g.build, k) && empowered(next, k));
   const defense = key === "shield" || key === "mend" || key === "heart" && g.hp < 4;
@@ -20,9 +22,16 @@ export function pilot(g: Rush) {
   }
   // A slightly varying orbit closes the shuttle's own trail. Break away
   // with a dash only for an imminent hit, then start a new loop.
-  const heading = g.time * 2.4 + Math.sin(g.time * .8) * .25;
-  if (g.dash || g.immune) return command(heading, false);
+  let heading = g.time * 2.4 + Math.sin(g.time * .8) * .25;
   const p = g.player;
+  const goal = g.cores[0] ?? (g.boss ? g.weak(g.boss) ?? g.boss : g.buildings.find(b => !b.lit));
+  if (goal) {
+    const dx = goal.x - p.x, dy = goal.y - p.y;
+    const r = Math.hypot(dx, dy);
+    const radius = g.boss ? 51 : 57;
+    heading = Math.atan2(dy, dx) - Math.max(.2, Math.min(2.6, Math.PI / 2 + (radius - r) * .024));
+  }
+  if (g.dash || g.immune) return command(heading, false);
   const dx = Math.cos(heading) * 14, dy = Math.sin(heading) * 14;
   const near = (x: number, y: number, radius: number) =>
     (x - p.x - dx) ** 2 + (y - p.y - dy) ** 2 < radius ** 2;

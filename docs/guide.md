@@ -246,16 +246,26 @@ or use WASD or the arrow keys to steer. Tap **冲刺** or press Space to
 dash through danger. Red dashes warn of a charge. Leave a red circle
 before it fills. A dash through a red projectile turns it into fiber.
 
-Cross your own trail to close a loop. It hits trapped enemies, clears
-their shots and gathers fiber inside. Close another loop within four
-seconds to keep a chain going. Every third loop in the chain sends out
-a shock wave and attracts all loose fiber. Taking damage breaks the chain.
+Cross your trail to draw enemies together, turn red shots into homing
+needles and gather fiber. Catch a charging insect for a piercing dash.
+Graze a shot to power up the next loop. Dash just before impact for a
+slowdown and a shorter cooldown. Close a loop just before the trail
+fades for 60% more damage.
+
+A small loop restores dash energy, a wide loop draws in fiber and a
+long narrow one cuts along its axis. Within five seconds, reverse
+direction around an adjacent group to make a figure eight and pull
+enemies into a vortex. Circle the same center twice to strip armor,
+pin enemies and detonate. Only effective loops count. Chain them within
+4.5 seconds for a shock wave every third loop. Damage breaks the chain.
 
 Loop around a landmark to light it and claim its effect. Try catching
 a well when you need health or a bell when shots surround you. Two lit
 landmarks cut enemies crossing the line between them. Light all three
 to freeze and damage enemies inside the triangle. Each region has a
-fresh set of landmarks.
+fresh set of landmarks. Catching enemies and a landmark together also
+freezes nearby enemies. Capture two different traits in one loop to
+borrow their effects for eight seconds.
 
 Collect teal fiber to level up. Tap one of three upgrades or press 1–3.
 Use R to redraw. You start with three redraws. Carry up to six weapons
@@ -266,29 +276,49 @@ blades around every companion. The 42 stamped weapons combine seven
 attack patterns with six elements. Match the small stamp to its listed
 ability for 55% more damage at the same rank threshold.
 
-The first three acts visit different regions. Each of the six regions
-has six landscapes. Beat the first two bosses by 1:35 and 2:52 to choose
-the next route. **缓行** heals two points. **险路** brings tougher enemies
-and more local variants in exchange for two redraws and a stacking 14%
-attack boost for the rest of the run. The third boss appears at 3:30,
-shields itself twice and must fall by 4:30.
+At levels 5, 12, 21, 32 and 41, watch for ten rare relics. **双梭**
+adds a second trail. **借命** trades all but one life for a temporary
+shield after a perfect dash or a successful loop. Check **图鉴** for
+the other tradeoffs. Each act also has a ten-second challenge. Chase
+a courier, catch both swarms in one loop, turn or dash through three
+shots, defeat a wandering champion or save a loom with two loops.
 
-After that boss and each one you beat in endless play, select **收织**
-to finish the cloth or choose a new route. Each crossing heals one
-extra point, gathers loose fiber and resets cooldowns and temporary
-effects. Your gear and score carry over. Expect faster projectiles,
-closing rings and more frequent attacks. At level 45 each full XP bar
-heals one point and adds 200 points to your score.
+The six regions each have six landscapes. Vines anchor your line, kilns
+ignite it, currents push you and ice makes you slide. Dash to shatter
+ice, thread portals together or light a dark valley with a loop.
+**缓行** heals two points. **险路** brings tougher enemies and more local
+variants in exchange for two redraws and a stacking 14% attack boost.
+
+Circle the gold core in front of a ruler to interrupt it and steal an
+attack. Cut webs with a dash, catch the delayed image of your own path,
+or reclaim fiber from the queen. Starting in act three, dash through or
+enclose the three cocoon cores to break a shield early. When the timer
+runs out the tide intensifies. You have six seconds before escalating
+health loss begins.
+
+After the third boss and every later victory, select **收织** to finish
+the cloth or take another route. Your gear and score carry over. Act
+four adds double traits, seven combines terrain and ten pairs rulers.
+Break their beam with a dash or a figure eight. Later acts counter
+your gear, mirror your path and combine multiple boss attacks. At level
+45, each full XP bar grants health, 200 points and mastery. Mastery
+adds a needle, chain lightning and an echo at ranks one, three and six.
 
 Tap **自动游玩** or press F to steer, dash, upgrade and choose routes
 automatically, including into endless play. Tap **接管**, press F again,
 move or dash to take over. Press P or tap pause to take a break. Leaving
 the game or receiving a thread notification pauses play and turns off
 autoplay. Tap the banner to return to that thread. Saves stay on this
-device. Each new endless region starts a fresh replay from a checkpoint.
+device. Select **每日** for the same starting seed across devices, refreshed
+at midnight UTC. From the start or result screen, replay the local best
+or the daily best at normal or triple speed. Long endless recordings
+restart at a gate after 24,000 inputs. Earlier rulesets keep their own
+saves. Their recordings cannot resume under the new rules.
 
 Every four seconds, the path or the area enclosed determines which warp
-ends rise. Upgrades choose the weft yarn. Closing a loop weaves in gold.
+ends rise. Perfect dashes and last-moment loops weave in gold. Returned
+shots change the yarn. Figure eights, twin shuttles and bosses change
+the draft. Finish an act unhurt to add gold edging to its crest.
 Each piece keeps the latest 70 samples. Open **织物册** to inspect the
 last 24 pieces, flip the cloth, replay the picks or export PNG
 and WIF 1.1 files. Check shaft count, floats and

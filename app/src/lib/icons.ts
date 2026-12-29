@@ -280,6 +280,16 @@ export type FileGlyph = keyof typeof FILE_ICONS;
 
 // Rush uses a second, smaller stamp on the weapon silhouette for each dye.
 export const loomGlyphs = {
+  double: "M2 4 8 8 2 12ZM18 8 12 12 18 16ZM10 2V5M10 15V18",
+  enduring: "M10 10C7 3 2 5 2 10S7 17 10 10 18 3 18 10 13 17 10 10Z",
+  reverse: "M7 4 2 9 7 14M2 9H13A4 4 0 0 1 13 17H10M11 3H16",
+  living: "M3 17Q3 9 10 9T17 2M9 9Q6 8 5 4M12 9Q16 10 17 14" + dot(3, 17),
+  rewind: "M4 8A7 7 0 1 1 5 15M3 3V9H8M10 6V10L13 12",
+  threads: "M2 4 18 12M2 10 17 17M3 16 16 3M11 3H16V8",
+  gravity: dot(10, 10, 3) + "M2 10A8 8 0 0 1 15 4M18 10A8 8 0 0 1 5 16M2 6V10H6M14 10H18V14",
+  borrow: "M10 18Q2 14 3 5L10 2 17 5Q18 14 10 18ZM6 10H8L10 7 12 13 13 10H15",
+  replica: "M6 6V2H18V14H14M2 6H14V18H2ZM6 9V15M10 9V15",
+  greed: dot(10, 10, 8) + "M10 4 14 10 10 16 6 10Z",
   needle: "M3 17 11 5Q15 0 18 3T15 9ZM13 7 15 5",
   wheel: dot(10, 10, 7) + dot(10, 10, 2) + "M3 10 6 6 10 8M10 17 6 14 8 10M17 10 14 14 10 12M10 3 14 6 12 10",
   bolt: "M12 2 3 12H9L8 18 17 8H11Z",
