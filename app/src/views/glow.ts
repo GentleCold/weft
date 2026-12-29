@@ -497,8 +497,8 @@ export function painter() {
         kite(c, offset(pos, -1.57, b.radius + 7), 1.57, 7, b.special ? gold : plum, shell);
       }
       if (b.elite) {
-        if (!ward && !b.stun) {
-          const core = g.weak(b);
+        const core = g.weak(b);
+        if (core) {
           path(c, [b, core], gold, 2);
           circle(c, core, 12, "#fff5c3", gold);
           kite(c, core, clock, 9, gold, ink);
@@ -536,6 +536,13 @@ export function painter() {
     warnings(c, g, clock);
     for (let i = 0; i < g.grazes; i++) {
       kite(c, offset(p, -2.2 + i * .32, 31), 1.57, 5, gold, shell);
+    }
+    if (g.chainLeft) {
+      c.beginPath();
+      c.arc(p.x, p.y, 29, -tau / 4, tau * (g.chainLeft - .25));
+      c.strokeStyle = g.chain % 3 === 2 ? gold : teal;
+      c.lineWidth = 2;
+      c.stroke();
     }
     if (g.time < g.focus) circle(c, p, 42, "#ecc56930", gold);
     // Hostile projectiles stay above friendly effects, with a contrasting core.

@@ -24,7 +24,7 @@ export function pilot(g: Rush) {
   // with a dash only for an imminent hit, then start a new loop.
   let heading = g.time * 2.4 + Math.sin(g.time * .8) * .25;
   const p = g.player;
-  const goal = g.cores[0] ?? (g.boss ? g.weak(g.boss) : g.buildings.find(b => !b.lit));
+  const goal = g.cores[0] ?? (g.boss ? g.weak(g.boss) ?? g.boss : g.buildings.find(b => !b.lit));
   if (goal) {
     const dx = goal.x - p.x, dy = goal.y - p.y;
     const r = Math.hypot(dx, dy);

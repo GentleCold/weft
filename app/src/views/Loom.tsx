@@ -151,11 +151,13 @@ function Card(props: { build: Build; skill: Skill; index: number; choose: () => 
         {rare(skill) ? label.relic : level ? label.level(level + 1) : label.fresh}
       </small></strong>
       <span>{detail(skill)[1]}</span>
-      <small>
-        <For each={recipes}>{key => <Recipe bond={key} />}</For>
-        {rare(skill) ? label.relicHint : gains.length ? label.unlock + " · " + gains.map(gain => gain[0]).join(" / ") :
-          label.bonus + " · " + partners.map(name).join(" / ")}
-      </small>
+      <Show when={!rare(skill)}>
+        <small>
+          <For each={recipes}>{key => <Recipe bond={key} />}</For>
+          {gains.length ? label.unlock + " · " + gains.map(gain => gain[0]).join(" / ") :
+            label.bonus + " · " + partners.map(name).join(" / ")}
+        </small>
+      </Show>
       <Show when={gains.length === 1}><span>{gains[0][1]}</span></Show>
     </span>
     <kbd>{props.index + 1}</kbd>
@@ -215,7 +217,19 @@ export function Loom(props: { onClose: () => void }) {
   const challenge = () => game.daily() !== undefined;
   const best = () => challenge() ? saved().daily?.day === game.daily() ? saved().daily : undefined : saved().best;
   const shielded = () => run().grace > run().time || run().rank("shield") && !run().shield;
-  const current = () => run().incident;
+  const current = () => {
+    const event = run().incident;
+    if (!event) return;
+    const goal = event.kind === "rescue" ? 2 : event.kind === "rain" ? 3 : 0;
+    return label.events[event.kind] + (goal ? " " + Math.min(goal, event.progress) + "/" + goal : "");
+  };
+  const hint = () => {
+    const g = run();
+    if (g.cores.length) return label.crack;
+    if (g.beam) return label.cut;
+    if (g.boss) return label.bugs[species(g.boss.kind)][1] + " · " + label.core;
+    return label.grounds[g.route.realm];
+  };
   const countdown = () => run().rage ? label.enraged :
     label.patience + " " + clock(Math.ceil((run().deadlineTick - run().tick) / HZ));
   const replayControls = () => <div class="rush-actions">
@@ -255,7 +269,7 @@ export function Loom(props: { onClose: () => void }) {
     }
     if (g.cores.length) return label.cocoon(g.cores.length);
     if (g.boss) return label.core;
-    if (g.chain > 1) return label.chainCount(g.chain);
+    if (g.chain > 1) return label.chainCount(g.chain, g.combo);
     if (g.grazes) return label.graze(g.grazes);
     return actName(g.act) + " · " + scene(g.route.realm, g.seed, g.act);
   };
@@ -420,10 +434,8 @@ export function Loom(props: { onClose: () => void }) {
             <progress value={target().hp} max={target().max} aria-label={target().name} />
           </div>}</Show>
           <Show when={current()}>{incident => <div class="rush-event">
-            {label.events[incident().kind]}
-            {incident().kind === "rescue" ? " " + incident().progress + "/2" :
-              incident().kind === "rain" ? " " + Math.min(3, incident().progress) + "/3" : ""}
-            <span>{Math.ceil(incident().until - run().time)}s</span>
+            {incident()}
+            <span>{Math.ceil((run().incident?.until ?? run().time) - run().time)}s</span>
           </div>}</Show>
           <Show when={game.picked()} keyed>{pick =>
             <Show when={run().time < pick.until}>
@@ -460,7 +472,7 @@ export function Loom(props: { onClose: () => void }) {
               <Show when={reward()} fallback={
                 <div class="rush-guide">
                   <strong>{run().tick ? label.paused : label.intro}</strong>
-                  <p>{run().tick ? label.hint : label.rule}</p>
+                  <p>{run().tick ? hint() : label.rule}</p>
                   <small>{touch ? label.touch : label.key}</small>
                 </div>
               }>{art => <button class="loom-result" aria-label={label.view} type="button" onClick={() => show(art())}>

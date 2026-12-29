@@ -125,12 +125,12 @@ export function createLoom(
     if (running) pause();
     else { reset(); update(game); save(); }
   }
-  function change(next?: Tape) {
+  function change(next?: Tape, preview = false) {
     if (running || restoring() || !playback && game.tick && !game.done) return;
     game = new Rush(next?.seed ?? seed(), next?.gate);
     origin = next?.gate;
     moves = "";
-    setDay(next?.day);
+    if (!preview) setDay(next?.day);
     mark(false);
     update(game);
     draw();
@@ -138,7 +138,7 @@ export function createLoom(
   function watch(tape?: Tape) {
     if (restoring() || !playback && game.tick && !game.done) return;
     pause();
-    change(tape ?? (daily() === undefined ? undefined : today()));
+    change(tape ?? (daily() === undefined ? undefined : today()), !!tape);
     index = 0;
     playback = tape;
     setReplay(tape);

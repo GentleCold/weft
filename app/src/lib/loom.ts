@@ -283,6 +283,7 @@ export class Rush {
     return this.checkpoint ? this.encounter + HZ * Math.max(32, 54 - this.depth * 2) :
       Math.max(this.encounter + 30 * HZ, deadlines[this.act] * HZ);
   }
+  get chainLeft() { return this.chain ? Math.max(0, 1 - (this.time - this.lastLoop) / 4.5) : 0; }
   get canFinish() { return this.act >= 2 && !!this.routes.length; }
   get choosing() { return !!(this.routes.length || this.choices.length); }
   get done() { return this.won || this.hp <= 0; }
@@ -625,14 +626,13 @@ export class Rush {
         this.ring(offset(p, this.time, 124), 10, this.time);
         if (this.rage >= 6) {
           // Escalating attrition keeps the input log bounded even with regeneration.
-          this.hp = Math.max(0, this.hp - Math.floor(this.rage / 6));
-          this.flawless = false;
-          this.impact = { time: this.time, blocked: false };
+          this.lose(Math.floor(this.rage / 6));
         }
       }
     }
   }
   weak(b: Bug) {
+    if (!b.elite || b.stun || this.ward > this.time || b.hp <= 0) return;
     return offset(b, angle(b, this.player), b.radius + 19);
   }
   private interrupt(b: Bug) {
@@ -785,7 +785,8 @@ export class Rush {
     this.hazards = this.hazards.filter(h => this.time < h.ends);
   }
   private hurt() {
-    if (this.immune > 0) return;
+    if (this.immune > 0 || !this.hp) return;
+    this.immune = .96;
     const borrowed = this.grace > this.time;
     const block = borrowed || this.rank("shield") && this.shield <= 0;
     if (borrowed) this.grace = 0;
@@ -793,25 +794,27 @@ export class Rush {
       this.shield = 21 - this.rank("shield") * 3;
       if (this.has("shelter")) this.heal(1);
       if (this.has("halo")) this.burst(this.player, 138, 52);
-    } else {
-      this.hp = Math.max(0, this.hp - 1);
-      this.flawless = false;
-      this.combo = this.chain = 0;
-      if (!this.hp && this.rank("rewind") && !this.spent) {
-        this.spent = true;
-        this.hp = Math.min(3, this.max);
-        this.burst(this.player, 178, 520, true);
-        this.mark(this.history, gold, 0, .75);
-        if (this.history.length) Object.assign(this.player, copy(this.history[0]));
-        this.trail = [];
-        this.immune = 2;
-        this.signal("rewind");
-        return;
-      }
+    } else return this.lose(1);
+    this.impact = { time: this.time, blocked: true };
+    this.signal("block");
+  }
+  private lose(amount: number) {
+    this.hp = Math.max(0, this.hp - amount);
+    this.flawless = false;
+    this.combo = this.chain = 0;
+    if (!this.hp && this.rank("rewind") && !this.spent) {
+      this.spent = true;
+      this.hp = Math.min(3, this.max);
+      this.burst(this.player, 178, 520, true);
+      this.mark(this.history, gold, 0, .75);
+      if (this.history.length) Object.assign(this.player, copy(this.history[0]));
+      this.trail = [];
+      this.immune = 2;
+      this.signal("rewind");
+      return;
     }
-    this.immune = .96;
-    this.impact = { time: this.time, blocked: !!block };
-    this.signal(block ? "block" : "hurt");
+    this.impact = { time: this.time, blocked: false };
+    this.signal("hurt");
   }
   private hit(bug: Bug, power: number, freeze = false, radial = false) {
     if (bug.hp <= 0 || bug.elite && this.ward > this.time) return;
@@ -1309,7 +1312,10 @@ export class Rush {
     const shots = this.shots.filter(s => s.side === "enemy" && s.left > 0 && contains(s));
     const loot = this.fibers.filter(f => !f.pull && f.value && contains(f));
     const cores = this.cores.filter(contains);
-    const weak = this.bugs.filter(b => b.elite && !b.stun && b.hp > 0 && contains(this.weak(b)));
+    const weak = this.bugs.filter(b => {
+      const core = this.weak(b);
+      return core && contains(core);
+    });
     const mirror = this.shadow.some(contains);
     const beam = this.beam && shape === "eight";
     const rescue = this.incident?.kind === "rescue" && contains(this.incident.point);
@@ -1324,7 +1330,7 @@ export class Rush {
     if (!effective) return;
     this.loops++;
     this.area += area;
-    this.chain = this.time - this.lastLoop <= 4.5 ? this.chain + 1 : 1;
+    this.chain = this.chainLeft ? this.chain + 1 : 1;
     this.lastLoop = this.time;
     this.light = this.time + 4;
     this.grazes = 0;
@@ -1345,7 +1351,6 @@ export class Rush {
       this.dash = 0;
       this.signal("resonance");
     }
-    for (const site of sites) this.kindle(site);
     if (cores.length) this.breakCores(contains);
     if (beam) this.breakBeam();
     if (mirror && this.boss && !weak.includes(this.boss)) this.steal(this.boss, power);
@@ -1368,6 +1373,8 @@ export class Rush {
       if (this.incident?.kind === "rain") this.incident.progress += shots.length;
       this.signal("steal");
     }
+    // A bell clears only hostile shots. Convert the enclosed ones first.
+    for (const site of sites) this.kindle(site);
     const traits = new Set<Trait>();
     for (const b of enemies) {
       const trait = variant(b.kind)?.trait;
@@ -1552,7 +1559,7 @@ export class Rush {
     this.projectiles();
     this.enemies();
     this.loot();
-    if (this.time - this.lastLoop > 4.5) this.chain = 0;
+    if (!this.chainLeft) this.chain = 0;
     if (this.tick === 1 || this.tick % (4 * HZ) === 0 || this.done || this.routes.length) {
       const { x, y } = this.player;
       const pick = this.area ? Math.min(100, Math.sqrt(this.area) * .5) :

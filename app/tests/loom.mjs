@@ -507,7 +507,7 @@ test("the automatic pilot takes ordinary inputs across gates, with bounded, repl
     { tick: -1 }, { hp: 100 }, { build: { needle: 100 } }, { build: { ...gate.build, fake: 1 } },
     { recent: [] }, { route: { ...gate.route, realm: "other" } }, { spools: gate.act + 1 },
   ]) assert.throws(() => readShelf(save({ ...gate, ...fields })));
-  const edge = new Rush(g.seed, { ...gate, act: 9, tick: 14150 });
+  const edge = new Rush(g.seed, { ...gate, act: 9, tick: 14150, xp: 0 });
   edge.tick = 15949;
   assert(!edge.done);
   edge.step();
@@ -678,6 +678,14 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(writes, after);
   assert.equal(daily.saved().pieces.length, 1);
   assert.equal(daily.daily(), day);
+  daily.mode(false);
+  await Promise.resolve();
+  daily.watch(best);
+  await Promise.resolve();
+  daily.watch();
+  await Promise.resolve();
+  assert.equal(daily.daily(), undefined);
+  assert.equal(writes, after);
   dispose();
 });
 
@@ -828,4 +836,40 @@ test("daily and personal tapes are validated separately from the active run", ()
   for (const fields of [{ day: day + 1 }, { seed: 0 }, { gate: {} }, { points: -1 }]) {
     assert.throws(() => readShelf(JSON.stringify({ ...shelf, daily: { ...tape, ...fields } })));
   }
+});
+
+test("a hidden weak spot cannot be stolen during a cocoon", () => {
+  const g = new Rush(4);
+  g.bugs = [];
+  g.buildings = [];
+  const boss = g.spawn("phoenix", { x: 80, y: 80 });
+  assert(inside(g.weak(boss), square()));
+  g.ward = 4;
+  g.trail = square();
+  g.stitch();
+  assert.equal(g.weak(boss), undefined);
+  assert(!g.charge && !boss.stun && !g.points);
+});
+
+test("a bell leaves captured shots in flight and clears enemy shots outside the loop", () => {
+  const g = new Rush(7);
+  g.bugs = [];
+  g.buildings = [{ x: 20, y: 20, lit: false, kind: "bell" }];
+  for (const x of [25, 110]) g.fire({ x, y: 30 }, 0, "enemy");
+  g.trail = square();
+  g.stitch();
+  assert.deepEqual(g.shots.map(s => [s.x, s.side]), [[25, "needle"]]);
+});
+
+test("enrage breaks chains and consumes the one lethal rewind before ending the run", () => {
+  const g = new Rush(15);
+  g.hp = 1;
+  g.build.rewind = 1;
+  g.chain = 4;
+  g.tick = g.deadlineTick + 6 * HZ;
+  g.fieldStep(g.player, false);
+  assert(g.spent && g.hp === 3 && !g.chain);
+  g.tick += 12 * HZ;
+  g.fieldStep(g.player, false);
+  assert(g.done);
 });
