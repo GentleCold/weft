@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.39 - 2026-12-29
+
+### Features
+
+- **loom**: Turn enemy attacks into patterns and replay daily runs
+
 ## 0.1.38 - 2026-12-28
 
 ### Fixes
