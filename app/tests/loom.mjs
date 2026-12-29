@@ -568,6 +568,8 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   let clock = 1000, draw, saved, dispose, frame;
   let writes = 0, paints = 0;
   t.mock.method(performance, "now", () => clock);
+  // Keep the movement assertions independent of portals, current and ice.
+  t.mock.method(Math, "random", () => 1 / 0x100000000);
   globalThis.requestAnimationFrame = callback => { draw = callback; return 1; };
   globalThis.cancelAnimationFrame = () => { draw = undefined; };
   globalThis.window = { setTimeout };
@@ -872,4 +874,37 @@ test("enrage breaks chains and consumes the one lethal rewind before ending the 
   g.tick += 12 * HZ;
   g.fieldStep(g.player, false);
   assert(g.done);
+});
+
+test("the oracle owns its delayed image in either twin spawn order", () => {
+  for (const order of [["oracle", "siren"], ["siren", "oracle"]]) {
+    const g = new Rush(6);
+    g.bugs = [];
+    g.buildings = [];
+    g.checkpoint = { act: 9, tick: 7000 };
+    g.tick = g.encounter;
+    for (const kind of order) g.spawn(kind, { x: 200, y: 200 });
+    g.history = Array.from({ length: 61 }, () => ({ x: 45, y: 45, time: 0 }));
+    g.bossStep(g.player, false);
+    assert.equal(g.shadow.length, 1);
+    g.trail = square(g.time);
+    g.stitch();
+    assert(!g.shadow.length);
+    for (const b of g.bugs) assert.equal(b.stun > 0, b.kind === "oracle");
+  }
+});
+
+test("catching both the ruler and its core awards one interrupt", () => {
+  for (const kind of ["scissors", "widow"]) {
+    const g = new Rush(1);
+    g.bugs = [];
+    g.buildings = [];
+    const boss = g.spawn(kind, { x: 65, y: 65 });
+    boss.timer = 1;
+    g.trail = square();
+    g.stitch();
+    assert.equal(g.points, 80 + 2 * 18);
+    assert.equal(g.marks.filter(m => m.radius === 68).length, 1);
+    assert.equal(g.charge, kind === "scissors");
+  }
 });

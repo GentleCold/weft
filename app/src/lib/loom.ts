@@ -171,6 +171,7 @@ export class Rush {
   beam?: Thread;
   private beamAt = 0;
   shadow: Point[] = [];
+  private caster?: Bug;
   history: Stitch[] = [];
   private anchor?: Point;
   private back?: Point;
@@ -365,6 +366,7 @@ export class Rush {
       this.knots = [];
       this.pulls = [];
       this.shadow = [];
+      this.caster = undefined;
       this.webs = [];
       this.anchor = this.back = this.pivot = undefined;
       this.repeats = undefined;
@@ -636,6 +638,8 @@ export class Rush {
     return offset(b, angle(b, this.player), b.radius + 19);
   }
   private interrupt(b: Bug) {
+    if (b.stun || b.hp <= 0) return;
+    if (this.caster === b) this.shadow = [];
     b.stun = 1.6;
     b.timer = Math.ceil(1.8 * HZ);
     this.webs = this.webs.filter(w => w.source !== b.id);
@@ -661,7 +665,8 @@ export class Rush {
       if (web.armed <= this.time && touches(p, web.a, web.b, 8)) this.hurt();
       return true;
     });
-    if ((this.mirror || boss.kind === "oracle") && !boss.stun) {
+    this.caster = this.bugs.find(b => b.kind === "oracle") ?? (this.mirror ? boss : undefined);
+    if (this.caster && !this.caster.stun) {
       const past = this.history.at(-2 * HZ - 1);
       if (past) {
         this.shadow.push(past);
@@ -1236,7 +1241,10 @@ export class Rush {
       if (b.elite) {
         this.motif = 10 + bosses.indexOf(b.kind as Ruler) + (this.flawless ? 12 : 0);
         this.beam = undefined;
-        this.shadow = [];
+        if (this.caster === b) {
+          this.shadow = [];
+          this.caster = undefined;
+        }
       }
       if (b.elite && this.hp > 0 && !this.routes.length && !this.bugs.some(f => f.elite && f.hp > 0)) {
         this.routes = crossroads(this.visited, () => this.roll());
@@ -1275,7 +1283,6 @@ export class Rush {
   private steal(b: Bug, power: number) {
     if (!isBoss(b.kind)) return;
     this.interrupt(b);
-    this.shadow = [];
     this.motif = 10 + bosses.indexOf(b.kind);
     switch (b.kind) {
       case "queen":
@@ -1316,7 +1323,7 @@ export class Rush {
       const core = this.weak(b);
       return core && contains(core);
     });
-    const mirror = this.shadow.some(contains);
+    const mirror = this.shadow.some(contains) ? this.caster : undefined;
     const beam = this.beam && shape === "eight";
     const rescue = this.incident?.kind === "rescue" && contains(this.incident.point);
     const slash = [offset(center, axis, -208), offset(center, axis, 208)];
@@ -1353,7 +1360,7 @@ export class Rush {
     }
     if (cores.length) this.breakCores(contains);
     if (beam) this.breakBeam();
-    if (mirror && this.boss && !weak.includes(this.boss)) this.steal(this.boss, power);
+    if (mirror && !weak.includes(mirror)) this.steal(mirror, power);
     for (const b of weak) this.steal(b, power);
     for (const f of loot) {
       f.pull = true;
@@ -1387,7 +1394,7 @@ export class Rush {
       }
       if (b.elite && (b.kind === "scissors" || b.kind === "widow")) this.interrupt(b);
       if (!b.elite) move(b, angle(b, center), length(b, center) * .7);
-      if (shape === "rings") { b.armor = false; b.stun = 1; }
+      if (shape === "rings") { b.armor = false; b.stun = Math.max(b.stun, 1); }
       this.hit(b, power * (shape === "quick" ? 1.3 : 1));
     }
     if (traits.size >= 2) {
