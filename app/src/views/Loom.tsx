@@ -346,9 +346,9 @@ function GameWindow(props: {
     if (closing) return false;
     closing = true;
     try {
-      const saved = await game.prepareClose();
+      const [saved] = await Promise.all([game.prepareClose(), match.settled()]);
       if (!root.isConnected || asking() || playing()) return false;
-      if (saved) return true;
+      if (saved && !match.unsaved()) return true;
       if (!await confirm(label.unsavedClose, label.discard)) return false;
       game.discard();
       return true;
@@ -546,8 +546,8 @@ function GameWindow(props: {
     </Show>
     <Show when={game.conflict() && !match.active() && !nested()}>
       <div class="boxes-setup">
-        <p role="alert">{label.conflict}</p>
-        <button type="button" class="loom-main" disabled={match.unsaved()} onClick={props.restored}>
+        <p role="alert">{game.badRecovery() ? label.badRecovery : label.conflict}</p>
+        <button type="button" class="loom-main" disabled={match.unsaved()} onClick={() => game.reload(props.restored)}>
           {label.reload}
         </button>
       </div>

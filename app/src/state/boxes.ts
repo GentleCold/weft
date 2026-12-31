@@ -22,6 +22,7 @@ export function createBoxes(saved?: () => void) {
   const [selectionFailed, setSelectionFailed] = createSignal(invalidSelection);
   const [failed, setFailed] = createSignal<"read" | "save" | undefined>(damaged ? "read" : undefined);
   const [conflict, setConflict] = createSignal(false);
+  let writing: Promise<void> | undefined;
   function reload() {
     try {
       const raw = localStorage.getItem(key);
@@ -63,13 +64,14 @@ export function createBoxes(saved?: () => void) {
       setFailed(undefined);
     };
     try {
-      if (navigator.locks) void navigator.locks.request(key, save).catch(() => setFailed("save"));
+      if (navigator.locks) writing = navigator.locks.request(key, save).catch(() => { setFailed("save"); });
       else save();
     } catch { setFailed("save"); }
   }
   return {
     game, active, failed, unsaved, selectionFailed, conflict, reload,
     revision: () => stored,
+    settled: () => writing,
     retry() { if (unsaved()) persist(current); },
     switchTo(boxes: boolean) {
       // Switching games must never write stale moves over a newer board from another window.

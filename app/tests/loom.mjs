@@ -784,6 +784,17 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(readShelf(storage.get(progress)).round.moves, resumed.saved().round.moves);
   assert(!storage.has("weft.interruptedRush"));
   dispose();
+  const base = storage.get(progress);
+  storage.set("weft.interruptedRush", JSON.stringify({ base, raw: damaged }));
+  const broken = open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert(broken.badRecovery() && broken.conflict());
+  assert.equal(storage.get(progress), base);
+  let reopened = false;
+  broken.reload(() => { reopened = true; });
+  assert(reopened && !storage.has("weft.interruptedRush"));
+  dispose();
+  assert.equal(storage.get(progress), base);
 });
 
 function square(time = 0) {

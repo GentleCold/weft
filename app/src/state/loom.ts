@@ -1,7 +1,8 @@
 import { createSignal, onCleanup } from "solid-js";
 
 import {
-  apply, command, daySeed, HZ, KEEP, readShelf, REDRAW, ROLL_OVER, Rush, SELECT, type Shelf, type Skill, type Tape,
+  apply, command, daySeed, HZ, KEEP, readShelf, REDRAW, ROLL_OVER, Rush, SELECT, validateReplays,
+  type Shelf, type Skill, type Tape,
 } from "../lib/loom";
 import { pilot } from "../lib/pilot";
 import { currentProfile, leavePending, profileKey } from "./pairing";
@@ -71,9 +72,10 @@ export function createLoom(
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
   const [conflict, setConflict] = createSignal(false);
+  const [badRecovery, setBadRecovery] = createSignal(false);
   const [unsaved, setUnsaved] = createSignal(!!pending);
   const [playing, play] = createSignal(false);
-  const [restoring, restore] = createSignal(!!shelf.round);
+  const [restoring, restore] = createSignal(!!shelf.round || !!pending);
   const [automatic, automate] = createSignal(false);
   const [picked, showPick] = createSignal<{ skill: Skill; until: number }>();
   const [daily, setDay] = createSignal<number | undefined>(shelf.round?.day);
@@ -320,11 +322,27 @@ export function createLoom(
     else start();
   }
   // Replay only a bounded slice at a time. Never write a partial replay.
+  function invalidRecovery() {
+    pending = undefined;
+    damaged = true;
+    setBadRecovery(true);
+    setConflict(true);
+    setUnsaved(false);
+    restore(false);
+  }
+  function reload(reopen: () => void) {
+    try {
+      if (badRecovery() && currentProfile() && !leavePending() && localStorage.getItem(key) === stored &&
+          interruptedRush(stored) === staged) localStorage.removeItem(journal());
+      reopen();
+    } catch { setFailed(true); }
+  }
   let cursor = 0;
   function resume() {
     const deadline = performance.now() + 6;
     while (cursor < moves.length) {
       if (!apply(game, moves.charCodeAt(cursor++) - 48) || game.done) {
+        if (pending) return invalidRecovery();
         damaged = true;
         setFailed(true);
         game = new Rush(seed());
@@ -342,8 +360,12 @@ export function createLoom(
     const day = Math.floor(Date.now() / 86400000);
     return { day, seed: daySeed(day), moves: "" };
   }
-  if (shelf.round) timer = window.setTimeout(resume, 0);
-  else if (pending) queueMicrotask(() => { if (pending) store(pending); });
+  if (pending) {
+    void validateReplays({ daily: shelf.daily, best: shelf.best }).then(
+      () => { if (!disposed) resume(); },
+      () => { if (!disposed) invalidRecovery(); },
+    );
+  } else if (shelf.round) timer = window.setTimeout(resume, 0);
   onCleanup(() => {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
@@ -355,6 +377,7 @@ export function createLoom(
   return {
     saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, prepareClose, start,
     revision: () => stored,
+    badRecovery, reload,
     discard() { pending = undefined; },
     automatic, toggle, manual, picked, daily, watch, replay, fast,
     faster() { speed(!fast()); },
