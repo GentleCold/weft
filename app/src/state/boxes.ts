@@ -6,7 +6,7 @@ import { currentProfile, leavePending, profileKey } from "./pairing";
 export function createBoxes() {
   const key = profileKey("weft.boxes"), selection = profileKey("weft.game");
   let current: Board, stored: string | null = null;
-  let selected = false, damaged = false;
+  let selected = false, damaged = false, dirty = false;
   function load() {
     const raw = localStorage.getItem(key);
     const next = resumeBoard(raw);
@@ -25,23 +25,31 @@ export function createBoxes() {
     if (current === next) return;
     current = next;
     update(next);
-    try {
-      if (!currentProfile() || leavePending()) return;
-      if (localStorage.getItem(key) !== stored) {
+    dirty = true;
+    const save = () => {
+      // Only the latest pending move matters. Compare and write under the same profile lock.
+      if (next !== current || !currentProfile() || leavePending()) return;
+      const { rules, moves } = next;
+      const raw = JSON.stringify({ rules, moves });
+      const latest = localStorage.getItem(key);
+      if (latest !== stored && latest !== raw) {
         setFailed(true);
         return;
       }
-      const { rules, moves } = next;
-      const raw = JSON.stringify({ rules, moves });
       localStorage.setItem(key, raw);
       stored = raw;
+      dirty = false;
+    };
+    try {
+      if (navigator.locks) void navigator.locks.request(key, save).catch(() => setFailed(true));
+      else save();
     } catch { setFailed(true); }
   }
   return {
     game, active, failed,
     switchTo(boxes: boolean) {
       // Switching games must never write stale moves over a newer board from another window.
-      if (boxes && !active() && !failed()) {
+      if (boxes && !active() && !dirty) {
         try { current = load(); update(current); } catch { setFailed(true); }
       }
       select(boxes);
