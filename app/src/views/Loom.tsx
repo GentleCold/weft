@@ -191,6 +191,7 @@ function Fork(props: { paths: Route[]; act: number; seed: number; choose: (index
 
 export function Loom(props: { onClose: () => void }) {
   const opener = document.activeElement;
+  const previous = untrack(threadNotice);
   onSettled(() => () => queueMicrotask(() => {
     if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
       opener.focus({ preventScroll: true });
@@ -200,12 +201,13 @@ export function Loom(props: { onClose: () => void }) {
   const [version, setVersion] = createSignal(1);
   const [full, setFull] = createSignal(false);
   return <Show when={version()} keyed>{_version =>
-    <GameWindow sync={sync} onClose={props.onClose} restored={() => setVersion(n => n + 1)}
+    <GameWindow sync={sync} previous={previous} onClose={props.onClose} restored={() => setVersion(n => n + 1)}
       full={full()} toggle={() => setFull(v => !v)} />
   }</Show>;
 }
 
 function GameWindow(props: {
+  previous: ReturnType<typeof threadNotice>;
   sync: ReturnType<typeof createGameSync>; onClose: () => void; restored: () => void; full: boolean; toggle: () => void;
 }) {
   const sync = props.sync;
@@ -335,10 +337,9 @@ function GameWindow(props: {
     const button = event.target.closest("button");
     if (button?.contains(document.elementFromPoint(event.clientX, event.clientY))) button.click();
   };
-  const previous = untrack(threadNotice);
   const message = createMemo(() => {
     const note = threadNotice();
-    const session = note && note !== previous && sessionOf(note.id);
+    const session = note && note !== props.previous && sessionOf(note.id);
     if (session && session.unread && !session.archived && session.notice === note?.ticket) return session;
   });
   let closing = false;
@@ -386,7 +387,7 @@ function GameWindow(props: {
     const frame = requestAnimationFrame(() => { if (document.activeElement === document.body) focus(); });
     return () => cancelAnimationFrame(frame);
   });
-  createEffect(threadNotice, note => { if (!untrack(() => props.full) && note && note !== previous) pause(); });
+  createEffect(threadNotice, note => { if (!untrack(() => props.full) && note && note !== props.previous) pause(); });
   createEffect(() => [asking(), zoomed(), nested(), game.conflict()] as const, open => {
     if (open.some(Boolean)) pause();
   });
@@ -407,7 +408,7 @@ function GameWindow(props: {
     motion.addEventListener("change", () => { pause(); setStill(!motion.matches); }, { signal });
     window.addEventListener("blur", pause, { signal });
     window.addEventListener("pagehide", game.pagehide, { signal });
-    document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); }, { signal });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) game.pagehide(); }, { signal });
     document.addEventListener("pointerdown", outside, { signal, capture: true });
     document.addEventListener("focusin", outside, { signal });
     return () => {
