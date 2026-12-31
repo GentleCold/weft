@@ -879,8 +879,10 @@ export function setDialog(next: Dialog | ((current: Dialog) => Dialog), after?: 
   const open = untrack(dialog), check = leaveGame;
   const commit = () => { changeDialog(next); after?.(); };
   if (!check || open?.kind !== "loom" || typeof next === "function") return commit();
-  void check().then(accepted => {
-    if (accepted && check === leaveGame && open === dialog()) commit();
+  return check().then(accepted => {
+    if (!accepted || check !== leaveGame || open !== dialog()) return false;
+    commit();
+    return true;
   });
 }
 
@@ -888,7 +890,7 @@ export function setDialog(next: Dialog | ((current: Dialog) => Dialog), after?: 
  *  the thread before this one submits its changes. */
 export function switchRun(thread: Session, model?: string) {
   const project = projectOf(thread);
-  if (project) setDialog({ kind: "session", project, model, thread: { ...thread } });
+  if (project) return setDialog({ kind: "session", project, model, thread: { ...thread } });
 }
 
 /** A message the user asked to be taken to. The pane of its session

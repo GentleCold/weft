@@ -25,14 +25,14 @@ function effectiveLayout(dock: string | null) {
   catch { return "dock"; }
 }
 
-async function validated(slot: GameSlot, text: string) {
+async function validated(slot: GameSlot, text: string, active: () => boolean) {
   const data = JSON.parse(text);
   const { raw, dock } = data;
   if (Object.keys(data).length !== 2 || typeof raw !== "string" || !validLayout(dock) || dock === null) {
     throw new Error("Invalid save");
   }
   if (slot === "boxes") resumeBoard(raw);
-  else await validateReplays(readShelf(raw));
+  else await validateReplays(readShelf(raw), active);
   return { raw, dock };
 }
 
@@ -202,7 +202,9 @@ export function createGameSync() {
     try {
       const reply = await request(action);
       if (!disposed) await accept?.(reply);
-    } catch { setFailed(true); }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) setFailed(true);
+    }
     finally { locked = false; setBusy(false); }
   }
   function restore(
@@ -218,8 +220,10 @@ export function createGameSync() {
     return act({ kind: "get", slot, sender, id }, async ({ message }) => {
       if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
       const opened = await openShared(gameScope(hubId, slot, previous), secret, message);
-      const data = await validated(slot, opened.text);
-      if (disposed || !current(snapshot(slot).raw) || opened.file) return;
+      const active = () => !disposed && current(before.raw);
+      if (!active() || opened.file) return;
+      const data = await validated(slot, opened.text, active);
+      if (disposed || !current(snapshot(slot).raw)) return;
       if (!await proceed() || disposed || !current(before.raw)) return;
       // A confirmation can outlive a notification or reconnect. Re-read the
       // manifest before taking the local lock and reject superseded choices.

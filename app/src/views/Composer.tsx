@@ -484,8 +484,9 @@ export function Composer(props: {
       const next = local.name === "help" && !local.args ? "/" : local.name === "effort" && !local.args &&
         levels().length ? "/effort " : "";
       if (!next) {
-        const failed = runShortcut(local, props);
-        if (failed) return setUnsent(failed);
+        const result = runShortcut(local, props);
+        if (typeof result === "string") return setUnsent(result);
+        if (result && (!await result || !holder.isConnected || history() !== prior || editor?.text() !== input)) return;
       }
       if (prior) leaveHistory();
       else {

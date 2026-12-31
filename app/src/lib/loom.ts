@@ -1695,7 +1695,9 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
 
 // Receiving a save replaces the local records. Require the active tape to
 // resume and completed tapes to reproduce their scores before committing.
-export async function validateReplays({ round, daily, best }: Pick<Shelf, "round" | "daily" | "best">) {
+export async function validateReplays(
+  { round, daily, best }: Pick<Shelf, "round" | "daily" | "best">, active = () => true,
+) {
   // A daily high score can occupy both record slots.
   if (best && daily && JSON.stringify(best) === JSON.stringify(daily)) daily = undefined;
   let start = performance.now();
@@ -1706,6 +1708,7 @@ export async function validateReplays({ round, daily, best }: Pick<Shelf, "round
       if (!apply(game, tape.moves.charCodeAt(i) - 48)) throw new Error("Invalid replay");
       if (performance.now() - start >= 6) {
         await new Promise(resolve => setTimeout(resolve, 0));
+        if (!active()) throw new DOMException("Replay cancelled", "AbortError");
         start = performance.now();
       }
     }
