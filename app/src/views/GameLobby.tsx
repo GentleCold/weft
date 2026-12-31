@@ -1,0 +1,80 @@
+import { For, onCleanup, Show } from "solid-js";
+
+import type { Board, Rules } from "../lib/boxes";
+import type { createGameSync } from "../state/games";
+import { confirm } from "../state/ui";
+import { t } from "../strings";
+import { Setup } from "./Boxes";
+import { IconButton } from "./ui";
+
+const label = t.gameSync;
+const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+export type GamePage = "lobby" | "create" | "table";
+
+export function GameLobby(props: {
+  sync: ReturnType<typeof createGameSync>; initial: Board; creating: boolean; blocked: boolean;
+  show: (page: GamePage) => void; restored: () => void;
+}) {
+  const sync = props.sync;
+  let active = true;
+  onCleanup(() => { active = false; });
+  const enter = () => { if (active) props.show("table"); };
+  function create({ size, first }: Rules) {
+    const [cols, rows] = Array.isArray(size) ? size : [size, size];
+    void sync.act({ kind: "create", cols, rows, first }, enter);
+  }
+  function join() {
+    const table = sync.table();
+    if (!table) return;
+    if (sync.seat()) enter();
+    else void sync.act({ kind: "join", revision: table.revision }, enter);
+  }
+  return <Show when={!props.creating} fallback={
+    <Setup initial={props.initial} live disabled={sync.busy() || !sync.online()} start={create} />
+  }>
+    <div class="game-lobby">
+      <section>
+        <h3>{t.boxes.title} · {label.live}</h3>
+        <Show when={sync.table()} fallback={
+          <>
+            <p>{label.detail}</p>
+            <button class="loom-main" type="button" disabled={!sync.online() || sync.busy()}
+              onClick={() => props.show("create")}>{label.create}</button>
+          </>
+        }>{table =>
+          <>
+            <p>{sync.name(table().host)} · {table().cols} × {table().rows} · {table().guest ?
+              label.sitting : label.waiting}</p>
+            <button class="loom-main" type="button"
+              disabled={!sync.online() || sync.busy() || !sync.seat() && !!table().guest} onClick={join}>
+              {sync.seat() ? label.enter : table().guest ? label.sitting : label.join}
+            </button>
+          </>
+        }</Show>
+      </section>
+      <section>
+        <h3>{label.progress}
+          <Show when={sync.online()}><small role="status">{sync.saving() ? label.saving :
+            sync.unsaved() ? label.unsaved : label.synced}</small></Show>
+          <IconButton label={label.refresh} icon="refresh" disabled={!sync.online() || sync.busy() || sync.saving()}
+            onClick={sync.refresh} />
+        </h3>
+        <p>{sync.online() ? label.info : label.offline}</p>
+        <Show when={sync.online() && !sync.saving() && !sync.saves().length}><p>{label.empty}</p></Show>
+        <For each={sync.saves()}>{save => {
+          const game = save.slot === "boxes" ? t.boxes.title : t.loom.title;
+          return <div class="game-save">
+            <div><strong>{game} · <bdi>{sync.name(save.sender) ?? label.device}</bdi></strong>
+              <small>{date.format(save.at)}</small>
+            </div>
+            <button type="button" disabled={props.blocked || !sync.online() || sync.busy()}
+              onClick={() => void sync.restore(save, () => active && !props.creating && !props.blocked,
+                () => confirm(label.restore(game), label.resume), props.restored)}>
+              {label.resume}
+            </button>
+          </div>;
+        }}</For>
+      </section>
+    </div>
+  </Show>;
+}

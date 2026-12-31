@@ -405,3 +405,49 @@
   .loom button { border: 1px solid ButtonText; }
   .rush-hp i { forced-color-adjust: none; }
 }
+
+/* Do not remount the workbench or change its split geometry in full view. */
+.workbench:has(> .loom.immersive) > :is(.side, .panes, .panel, .workspace-bar, .dock, .panel-curtain) {
+  visibility: hidden;
+}
+.loom.immersive {
+  inset: 0;
+  width: 100%;
+  height: var(--visible-height, 100dvh);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.loom.immersive :is(.rush-book, .loom-album, .loom-tools, .rush-offer, .rush-paths) {
+  width: min(100%, 660px);
+  align-self: center;
+}
+.loom.immersive .rush-stage { max-width: 120cqh; }
+.loom:has(.boxes-play, .game-lobby, .boxes-setup) { background: var(--bar); }
+.loom-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (width < 430px) {
+  .loom-head { gap: 0; padding-inline: 6px; }
+  .loom-head .icon-btn, .loom-head .rush-help { width: 36px; padding-inline: 1px; }
+}
+.game-lobby {
+  flex: 1;
+  padding-block: 22px;
+  min-height: 0;
+  overflow: auto;
+  color: var(--indigo);
+  font-size: 14px;
+}
+.game-lobby section + section { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--soft); }
+.game-lobby h3, .game-save { display: flex; align-items: center; gap: 12px; }
+.game-lobby h3 { font-size: 16px; margin: 0; }
+.game-lobby h3 small { margin-left: auto; text-align: right; flex: 1; }
+.game-lobby p, .game-lobby small { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.6; }
+.game-lobby p { margin-block: 8px 14px; }
+.game-lobby .loom-main { width: 100%; height: 44px; }
+.game-save { padding-block: 12px; border-top: 1px solid var(--soft); }
+.game-save > div { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.game-save strong { color: var(--ink); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.game-save button { height: 42px; padding-inline: 16px; background: var(--paper); border: var(--line); }
+@media (hover: hover) {
+  .game-save button:enabled:hover { background: var(--tint); }
+}

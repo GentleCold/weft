@@ -8,12 +8,14 @@ import { currentProfile, leavePending, profileKey } from "./pairing";
 
 export function createLoom(
   paint: (r: Rush, mix: number) => void, direction: () => number | undefined, reset: () => void, smooth = () => false,
+  checkpoint?: () => void,
 ) {
   const key = profileKey("weft.tide");
   let shelf: Shelf;
-  let damaged = false;
+  let damaged = false, stored: string | null = null;
   try {
     const raw = localStorage.getItem(key);
+    stored = raw;
     shelf = readShelf(raw);
     if (raw === null) {
       // Keep preferences across rulesets. Old replays belong to the old simulation.
@@ -44,6 +46,7 @@ export function createLoom(
       if (!currentProfile() || leavePending()) return void setLayoutFailed(true);
       if (readLayout() !== next) localStorage.setItem(layout, next ? "dock" : "float");
       setLayoutFailed(false);
+      checkpoint?.();
     } catch { setLayoutFailed(true); }
   }
   const [saved, publish] = createSignal(shelf);
@@ -90,7 +93,12 @@ export function createLoom(
     if (damaged || restoring() || !currentProfile()) return false;
     try {
       if (leavePending()) return false;
-      localStorage.setItem(key, JSON.stringify(shelf));
+      const raw = JSON.stringify(shelf);
+      const latest = localStorage.getItem(key);
+      if (latest !== stored && latest !== raw) return false;
+      localStorage.setItem(key, raw);
+      stored = raw;
+      checkpoint?.();
       return true;
     } catch { return false; }
   }

@@ -431,6 +431,16 @@ a choice with its optional free-text field. Keep both answers in the same
 wire positions, including the original JSON array for multiple choices.
 Older clients can still show separate fields. No protocol bump is needed.
 
+### Game sync
+
+Gate game actions on the games feature. Keep a separate encrypted save
+per client and game outside the catalog. Bind the envelope to the Hub,
+game and previous revision. Check the sender, audience and revision on
+write. Load another client's save only by explicit choice. Keep the
+two-seat table independent of these saves. Serialize moves in the Hub,
+check the seated key and observed revision, and reconstruct turns from
+the edges. Drop inactive tables after a day on the next access.
+
 ### Shared inbox
 
 Protocol 11 clients use the optional `sharing` welcome flag on an

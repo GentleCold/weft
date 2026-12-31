@@ -7,6 +7,7 @@ import type {
 import { PROTOCOL_VERSION } from "../../app/src/proto/constants";
 import { Access, verifyProof, verifySignature } from "./access";
 import { Catalog, retired, type Hello, type Preparation } from "./catalog";
+import { Games } from "./games";
 import { Inbox } from "./inbox";
 import { relayRequest, Room } from "./index";
 import type { RouteChanges } from "./references";
@@ -111,6 +112,7 @@ export class CloudHub extends DurableObject<Env> {
   private hubId!: string;
   private access!: Access;
   private catalog!: Catalog;
+  private games!: Games;
   private inbox!: Inbox;
   private waiting = new Map<string, Waiting>();
   private pauses = new Map<string, Pause>();
@@ -127,6 +129,7 @@ export class CloudHub extends DurableObject<Env> {
     this.check = checkRelease(vault, env.WEFT_VERSION);
     ctx.blockConcurrencyWhile(async () => {
       this.hubId = await digest("weft hub identity v1\n" + env.HUB_KEY);
+      this.games = new Games(vault, this.hubId);
       this.inbox = new Inbox(vault, this.hubId);
       this.access = await Access.load(vault, env.BOOTSTRAP_HASH, Number(env.BOOTSTRAP_EXPIRES), env.HUB_PREFIX);
       this.catalog = new Catalog(vault, (msg) => this.broadcast(msg), (ids) => this.threadRoutes(ids),
@@ -593,6 +596,21 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async client(socket: WebSocket, m: ClientToHub, parked?: WebSocket) {
+    if (m.type === "game") {
+      const device = this.access.find(connection(socket));
+      if (device?.role !== "client" || typeof m.request_id !== "string" || m.request_id.length > 64) return;
+      if (m.action?.kind === "list") socket.serializeAttachment({ ...socket.deserializeAttachment(), games: true });
+      try {
+        const reply = await this.games.handle(m, device.signing_key, this.access.sharingClients(), () => {
+          for (const peer of this.clients()) {
+            if (peer !== socket && peer.deserializeAttachment().games) send(peer, { type: "game_changed" });
+          }
+        });
+        return send(socket, reply);
+      } catch {
+        return send(socket, { type: "config_saved", request_id: m.request_id, error: "unavailable" });
+      }
+    }
     if (m.type === "list_shared" || m.type === "post_shared" || m.type === "upload_shared" ||
         m.type === "read_shared" || m.type === "delete_shared") {
       const device = this.access.find(connection(socket));

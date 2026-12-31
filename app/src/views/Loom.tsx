@@ -10,11 +10,13 @@ import {
 } from "../lib/loom";
 import { dialogTrail } from "../state/back";
 import { createBoxes } from "../state/boxes";
+import { createGameSync } from "../state/games";
 import { sessionOf, threadNotice } from "../state/hub";
 import { createLoom } from "../state/loom";
 import { asking, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
 import { Boxes } from "./Boxes";
+import { GameLobby, type GamePage } from "./GameLobby";
 import { painter, sprite } from "./glow";
 import { Icon, IconButton, Segmented } from "./ui";
 import { Album, FabricView, Textile, woven, type Artwork } from "./Weaving";
@@ -188,10 +190,25 @@ function Fork(props: { paths: Route[]; act: number; seed: number; choose: (index
 }
 
 export function Loom(props: { onClose: () => void }) {
+  const sync = createGameSync();
+  const [version, setVersion] = createSignal(1);
+  const [full, setFull] = createSignal(false);
+  return <Show when={version()} keyed>{_version =>
+    <GameWindow sync={sync} onClose={props.onClose} restored={() => setVersion(n => n + 1)}
+      full={full()} toggle={() => setFull(v => !v)} />
+  }</Show>;
+}
+
+function GameWindow(props: {
+  sync: ReturnType<typeof createGameSync>; onClose: () => void; restored: () => void; full: boolean; toggle: () => void;
+}) {
+  const sync = props.sync;
+  const [page, navigate] = createSignal<GamePage>();
+  const showPage = (next?: GamePage) => { navigate(next); focus(); };
   const opener = document.activeElement;
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
-  const match = createBoxes();
+  const match = createBoxes(sync.save);
   const [setup, configure] = createSignal(false);
   const [album, setAlbum] = createSignal(false);
   const [book, setBook] = createSignal(false);
@@ -208,14 +225,16 @@ export function Loom(props: { onClose: () => void }) {
     return x || y ? Math.atan2(y, x) : aim;
   };
   const reset = () => { drag = aim = undefined; keys.clear(); };
-  const game = createLoom((r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still());
+  const game = createLoom(
+    (r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still(), sync.save,
+  );
   const { saved, snapshot: run, playing, pause } = game;
   const done = () => run().done;
   const choices = () => !game.replay() && !game.restoring() && run().choosing;
   const start = () => { focus(); game.start(); };
   const focus = () => root.focus({ preventScroll: true });
   const show = (art?: Artwork) => { view(art); focus(); };
-  const nested = () => book() || album() || !!viewed() || setup();
+  const nested = () => book() || album() || !!viewed() || setup() || !!page();
   const reward = createMemo(() => done() ? woven(run().piece()) : undefined);
   const level = () => run().mastery ? label.mastery(run().mastery) : label.level(run().level);
   const challenge = () => game.daily() !== undefined;
@@ -305,7 +324,7 @@ export function Loom(props: { onClose: () => void }) {
     release(event);
     // Only the primary touch gets a browser click. Keep the other hand
     // free to tap controls while the steering pointer is captured.
-    if (match.active() || event.pointerType !== "touch" || event.isPrimary ||
+    if (match.active() || page() || event.pointerType !== "touch" || event.isPrimary ||
         !(event.target instanceof Element)) return;
     const button = event.target.closest("button");
     if (button?.contains(document.elementFromPoint(event.clientX, event.clientY))) button.click();
@@ -317,30 +336,36 @@ export function Loom(props: { onClose: () => void }) {
     if (session && session.unread && !session.archived && session.notice === note?.ticket) return session;
   });
   function back() {
-    if (setup()) configure(false);
+    if (page()) navigate(page() === "lobby" ? undefined : "lobby");
+    else if (setup()) configure(false);
     else if (viewed()) view(undefined);
     else if (album()) setAlbum(false);
     else if (book()) setBook(false);
+    else if (props.full) props.toggle();
     else return props.onClose();
     focus();
   }
-  createEffect(() => [album(), viewed(), book(), setup()] as const, ([open, art, guide, settings]) => {
-    const trail = [];
-    if (open) trail.push(() => { setAlbum(false); focus(); });
-    if (art) trail.push(() => show());
-    if (guide) trail.push(() => { setBook(false); focus(); });
-    if (settings) trail.push(back);
-    dialogTrail(trail);
-    return () => { dialogTrail([]); };
+  createEffect(() => [album(), viewed(), book(), setup(), props.full, page()] as const,
+    ([open, art, guide, settings, full, layer]) => {
+      const trail = [];
+      if (full) trail.push(() => { props.toggle(); focus(); });
+      if (layer) trail.push(() => showPage());
+      if (layer && layer !== "lobby") trail.push(back);
+      if (open) trail.push(() => { setAlbum(false); focus(); });
+      if (art) trail.push(() => show());
+      if (guide) trail.push(() => { setBook(false); focus(); });
+      if (settings) trail.push(back);
+      dialogTrail(trail);
+      return () => { dialogTrail([]); };
   });
-  createEffect(threadNotice, note => { if (note && note !== previous) pause(); });
+  createEffect(threadNotice, note => { if (!untrack(() => props.full) && note && note !== previous) pause(); });
   createEffect(() => [asking(), zoomed(), nested()] as const, open => { if (open.some(Boolean)) pause(); });
   createEffect(still, () => game.draw());
   onSettled(() => {
     focus();
     const resize = new ResizeObserver(([{ contentRect: rect }]) => {
       if (!rect.width || !rect.height) return;
-      const ratio = Math.min(2, devicePixelRatio);
+      const ratio = Math.min(2, devicePixelRatio, Math.sqrt(2_500_000 / (rect.width * rect.height)));
       canvas.width = Math.round(rect.width * ratio);
       canvas.height = Math.round(rect.height * ratio);
       game.draw();
@@ -393,8 +418,10 @@ export function Loom(props: { onClose: () => void }) {
       else game.dash();
     }
   };
-  return <section ref={root} tabindex={-1} class={{ loom: true, docked: game.docked() }}
-    aria-label={match.active() ? t.boxes.title : label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
+  return <section ref={root} tabindex={-1}
+    class={{ loom: true, docked: game.docked(), immersive: props.full }}
+    aria-label={page() ? t.gameSync.title : match.active() ? t.boxes.title : label.title}
+    onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
     onPointerMove={move} onPointerUp={lift} onLostPointerCapture={release} onPointerCancel={release}>
     <header class="loom-head">
       <Show when={nested()} fallback={
@@ -402,9 +429,11 @@ export function Loom(props: { onClose: () => void }) {
           options={[{ value: "rush", label: label.title }, { value: "boxes", label: t.boxes.title }]}
           onChange={v => { if (v === "boxes") pause(); match.switchTo(v === "boxes"); }} />
       }>
-        <IconButton icon="back" label={setup() ? t.boxes.back : viewed() && album() ? label.album : label.back}
+        <IconButton icon="back" label={page() ? page() === "lobby" ? t.gameSync.back : t.gameSync.title :
+          setup() ? t.boxes.back : viewed() && album() ? label.album : label.back}
           onClick={back} />
-        <h2>{viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
+        <h2>{page() ? page() === "lobby" ? t.gameSync.title : t.gameSync.table :
+          viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
       </Show>
       <span class="grow" />
       <Show when={!nested() && !match.active()}>
@@ -416,18 +445,25 @@ export function Loom(props: { onClose: () => void }) {
           label={saved().sound ? label.mute : label.sound} onClick={() => { game.sound(); focus(); }} />
         <IconButton icon="tiles" label={label.album} onClick={() => { setAlbum(true); focus(); }} />
       </Show>
-      <Show when={match.active() && !setup()}>
+      <Show when={match.active() && !nested()}>
         <small class="boxes-mode">{t.boxes[match.game().rules.opponent]}</small>
       </Show>
-      <Show when={!narrow()}>
+      <Show when={!nested() && !playing()}>
+        <IconButton icon="network" label={t.gameSync.title} onClick={() => showPage("lobby")} />
+      </Show>
+      <Show when={!narrow() && !props.full}>
         <span class="loom-layout">
-          <IconButton disabled={game.restoring()} icon={game.docked() ? "expand" : "columns"}
+          <IconButton disabled={game.restoring()} icon={game.docked() ? "gameWindow" : "columns"}
             label={game.docked() ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
         </span>
       </Show>
+      <Show when={!narrow() || props.full}>
+        <IconButton icon={props.full ? "shrink" : "expand"} label={props.full ? label.restore : label.fullscreen}
+          onClick={() => { props.toggle(); focus(); }} />
+      </Show>
       <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
     </header>
-    <Show when={message()}>{session =>
+    <Show when={!props.full && message()}>{session =>
       <button class="loom-notice" type="button" onClick={() => { props.onClose(); revealSession(session().id); }}>
         <span role="status">{session().question_seq !== undefined || session().state === "needs_input" ?
           label.pending : t.settings.noticeState[session().state]}</span>
@@ -446,7 +482,27 @@ export function Loom(props: { onClose: () => void }) {
       </small>
     </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
-    <Show when={match.active()}>
+    <Show when={page()}>
+      <Show when={sync.failed()}>
+        <small role="alert">{t.gameSync.failed}
+          <button class="link" type="button" onClick={sync.refresh}>{t.gameSync.refresh}</button>
+        </small>
+      </Show>
+      <Show when={page() === "table"} fallback={
+        <GameLobby sync={sync} initial={match.game()} creating={page() === "create"} show={showPage}
+          restored={props.restored} blocked={game.restoring() || game.failed() || !!match.failed() || match.conflict()} />
+      }>
+        <Show when={sync.table() && sync.seat()} fallback={
+          <div class="boxes-setup">
+            <p role="status">{t.gameSync.closed}</p>
+            <button type="button" class="loom-main" onClick={back}>{t.gameSync.title}</button>
+          </div>
+        }>
+          <Boxes live={sync} match={match} setup={false} configure={() => showPage()} />
+        </Show>
+      </Show>
+    </Show>
+    <Show when={match.active() && !page()}>
       <Show when={!match.conflict()} fallback={
         <div class="boxes-setup">
           <p role="alert">{t.boxes.conflict}</p>

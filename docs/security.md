@@ -87,6 +87,18 @@ only quota labels, remaining values, window lengths and reset times
 through the encrypted client tunnel. It does not copy login credentials,
 account identifiers, raw output or quota history into the Hub.
 
+## Games on paired clients
+
+Opening games syncs the latest local progress and settings for each game
+to paired clients. The sender encrypts each save for the current clients.
+The Hub sees the game, device keys, revision, time and ciphertext size.
+New clients need the source client to sync again. Revocation cannot
+recall downloaded copies. Game saves stay out of machine backups.
+
+For live Dots and Boxes, the Hub can read the seats, board dimensions
+and moves to enforce turns. It seals the table at rest. Only paired
+clients can see the table. Machines have no game access.
+
 ## Shared inbox
 
 Only items you send from **Shared** enter the inbox. The Hub sees the

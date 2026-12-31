@@ -1,0 +1,104 @@
+import { board, play, validCount } from "../../app/src/lib/boxes";
+import { GAME_BODY, gameScope, sharedProof } from "../../app/src/lib/sharedEnvelope";
+import type { ClientToHub, GameSave, GameTable, HubToClient, SharedMessage, SharingClient } from "../../app/src/proto";
+import { verifySignature } from "./access";
+import { binary, sameClients } from "./inbox";
+import { random, type Vault } from "./vault";
+
+type Index = {
+  saves: (GameSave & { recipients: string[] })[];
+  table: GameTable | null;
+  expires: number;
+};
+
+const index = "games-index";
+const key = (save: GameSave) => "games-" + save.sender + "-" + save.slot;
+
+// One bounded table, independent of each client's encrypted private games.
+// All actions run in the Hub's serialized control queue.
+export class Games {
+  constructor(private vault: Vault, private hub: string) {}
+
+  async handle(
+    { request_id, action }: Extract<ClientToHub, { type: "game" }>, signer: string, clients: SharingClient[],
+    changed: () => void,
+  ): Promise<HubToClient> {
+    const me = clients.find(c => c.signing_key === signer);
+    if (!me || !action) return { type: "config_saved", request_id, error: "changed" };
+    const state = await this.vault.read<Index>(index) ?? { saves: [], table: null, expires: 0 };
+    const writes = new Map<string, unknown>();
+    const active = (id: string) => clients.some(c => c.signing_key === id);
+    state.saves = state.saves.filter(save => {
+      if (active(save.sender)) return true;
+      writes.set(key(save), undefined);
+      return false;
+    });
+    if (state.table && (Date.now() >= state.expires || !active(state.table.host) ||
+        state.table.guest && !active(state.table.guest))) {
+      state.table = null;
+      writes.set(index, state);
+    }
+    const visible = () => state.saves.filter(s => s.recipients.includes(me.public_key));
+    const finish = async (ok: boolean, message: SharedMessage | null = null): Promise<HubToClient> => {
+      if (writes.size) {
+        writes.set(index, state);
+        await this.vault.write(writes);
+        changed();
+      }
+      const saves = visible().map(({ slot, sender, id, previous, at }) => ({ slot, sender, id, previous, at }));
+      return {
+        type: "game_state", request_id, clients, saves, table: state.table, message, error: ok ? null : "changed",
+      };
+    };
+    if (action.kind === "list") return finish(true);
+    if (action.kind === "get") {
+      const save = visible().find(s => s.id === action.id && s.sender === action.sender && s.slot === action.slot);
+      const message = save && await this.vault.read<SharedMessage>(key(save));
+      return finish(!!message, message);
+    }
+    if (action.kind === "save") {
+      const { slot, previous } = action;
+      if ((slot !== "boxes" && slot !== "rush") || !action.message) return finish(false);
+      const old = state.saves.find(s => s.slot === slot && s.sender === signer);
+      const { id, sender, ephemeral, keys, body, parts, signature } = action.message;
+      const message = { id, sender, ephemeral, keys, body, parts, signature };
+      if (previous !== (old?.id ?? null) || typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
+          id === previous || sender !== signer || typeof ephemeral !== "string" || !/^[a-f0-9]{64}$/.test(ephemeral) ||
+          parts !== 0 || !sameClients(message, clients) || !binary(body, GAME_BODY + 16) ||
+          !await verifySignature(sender, signature, sharedProof(gameScope(this.hub, slot, previous), message))) {
+        return finish(false);
+      }
+      const save = { id, slot, previous, sender, at: Date.now(), recipients: keys.map(([recipient]) => recipient) };
+      state.saves = [...state.saves.filter(s => s !== old), save];
+      writes.set(key(save), message);
+      return finish(true);
+    }
+
+    const table = state.table;
+    if (action.kind === "create") {
+      const { cols, rows, first } = action;
+      if (table || !validCount(cols) || !validCount(rows) || ![1, 2].includes(first)) return finish(false);
+      state.table = { revision: random(), host: signer, guest: null, cols, rows, first, moves: [] };
+    } else {
+      if (!table || table.revision !== action.revision) return finish(false);
+      if (action.kind === "join") {
+        if (table.guest || signer === table.host) return finish(false);
+        table.guest = signer;
+      } else if (action.kind === "leave") {
+        if (signer !== table.host && signer !== table.guest) return finish(false);
+        state.table = null;
+      } else if (action.kind === "move") {
+        const { cols, rows, moves, first } = table;
+        const b = moves.reduce(play, board({ size: [cols, rows], first: first === 1 ? 1 : 2, opponent: "local" }));
+        if (!table.guest || signer !== (b.turn === 1 ? table.host : table.guest) || play(b, action.edge) === b) {
+          return finish(false);
+        }
+        moves.push(action.edge);
+      } else return finish(false);
+      table.revision = random();
+    }
+    state.expires = Date.now() + 86400_000;
+    writes.set(index, state);
+    return finish(true);
+  }
+}

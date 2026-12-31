@@ -1,0 +1,189 @@
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+
+import { readSelection, resumeBoard } from "../lib/boxes";
+import { hex, utf8 } from "../lib/bytes";
+import { apply, readShelf, Rush } from "../lib/loom";
+import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
+import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
+import type { GameAction, GameSave, GameSlot } from "../proto";
+import { approvals, gameRequest, gameRevision, hub, sharingHub } from "./hub";
+import { currentProfile, leavePending, profileKey } from "./pairing";
+
+type State = Awaited<ReturnType<typeof gameRequest>>;
+const storageKey = (slot: GameSlot) => profileKey(slot === "boxes" ? "weft.boxes" : "weft.tide");
+const layout = () => profileKey("weft.loom.layout");
+const usable = () => currentProfile() && !leavePending();
+const scope = () => hub.features.includes("games") && hub.status === "online" && sharingHub();
+const validLayout = (v: unknown) => v === null || v === "dock" || v === "float";
+
+function snapshot(slot: GameSlot) {
+  const raw = localStorage.getItem(storageKey(slot)), dock = localStorage.getItem(layout());
+  if (slot === "boxes") resumeBoard(raw);
+  else readShelf(raw);
+  if (!validLayout(dock)) throw new Error("Invalid layout");
+  return { raw, dock };
+}
+
+// Check the active replay before replacing a playable local round. Yield between slices.
+async function validated(slot: GameSlot, text: string) {
+  const { raw, dock } = JSON.parse(text);
+  if (typeof raw !== "string" || !validLayout(dock)) throw new Error("Invalid save");
+  if (slot === "boxes") resumeBoard(raw);
+  else {
+    const { round } = readShelf(raw);
+    if (round) {
+      const game = new Rush(round.seed, round.gate);
+      let start = performance.now();
+      for (const code of round.moves) {
+        if (!apply(game, code.charCodeAt(0) - 48) || game.done) throw new Error("Invalid round");
+        if (performance.now() - start >= 6) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          start = performance.now();
+        }
+      }
+    }
+  }
+  return { raw, dock };
+}
+
+export function createGameSync() {
+  const [state, setState] = createSignal<State>();
+  const [busy, setBusy] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const [saving, setSaving] = createSignal(false);
+  const [unsaved, setUnsaved] = createSignal(false);
+  const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
+  const table = createMemo(() => state()?.table, {
+    equals: (a, b) => a?.revision === b?.revision,
+  });
+  const seat = () => !table() ? 0 : table()?.host === me() ? 1 : table()?.guest === me() ? 2 : 0;
+  const name = (key: string) => state()?.clients.find(c => c.signing_key === key)?.name;
+  const saves = createMemo(() => (state()?.saves ?? []).filter(s => s.sender !== me()).sort((a, b) => b.at - a.at));
+  let disposed = false, pending = false, locked = false, serial = 0, applied = 0;
+  onCleanup(() => { disposed = true; });
+
+  async function request(action: GameAction) {
+    const id = ++serial, hubId = scope();
+    if (!hubId || !usable()) throw new Error("Offline");
+    const next = await gameRequest(action);
+    if (hubId !== scope() || !usable()) throw new Error("Connection changed");
+    if (id > applied) {
+      applied = id;
+      setState({ ...next, message: null });
+    }
+    if (next.error) throw new Error("Game changed");
+    return next;
+  }
+
+  async function upload(slot: GameSlot, latest: State) {
+    const hubId = scope(), secret = hub.pairing?.privateKey;
+    if (!hubId || !secret || !usable()) throw new Error("Offline");
+    const { raw, dock } = snapshot(slot);
+    if (raw === null) return;
+    const text = JSON.stringify({ raw, dock });
+    const { clients } = latest;
+    const previous = latest.saves.find(s => s.slot === slot && s.sender === me())?.id ?? null;
+    const receipt = profileKey("weft.synced." + slot);
+    const input = JSON.stringify([text, clients.map(c => c.public_key)]);
+    const hash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(input))));
+    if (previous && localStorage.getItem(receipt) === previous + hash) return;
+    const binding = gameScope(hubId, slot, previous);
+    const { message } = await prepareShared(binding, secret, clients, text, undefined, GAME_BODY);
+    if (hubId !== scope()) throw new Error("Offline");
+    if (raw !== localStorage.getItem(storageKey(slot)) || dock !== localStorage.getItem(layout())) {
+      pending = true;
+      return;
+    }
+    await request({ kind: "save", slot, previous, message });
+    localStorage.setItem(receipt, message.id + hash);
+  }
+
+  // Drain saves after the panel closes as well. Offline progress stays in the
+  // profile and is compared again on open, reconnect and membership changes.
+  let flushing = false;
+  async function flush() {
+    if (flushing || !scope()) return;
+    flushing = true;
+    setSaving(true);
+    try {
+      while (pending && scope()) {
+        pending = false;
+        const latest = await request({ kind: "list" });
+        const results = await Promise.allSettled([upload("boxes", latest), upload("rush", latest)]);
+        setUnsaved(results.some(r => r.status === "rejected"));
+      }
+    } catch { setUnsaved(true); }
+    finally { flushing = false; setSaving(false); }
+  }
+  let timer = 0;
+  function schedule() {
+    pending = true;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => void flush(), 180);
+  }
+  function refresh() {
+    setFailed(false);
+    pending = true;
+    void flush();
+  }
+  createEffect(() => scope() && [sharingHub(), approvals()?.revision] as const, source => {
+    if (source) untrack(refresh);
+  });
+  createEffect(gameRevision, (revision, previous) => {
+    if (revision === previous || previous === undefined || !untrack(scope)) return;
+    void untrack(() => request({ kind: "list" })).catch(() => setFailed(true));
+  });
+
+  async function act(action: GameAction, accept?: (next: State) => void | Promise<void>) {
+    if (locked) return;
+    locked = true;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const reply = await request(action);
+      if (!disposed) await accept?.(reply);
+    } catch { setFailed(true); }
+    finally { locked = false; setBusy(false); }
+  }
+  function restore(save: GameSave, current: () => boolean, proceed: () => Promise<boolean>, restored: () => void) {
+    const { slot, sender, id, previous } = save;
+    const hubId = scope(), secret = hub.pairing?.privateKey;
+    if (!hubId || !secret) return;
+    return act({ kind: "get", slot, sender, id }, async ({ message }) => {
+      if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
+      const opened = await openShared(gameScope(hubId, slot, previous), secret, message);
+      const data = await validated(slot, opened.text);
+      if (disposed || !current() || opened.file) return;
+      const before = snapshot(slot);
+      if (!await proceed()) return;
+      const key = storageKey(slot);
+      const commit = () => {
+        const available = state()?.saves.some(s => s.id === id && s.sender === sender && s.slot === slot);
+        if (disposed || !current() || !usable() || scope() !== hubId || !available ||
+            localStorage.getItem(key) !== before.raw || localStorage.getItem(layout()) !== before.dock) {
+          throw new Error("Game changed");
+        }
+        const selection = profileKey("weft.game");
+        readSelection(localStorage.getItem(selection));
+        localStorage.setItem(key, data.raw);
+        try {
+          if (data.dock !== null) localStorage.setItem(layout(), data.dock);
+          localStorage.setItem(selection, slot);
+        } catch (error) {
+          if (before.raw === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, before.raw);
+          if (before.dock === null) localStorage.removeItem(layout());
+          else localStorage.setItem(layout(), before.dock);
+          throw error;
+        }
+        schedule();
+        restored();
+      };
+      if (navigator.locks) await navigator.locks.request(key, commit);
+      else commit();
+    });
+  }
+  return {
+    table, seat, name, saves, online: scope, busy, failed, saving, unsaved, refresh, save: schedule, act, restore,
+  };
+}

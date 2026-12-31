@@ -34,7 +34,9 @@ export const sharingIdentity = (secret: string) => ({
   signing_key: hex(ed25519.getPublicKey(signingSeed(secret))),
 });
 
-export async function prepareShared(hub: string, secret: string, clients: SharingClient[], text: string, file?: File) {
+export async function prepareShared(
+  hub: string, secret: string, clients: SharingClient[], text: string, file?: File, limit = SHARED_BODY,
+) {
   const me = sharingIdentity(secret);
   if (!clients.some(c => c.public_key === me.public_key && c.signing_key === me.signing_key) ||
       !text.trim() && !file || file && file.size > UPLOAD_LIMIT) throw new Error("invalid share");
@@ -45,7 +47,7 @@ export async function prepareShared(hub: string, secret: string, clients: Sharin
     description.file = { name: file.name, size: bytes.length, digest: hex(new Uint8Array(digest)) };
   }
   const plain = utf8.encode(JSON.stringify(description));
-  if (plain.length > SHARED_BODY) throw new RangeError("description too long");
+  if (plain.length > limit) throw new RangeError("description too long");
   const ephemeral = x25519.keygen();
   const raw = crypto.getRandomValues(new Uint8Array(32));
   const key = await keyOf(raw);

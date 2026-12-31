@@ -3,7 +3,7 @@ import { createSignal } from "solid-js";
 import { board, play, readSelection, resumeBoard, undo, type Board, type Rules } from "../lib/boxes";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
-export function createBoxes() {
+export function createBoxes(saved?: () => void) {
   const key = profileKey("weft.boxes"), selection = profileKey("weft.game");
   let current: Board, stored: string | null = null;
   let selected = false, invalidSelection = false, damaged = false, dirty = false;
@@ -56,6 +56,7 @@ export function createBoxes() {
       }
       localStorage.setItem(key, raw);
       stored = raw;
+      saved?.();
       dirty = false;
       setFailed(undefined);
     };
