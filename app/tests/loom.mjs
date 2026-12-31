@@ -565,7 +565,9 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   t.after(() => hooks.deregister());
   const { createRoot } = await import("solid-js");
   const { createLoom } = await import("../src/state/loom.ts");
-  let clock = 1000, draw, saved, dispose, frame;
+  let clock = 1000, draw, dispose, frame;
+  const storage = new Map();
+  const progress = "weft.tide", layout = "weft.loom.layout";
   let writes = 0, paints = 0;
   t.mock.method(performance, "now", () => clock);
   // Keep the movement assertions independent of portals, current and ice.
@@ -574,8 +576,11 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   globalThis.cancelAnimationFrame = () => { draw = undefined; };
   globalThis.window = { setTimeout };
   globalThis.localStorage = {
-    getItem: () => saved ?? null,
-    setItem: (_, value) => { writes++; saved = value; },
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => {
+      if (key === progress) writes++;
+      storage.set(key, value);
+    },
   };
   t.after(() => {
     delete globalThis.requestAnimationFrame;
@@ -597,7 +602,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   dispose();
   assert.equal(draw, undefined);
   assert.equal(writes, 1);
-  assert.equal(readShelf(saved).round.moves.length, 6);
+  assert.equal(readShelf(storage.get(progress)).round.moves.length, 6);
   frame = null;
   const restored = open();
   await new Promise(resolve => setTimeout(resolve, 10));
@@ -613,7 +618,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   await new Promise(resolve => setTimeout(resolve, 10));
   silent.sound();
   await Promise.resolve();
-  assert.equal(readShelf(saved).sound, false);
+  assert.equal(readShelf(storage.get(progress)).sound, false);
   assert.equal(silent.saved().sound, false);
   silent.toggle();
   await Promise.resolve();
@@ -630,16 +635,24 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(draw, undefined);
   const before = writes;
   dispose();
-  saved = JSON.stringify({ ...readShelf(null), round: { seed: 0, moves: "!" } });
+  const damaged = JSON.stringify({ ...readShelf(null), round: { seed: 0, moves: "!" } });
+  storage.set(progress, damaged);
   const invalid = open();
   invalid.dock();
-  assert.equal(writes, before);
+  assert.equal(storage.get(layout), "float");
+  assert.equal(storage.get(progress), damaged);
   await new Promise(resolve => setTimeout(resolve, 10));
-  invalid.dock();
+  assert(invalid.failed() && !invalid.layoutFailed());
   dispose();
+  const floating = open();
+  assert(!floating.docked());
+  floating.dock();
+  dispose();
+  assert.equal(storage.get(layout), "dock");
+  assert.equal(storage.get(progress), damaged);
   assert.equal(writes, before);
   for (const hz of [60, 90, 120, 144, 240]) {
-    saved = undefined;
+    storage.clear();
     const live = open(true);
     live.start();
     draw(clock += 40);
@@ -649,7 +662,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
     assert.equal(frame.tick, 1 + HZ);
     dispose();
   }
-  saved = undefined;
+  storage.clear();
   const daily = open();
   daily.mode(true);
   await Promise.resolve();

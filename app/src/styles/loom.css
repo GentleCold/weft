@@ -45,7 +45,11 @@
   background: var(--bar);
   gap: 3px;
 }
-.loom-head > .icon { margin-right: 6px; --thread-color: var(--thread); }
+.loom-head .segmented { flex: none; width: 116px; }
+@container (width < 390px) {
+  .loom-head { gap: 0; padding-inline: 6px; }
+  .loom-head .segmented { width: 106px; }
+}
 .loom-head h2 { font-size: 16px; color: var(--indigo); }
 .loom-head .icon-btn { width: 40px; height: 42px; }
 .loom-head .icon { width: 18px; height: 18px; }

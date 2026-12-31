@@ -238,9 +238,25 @@ native checkpoint. **Rewind** on a supported idle run
 removes a prompt and later turns, returning the prompt and its files
 to an empty composer. Changes on disk survive both actions.
 
+### Dots and Boxes
+
+Tap **Weft** at the top of the sidebar and choose **点格棋**. Tap a
+dashed line between two neighboring dots to draw an edge. On a keyboard,
+Tab to the board, move with the arrow keys and press Space or Enter.
+Complete a square to score one point and play again. A shared edge can
+score twice. When all squares are taken, the higher score wins. Equal
+scores are a draw.
+
+**新一局** lets you play the computer at three difficulty levels or
+take turns on one device. Choose who starts and a board of 3×3, 4×4 or
+5×5 squares. **提示** highlights a move and explains it. **悔棋** takes
+back one line in two-player mode or your last move and the computer's
+replies in solo mode. **换先再战** swaps the starting player after a game.
+The current board and game selection are saved locally for this profile.
+
 ### Weave Rush
 
-Tap **Weft** at the top of the sidebar to play **织潮**. Your shuttle
+Tap **Weft** at the top of the sidebar and choose **织潮**. Your shuttle
 fires automatically. Drag on the board, hold the mouse towards a target
 or use WASD or the arrow keys to steer. Tap **冲刺** or press Space to
 dash through danger. Red dashes warn of a charge. Leave a red circle

@@ -9,10 +9,12 @@ import {
   bonds, empowered, HZ, linked, pairs, rank, rare, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
 } from "../lib/loom";
 import { dialogTrail } from "../state/back";
+import { createBoxes } from "../state/boxes";
 import { sessionOf, threadNotice } from "../state/hub";
 import { createLoom } from "../state/loom";
 import { asking, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
+import { Boxes } from "./Boxes";
 import { painter, sprite } from "./glow";
 import { Icon, IconButton, Segmented } from "./ui";
 import { Album, FabricView, Textile, woven, type Artwork } from "./Weaving";
@@ -189,6 +191,8 @@ export function Loom(props: { onClose: () => void }) {
   const opener = document.activeElement;
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
+  const match = createBoxes();
+  const [setup, configure] = createSignal(false);
   const [album, setAlbum] = createSignal(false);
   const [book, setBook] = createSignal(false);
   const [viewed, view] = createSignal<Artwork>();
@@ -211,7 +215,7 @@ export function Loom(props: { onClose: () => void }) {
   const start = () => { focus(); game.start(); };
   const focus = () => root.focus({ preventScroll: true });
   const show = (art?: Artwork) => { view(art); focus(); };
-  const nested = () => book() || album() || !!viewed();
+  const nested = () => book() || album() || !!viewed() || setup();
   const reward = createMemo(() => done() ? woven(run().piece()) : undefined);
   const level = () => run().mastery ? label.mastery(run().mastery) : label.level(run().level);
   const challenge = () => game.daily() !== undefined;
@@ -301,7 +305,8 @@ export function Loom(props: { onClose: () => void }) {
     release(event);
     // Only the primary touch gets a browser click. Keep the other hand
     // free to tap controls while the steering pointer is captured.
-    if (event.pointerType !== "touch" || event.isPrimary || !(event.target instanceof Element)) return;
+    if (match.active() || event.pointerType !== "touch" || event.isPrimary ||
+        !(event.target instanceof Element)) return;
     const button = event.target.closest("button");
     if (button?.contains(document.elementFromPoint(event.clientX, event.clientY))) button.click();
   };
@@ -312,17 +317,19 @@ export function Loom(props: { onClose: () => void }) {
     if (session && session.unread && !session.archived && session.notice === note?.ticket) return session;
   });
   function back() {
-    if (viewed()) view(undefined);
+    if (setup()) configure(false);
+    else if (viewed()) view(undefined);
     else if (album()) setAlbum(false);
     else if (book()) setBook(false);
     else return props.onClose();
     focus();
   }
-  createEffect(() => [album(), viewed(), book()] as const, ([open, art, guide]) => {
+  createEffect(() => [album(), viewed(), book(), setup()] as const, ([open, art, guide, settings]) => {
     const trail = [];
     if (open) trail.push(() => { setAlbum(false); focus(); });
     if (art) trail.push(() => show());
     if (guide) trail.push(() => { setBook(false); focus(); });
+    if (settings) trail.push(back);
     dialogTrail(trail);
     return () => { dialogTrail([]); };
   });
@@ -361,7 +368,7 @@ export function Loom(props: { onClose: () => void }) {
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") { event.preventDefault(); return back(); }
-    if (nested() || game.restoring()) return;
+    if (match.active() || nested() || game.restoring()) return;
     const key = event.code;
     if (game.replay() && key !== "KeyP" && key !== "Space") return;
     if (playing() && steering.has(key)) {
@@ -386,16 +393,21 @@ export function Loom(props: { onClose: () => void }) {
       else game.dash();
     }
   };
-  return <section ref={root} tabindex={-1} class={{ loom: true, docked: saved().dock }}
-    aria-label={label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
+  return <section ref={root} tabindex={-1} class={{ loom: true, docked: game.docked() }}
+    aria-label={match.active() ? t.boxes.title : label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
     onPointerMove={move} onPointerUp={lift} onLostPointerCapture={release} onPointerCancel={release}>
     <header class="loom-head">
-      <Show when={nested()} fallback={<Icon name="shuttle" />}>
-        <IconButton icon="back" label={viewed() && album() ? label.album : label.back} onClick={back} />
+      <Show when={nested()} fallback={
+        <Segmented label={label.games} value={match.active() ? "boxes" : "rush"}
+          options={[{ value: "rush", label: label.title }, { value: "boxes", label: t.boxes.title }]}
+          onChange={v => { if (v === "boxes") pause(); match.switchTo(v === "boxes"); }} />
+      }>
+        <IconButton icon="back" label={setup() ? t.boxes.back : viewed() && album() ? label.album : label.back}
+          onClick={back} />
+        <h2>{viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
       </Show>
-      <h2>{viewed()?.title ?? (album() ? label.album : book() ? label.book : label.title)}</h2>
       <span class="grow" />
-      <Show when={!nested()}>
+      <Show when={!nested() && !match.active()}>
         <Show when={playing()}>
           <IconButton icon="pause" label={label.pause} onClick={() => { pause(); focus(); }} />
         </Show>
@@ -404,10 +416,13 @@ export function Loom(props: { onClose: () => void }) {
           label={saved().sound ? label.mute : label.sound} onClick={() => { game.sound(); focus(); }} />
         <IconButton icon="tiles" label={label.album} onClick={() => { setAlbum(true); focus(); }} />
       </Show>
+      <Show when={match.active() && !setup()}>
+        <small class="boxes-mode">{t.boxes[match.game().rules.opponent]}</small>
+      </Show>
       <Show when={!narrow()}>
         <span class="loom-layout">
-          <IconButton disabled={game.restoring()} icon={saved().dock ? "expand" : "columns"}
-            label={saved().dock ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
+          <IconButton disabled={game.restoring()} icon={game.docked() ? "expand" : "columns"}
+            label={game.docked() ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
         </span>
       </Show>
       <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
@@ -419,9 +434,31 @@ export function Loom(props: { onClose: () => void }) {
         <bdi>{session().title}</bdi><strong>{label.read}</strong>
       </button>
     }</Show>
-    <Show when={game.failed()}><small role="alert">{label.failed}</small></Show>
+    <Show when={match.selectionFailed()}><small role="alert">{label.selectionFailed}</small></Show>
+    <Show when={game.layoutFailed()}><small role="alert">{label.layoutFailed}</small></Show>
+    <Show when={game.failed()}><small role="alert">{label.failed(label.title)}</small></Show>
+    <Show when={match.failed() || match.conflict() && !match.active()}>
+      <small role="alert">
+        {label.failed(t.boxes.title)}
+        <Show when={match.failed() === "save" && !match.conflict()}>
+          <button class="link" type="button" onClick={() => { match.retry(); focus(); }}>{t.boxes.retry}</button>
+        </Show>
+      </small>
+    </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
-    <div class="loom-game" hidden={nested()}>
+    <Show when={match.active()}>
+      <Show when={!match.conflict()} fallback={
+        <div class="boxes-setup">
+          <p role="alert">{t.boxes.conflict}</p>
+          <button type="button" class="loom-main" onClick={() => { match.reload(); configure(false); focus(); }}>
+            {t.boxes.reload}
+          </button>
+        </div>
+      }>
+        <Boxes match={match} setup={setup()} configure={v => { configure(v); focus(); }} />
+      </Show>
+    </Show>
+    <div class="loom-game" hidden={nested() || match.active()}>
       <div class="rush-stage" hidden={choices() || game.restoring()}>
         <canvas ref={canvas} class="loom-board" aria-label={label.board} onPointerDown={press} />
         <Show when={run().tick || playing()}>
