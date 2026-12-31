@@ -1650,8 +1650,10 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
       piece.motifs.length === piece.picks.length && piece.motifs.every(n => valid(n, 33)));
   if (!Array.isArray(pieces) || pieces.length > KEEP || !pieces.every(cloth) || !valid(record) ||
     typeof dock !== "boolean" || typeof sound !== "boolean" ||
-    best !== undefined && best.points !== record ||
-    daily !== undefined && (daily.day === undefined || !valid(daily.points))) throw new Error("Invalid run");
+    !earlier && record > 0 && best === undefined || best !== undefined && best.points !== record ||
+    daily !== undefined && (daily.day === undefined || !valid(daily.points) || daily.points > record)) {
+    throw new Error("Invalid run");
+  }
   for (const tape of [round, best, daily]) {
     if (tape === undefined) continue;
     if (!valid(tape.seed, 0xffffffff) || typeof tape.moves !== "string" || tape.moves.length > ROLL_OVER + 5000 ||

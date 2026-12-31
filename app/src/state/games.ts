@@ -134,7 +134,10 @@ export function createGameSync() {
         }
         setUnsaved(results.some(r => r.status === "rejected"));
       }
-    } catch { setUnsaved(true); }
+    } catch {
+      setUnsaved(true);
+      setFailed(true);
+    }
     finally { flushing = false; setSaving(false); }
   }
   let timer = 0;

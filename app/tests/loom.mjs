@@ -912,6 +912,10 @@ test("daily and personal tapes are validated separately from the active run", ()
   const tape = { day, seed: daySeed(day), points: 42, moves: "A" };
   const shelf = { ...readShelf(null), best: tape, daily: tape, record: 42 };
   assert.deepEqual(readShelf(JSON.stringify(shelf)).daily, tape);
+  const missing = JSON.stringify({ ...shelf, best: undefined });
+  assert.throws(() => readShelf(missing));
+  assert.equal(readShelf(missing, true).record, 42);
+  assert.throws(() => readShelf(JSON.stringify({ ...shelf, daily: { ...tape, points: 43 } })));
   for (const fields of [{ day: day + 1 }, { seed: 0 }, { gate: {} }, { points: -1 }]) {
     assert.throws(() => readShelf(JSON.stringify({ ...shelf, daily: { ...tape, ...fields } })));
   }

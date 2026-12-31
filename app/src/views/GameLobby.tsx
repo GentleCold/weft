@@ -15,7 +15,7 @@ export type GamePage = "lobby" | "create" | "table";
 export function GameLobby(props: {
   sync: ReturnType<typeof createGameSync>; initial: Board; creating: boolean; blocked: (slot: GameSlot) => boolean;
   localError: boolean; pending: boolean; revision: (slot: GameSlot) => string | null;
-  show: (page: GamePage) => void; restored: () => void;
+  show: (page: GamePage) => void; focus: () => void; restored: () => void;
 }) {
   const sync = props.sync;
   const saving = () => sync.saving() || props.pending;
@@ -27,11 +27,13 @@ export function GameLobby(props: {
   const enter = () => { if (active) props.show("table"); };
   function create({ size, first }: Rules) {
     const [cols, rows] = Array.isArray(size) ? size : [size, size];
+    props.focus();
     void sync.act({ kind: "create", cols, rows, first }, enter);
   }
   function join() {
     const table = sync.table();
     if (!table) return;
+    props.focus();
     if (sync.seat()) enter();
     else void sync.act({ kind: "join", revision: table.revision }, enter);
   }
@@ -79,6 +81,7 @@ export function GameLobby(props: {
             <button type="button" disabled={props.blocked(save().slot) || !sync.online() || sync.busy()}
               onClick={() => {
                 const row = save(), title = game();
+                props.focus();
                 void sync.restore(row, raw => {
                   if (!active || props.creating || props.blocked(row.slot)) return false;
                   if (props.revision(row.slot) === raw) return true;

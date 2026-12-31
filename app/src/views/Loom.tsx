@@ -486,14 +486,14 @@ function GameWindow(props: {
       </small>
     </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
-    <Show when={page()}>
+    <Show when={page()} keyed>{layer => <>
       <Show when={sync.failed()}>
         <small role="alert">{t.gameSync.failed}
           <button class="link" type="button" onClick={sync.refresh}>{t.gameSync.refresh}</button>
         </small>
       </Show>
-      <Show when={page() === "table"} fallback={
-        <GameLobby sync={sync} initial={match.game()} creating={page() === "create"} show={showPage}
+      <Show when={layer === "table"} fallback={
+        <GameLobby sync={sync} initial={match.game()} creating={layer === "create"} show={showPage} focus={focus}
           localError={!!match.failed() || game.failed() || game.conflict() || match.conflict() || game.layoutFailed()}
           pending={game.unsaved() || match.unsaved()} restored={props.restored}
           revision={slot => slot === "boxes" ? match.revision() : game.revision()}
@@ -506,10 +506,11 @@ function GameWindow(props: {
             <button type="button" class="loom-main" onClick={back}>{t.gameSync.title}</button>
           </div>
         }>
-          <Boxes live={sync} match={match} setup={false} configure={() => showPage()} />
+          <Boxes live={sync} match={match} setup={false}
+            configure={() => { if (page() === "table") showPage(); }} />
         </Show>
       </Show>
-    </Show>
+    </>}</Show>
     <Show when={match.active() && !page()}>
       <Show when={!match.conflict()} fallback={
         <div class="boxes-setup">
