@@ -44,7 +44,9 @@ async function validated(slot: GameSlot, text: string) {
 export function createGameSync() {
   const [state, setState] = createSignal<State>();
   const [busy, setBusy] = createSignal(false);
-  const [failed, setFailed] = createSignal(false);
+  const [actionFailed, setFailed] = createSignal(false);
+  const [listFailed, setListFailed] = createSignal(false);
+  const failed = () => actionFailed() || listFailed();
   const [saving, setSaving] = createSignal(false);
   const [unsaved, setUnsaved] = createSignal(false);
   const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
@@ -65,6 +67,7 @@ export function createGameSync() {
     if (id > applied) {
       applied = id;
       setState({ ...next, message: null });
+      setListFailed(false);
     }
     if (next.error) throw new RevisionChanged("Game changed");
     return next;
@@ -136,7 +139,7 @@ export function createGameSync() {
       }
     } catch {
       setUnsaved(true);
-      setFailed(true);
+      setListFailed(true);
     }
     finally { flushing = false; setSaving(false); }
   }
@@ -158,7 +161,7 @@ export function createGameSync() {
   });
   createEffect(gameRevision, (revision, previous) => {
     if (revision === previous || previous === undefined || !untrack(scope)) return;
-    void untrack(() => request({ kind: "list" })).catch(() => setFailed(true));
+    void untrack(() => request({ kind: "list" })).catch(() => setListFailed(true));
   });
 
   async function act(action: GameAction, accept?: (next: State) => void | Promise<void>) {
@@ -187,12 +190,16 @@ export function createGameSync() {
       const opened = await openShared(gameScope(hubId, slot, previous), secret, message);
       const data = await validated(slot, opened.text);
       if (disposed || !current(snapshot(slot).raw) || opened.file) return;
-      if (!await proceed()) return;
+      if (!await proceed() || disposed || !current(before.raw)) return;
+      // A confirmation can outlive a notification or reconnect. Re-read the
+      // manifest before taking the local lock and reject superseded choices.
+      const available = (reply?: State) =>
+        reply?.saves.some(s => s.id === id && s.sender === sender && s.slot === slot);
+      if (!available(await request({ kind: "list" }))) throw new RevisionChanged();
       const key = storageKey(slot);
       const commit = () => {
-        const available = state()?.saves.some(s => s.id === id && s.sender === sender && s.slot === slot);
         const now = snapshot(slot);
-        if (disposed || !current(now.raw) || !usable() || scope() !== hubId || !available ||
+        if (disposed || !current(now.raw) || !usable() || scope() !== hubId || !available(state()) ||
             now.raw !== before.raw || now.dock !== before.dock) {
           throw new Error("Game changed");
         }

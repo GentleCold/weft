@@ -363,6 +363,12 @@ function GameWindow(props: {
       dialogTrail(trail);
       return () => { dialogTrail([]); };
   });
+  createEffect(() => page() === "table" && !sync.seat(), closed => {
+    if (!closed) return;
+    // Removing the board also removes its focused edge. Keep Escape in the game.
+    const frame = requestAnimationFrame(() => { if (document.activeElement === document.body) focus(); });
+    return () => cancelAnimationFrame(frame);
+  });
   createEffect(threadNotice, note => { if (!untrack(() => props.full) && note && note !== previous) pause(); });
   createEffect(() => [asking(), zoomed(), nested(), game.conflict()] as const, open => {
     if (open.some(Boolean)) pause();
