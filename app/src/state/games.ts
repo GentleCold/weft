@@ -19,14 +19,6 @@ const usable = () => currentProfile() && !leavePending();
 const scope = () => hub.features.includes("games") && hub.status === "online" && sharingHub();
 const validLayout = (v: unknown) => v === null || v === "dock" || v === "float";
 
-function snapshot(slot: GameSlot) {
-  const raw = localStorage.getItem(storageKey(slot)), dock = localStorage.getItem(layout());
-  if (slot === "boxes") resumeBoard(raw);
-  else if (interruptedRush(raw)) throw new Error("Pending recovery");
-  if (!validLayout(dock)) throw new Error("Invalid layout");
-  return { raw, dock };
-}
-
 function effectiveLayout(dock: string | null) {
   if (dock !== null) return dock;
   try { return readShelf(localStorage.getItem(storageKey("rush"))).dock ? "dock" : "float"; }
@@ -49,6 +41,7 @@ export function createGameSync() {
   const failed = () => actionFailed() || listFailed();
   const [saving, setSaving] = createSignal(false);
   const [unsaved, setUnsaved] = createSignal(false);
+  const [recovery, setRecovery] = createSignal(false);
   const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
   const table = createMemo(() => state()?.table, {
     equals: (a, b) => a?.revision === b?.revision,
@@ -58,6 +51,18 @@ export function createGameSync() {
   const saves = createMemo(() => (state()?.saves ?? []).filter(s => s.sender !== me()).sort((a, b) => b.at - a.at));
   let disposed = false, pending = false, locked = false, serial = 0, applied = 0;
   onCleanup(() => { disposed = true; });
+
+  function snapshot(slot: GameSlot) {
+    const raw = localStorage.getItem(storageKey(slot)), dock = localStorage.getItem(layout());
+    if (slot === "boxes") resumeBoard(raw);
+    else {
+      const interrupted = !!interruptedRush(raw);
+      setRecovery(interrupted);
+      if (interrupted) throw new Error("Pending recovery");
+    }
+    if (!validLayout(dock)) throw new Error("Invalid layout");
+    return { raw, dock };
+  }
 
   async function request(action: GameAction) {
     const id = ++serial, hubId = scope();
@@ -224,6 +229,6 @@ export function createGameSync() {
     });
   }
   return {
-    table, seat, name, saves, online: scope, busy, failed, saving, unsaved, refresh, save: schedule, act, restore,
+    table, seat, name, saves, online: scope, busy, failed, saving, unsaved, recovery, refresh, save: schedule, act, restore,
   };
 }

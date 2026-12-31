@@ -553,9 +553,13 @@ export function changeMode(mode: WorkMode) {
 export function revealSession(id: string): void {
   // A notification opens the conversation even when a narrow pane was
   // displaying a wake editor. Keep its draft.
-  closeThreadPanel(id);
-  setZoomed(null);
-  select(id);
+  const reveal = () => {
+    closeThreadPanel(id);
+    setZoomed(null);
+    select(id);
+  };
+  if (untrack(dialog)?.kind === "loom") setDialog(null, reveal);
+  else reveal();
 }
 
 function same(a: Viewing, b: Viewing): boolean {
@@ -871,11 +875,12 @@ export function beforeGameClose(check: () => Promise<boolean>) {
   return () => { if (leaveGame === check) leaveGame = undefined; };
 }
 
-export function setDialog(next: Dialog | ((current: Dialog) => Dialog)) {
+export function setDialog(next: Dialog | ((current: Dialog) => Dialog), after?: () => void) {
   const open = untrack(dialog), check = leaveGame;
-  if (!check || open?.kind !== "loom" || typeof next === "function") return changeDialog(next);
+  const commit = () => { changeDialog(next); after?.(); };
+  if (!check || open?.kind !== "loom" || typeof next === "function") return commit();
   void check().then(accepted => {
-    if (accepted && check === leaveGame) changeDialog(current => current === open ? next : current);
+    if (accepted && check === leaveGame && open === dialog()) commit();
   });
 }
 

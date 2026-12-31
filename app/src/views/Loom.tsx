@@ -347,7 +347,10 @@ function GameWindow(props: {
     try {
       const saved = await game.prepareClose();
       if (!root.isConnected || asking() || playing()) return false;
-      return saved || await confirm(label.unsavedClose, label.discard);
+      if (saved) return true;
+      if (!await confirm(label.unsavedClose, label.discard)) return false;
+      game.discard();
+      return true;
     } finally { closing = false; }
   }));
   function back() {
@@ -484,7 +487,7 @@ function GameWindow(props: {
       <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
     </header>
     <Show when={!props.full && message()}>{session =>
-      <button class="loom-notice" type="button" onClick={() => { props.onClose(); revealSession(session().id); }}>
+      <button class="loom-notice" type="button" onClick={() => revealSession(session().id)}>
         <span role="status">{session().question_seq !== undefined || session().state === "needs_input" ?
           label.pending : t.settings.noticeState[session().state]}</span>
         <bdi>{session().title}</bdi><strong>{label.read}</strong>

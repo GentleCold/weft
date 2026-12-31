@@ -738,6 +738,15 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(await waiting.prepareClose(), false);
   assert.equal(storage.get(progress), incoming);
   dispose();
+  const discarded = open();
+  discarded.start();
+  draw(clock += 100);
+  assert.equal(await discarded.prepareClose(), false);
+  discarded.discard();
+  dispose();
+  commit();
+  assert.equal(storage.get(progress), incoming);
+  assert(!storage.has("weft.interruptedRush"));
   const closing = open();
   closing.start();
   draw(clock += 100);

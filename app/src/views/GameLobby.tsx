@@ -66,7 +66,7 @@ export function GameLobby(props: {
           <IconButton label={label.refresh} icon="refresh" disabled={!sync.online() || sync.busy() || sync.saving()}
             onClick={() => { props.focus(); sync.refresh(); }} />
         </h3>
-        <Show when={stale()} fallback={<p>{sync.online() ? label.info : label.offline}</p>}>
+        <Show when={stale() || sync.recovery()} fallback={<p>{sync.online() ? label.info : label.offline}</p>}>
           <p role="alert">{label.stale}
             <button type="button" class="link" disabled={props.pending} onClick={props.restored}>{label.reload}</button>
           </p>

@@ -6,7 +6,7 @@ import { dragHints } from "./lib/drag";
 import { followKeyboard } from "./lib/device";
 import { hub, leaving } from "./state/hub";
 import { replacing } from "./state/pairing";
-import { asking, dialog, revealSession, setDialog, setViewport } from "./state/ui";
+import { asking, dialog, revealSession, setViewport } from "./state/ui";
 import { DeviceApproval } from "./views/DeviceApproval";
 import { Connecting, Leaving, Pair } from "./views/Pair";
 import { Workbench } from "./views/Workbench";
@@ -23,10 +23,7 @@ export function App(): JSX.Element {
     return hub.loaded && hub.status === "online" ? null : undefined;
   }, (id) => {
     if (id === undefined) return;
-    if (id) {
-      if (dialog()?.kind === "loom") setDialog(null);
-      revealSession(id);
-    }
+    if (id) revealSession(id);
     setNotice(null);
   });
   return (

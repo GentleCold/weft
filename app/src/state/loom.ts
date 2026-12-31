@@ -355,6 +355,7 @@ export function createLoom(
   return {
     saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, prepareClose, start,
     revision: () => stored,
+    discard() { pending = undefined; },
     automatic, toggle, manual, picked, daily, watch, replay, fast,
     faster() { speed(!fast()); },
     mode(challenge: boolean) { if (!playback) change(challenge ? today() : undefined); },
