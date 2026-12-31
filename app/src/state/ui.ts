@@ -866,7 +866,8 @@ export type Dialog =
   | null;
 
 const [dialog, changeDialog] = createSignal<Dialog>(null);
-export { dialog };
+const [closingGame, setClosingGame] = createSignal(false);
+export { dialog, closingGame };
 
 // A sidebar action or notification can replace the game without using its close button.
 let leaveGame: (() => Promise<boolean>) | undefined;
@@ -879,11 +880,13 @@ export function setDialog(next: Dialog | ((current: Dialog) => Dialog), after?: 
   const open = untrack(dialog), check = leaveGame;
   const commit = () => { changeDialog(next); after?.(); };
   if (!check || open?.kind !== "loom" || typeof next === "function") return commit();
+  if (untrack(closingGame)) return Promise.resolve(false);
+  setClosingGame(true);
   return check().then(accepted => {
     if (!accepted || check !== leaveGame || open !== dialog()) return false;
     commit();
     return true;
-  });
+  }).finally(() => setClosingGame(false));
 }
 
 /** Snapshot the run id when the dialog opens. A second device may move

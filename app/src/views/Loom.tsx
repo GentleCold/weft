@@ -212,6 +212,7 @@ function GameWindow(props: {
 }) {
   const sync = props.sync;
   const [page, navigate] = createSignal<GamePage>();
+  const visitedTable = createMemo<boolean>((visited = false) => !!sync.seat() && (visited || page() === "table"));
   const showPage = (next?: GamePage) => { navigate(next); focus(); };
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
@@ -538,17 +539,18 @@ function GameWindow(props: {
           blocked={slot => game.unsaved() || match.unsaved() ||
             (slot === "rush" ? game.restoring() || game.failed() : !!match.failed())} />
       }>
-        <Show when={sync.table() && sync.seat()} fallback={
+        <Show when={!sync.seat()}>
           <div class="boxes-setup">
             <p role="status">{t.gameSync.closed}</p>
             <button type="button" class="loom-main" onClick={back}>{t.gameSync.title}</button>
           </div>
-        }>
-          <Boxes live={sync} match={match} setup={false}
-            configure={() => { if (page() === "table") showPage(); }} />
         </Show>
       </Show>
     </>}</Show>
+    <Show when={visitedTable()}>
+      <Boxes live={sync} match={match} setup={false} away={page() !== "table"}
+        configure={() => { if (page() === "table") showPage(); }} />
+    </Show>
     <Show when={visitedBoard()}>
       <Show when={!match.conflict()} fallback={
         <div class="boxes-setup" hidden={!match.active() || !!page()}>
