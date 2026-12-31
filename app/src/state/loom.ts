@@ -6,26 +6,35 @@ import {
 import { pilot } from "../lib/pilot";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
+const journal = () => profileKey("weft.interruptedRush");
+
+// A closing document cannot await the profile lock. A checkpoint supersedes
+// only the save it was based on, including when another window is still open.
+export function interruptedRush(base: string | null): string | undefined {
+  const entry = localStorage.getItem(journal());
+  if (!entry) return;
+  try {
+    const recovery = JSON.parse(entry);
+    if (recovery?.base === base && typeof recovery.raw === "string") {
+      readShelf(recovery.raw);
+      return recovery.raw;
+    }
+  } catch { /* Keep the verified local shelf intact. */ }
+}
+
 export function createLoom(
   paint: (r: Rush, mix: number) => void, direction: () => number | undefined, reset: () => void, smooth = () => false,
   checkpoint?: () => void,
 ) {
-  const key = profileKey("weft.tide"), journal = profileKey("weft.interruptedRush");
+  const key = profileKey("weft.tide");
   let shelf: Shelf;
   let damaged = false, stored: string | null = null, pending: string | undefined;
   try {
     const raw = localStorage.getItem(key);
     stored = raw;
     shelf = readShelf(raw);
-    // A closing document cannot await the profile lock. Only recover its
-    // checkpoint when no other window has advanced the underlying save.
-    try {
-      const recovery = JSON.parse(localStorage.getItem(journal) ?? "null");
-      if (recovery?.base === stored && typeof recovery.raw === "string") {
-        shelf = readShelf(recovery.raw);
-        pending = recovery.raw;
-      }
-    } catch { /* Keep the verified local shelf intact. */ }
+    pending = interruptedRush(raw);
+    if (pending) shelf = readShelf(pending);
     if (raw === null && !pending) {
       // Keep preferences across rulesets. Old replays belong to the old simulation.
       try {
@@ -36,6 +45,7 @@ export function createLoom(
       } catch { /* The album reports unreadable earlier work. */ }
     }
   } catch { damaged = true; shelf = readShelf(null); }
+  let staged = pending;
   // Both games share the window. Changing its layout must not write either game's progress.
   const layout = profileKey("weft.loom.layout");
   const readLayout = () => {
@@ -105,7 +115,8 @@ export function createLoom(
       if (raw !== pending) return;
       if (!currentProfile() || leavePending()) return reject();
       const latest = localStorage.getItem(key);
-      if (latest !== stored && latest !== raw) {
+      const other = interruptedRush(latest);
+      if (latest !== stored && latest !== raw || other && other !== staged && other !== raw) {
         readShelf(latest);
         setConflict(true);
         return;
@@ -116,7 +127,8 @@ export function createLoom(
       setUnsaved(false);
       setFailed(false);
       checkpoint?.();
-      if (localStorage.getItem(journal)) localStorage.removeItem(journal);
+      if (other && interruptedRush(latest) === other) localStorage.removeItem(journal());
+      staged = undefined;
     };
     try {
       if (navigator.locks) void navigator.locks.request(key, commit).catch(reject);
@@ -135,7 +147,10 @@ export function createLoom(
     if (!pending || damaged) return;
     try {
       if (currentProfile() && !leavePending() && localStorage.getItem(key) === stored) {
-        localStorage.setItem(journal, JSON.stringify({ base: stored, raw: pending }));
+        const other = interruptedRush(stored);
+        if (other && other !== staged && other !== pending) return void setConflict(true);
+        localStorage.setItem(journal(), JSON.stringify({ base: stored, raw: pending }));
+        staged = pending;
       }
     } catch { setFailed(true); }
   }

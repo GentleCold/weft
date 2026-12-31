@@ -7,7 +7,10 @@ import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSave, GameSlot } from "../proto";
 import { approvals, gameRequest, gameRevision, hub, sharingHub } from "./hub";
+import { interruptedRush } from "./loom";
 import { currentProfile, leavePending, profileKey } from "./pairing";
+
+class RevisionChanged extends Error {}
 
 type State = Awaited<ReturnType<typeof gameRequest>>;
 const storageKey = (slot: GameSlot) => profileKey(slot === "boxes" ? "weft.boxes" : "weft.tide");
@@ -19,7 +22,7 @@ const validLayout = (v: unknown) => v === null || v === "dock" || v === "float";
 function snapshot(slot: GameSlot) {
   const raw = localStorage.getItem(storageKey(slot)), dock = localStorage.getItem(layout());
   if (slot === "boxes") resumeBoard(raw);
-  else readShelf(raw);
+  else if (interruptedRush(raw)) throw new Error("Pending recovery");
   if (!validLayout(dock)) throw new Error("Invalid layout");
   return { raw, dock };
 }
@@ -63,10 +66,11 @@ export function createGameSync() {
       applied = id;
       setState({ ...next, message: null });
     }
-    if (next.error) throw new Error("Game changed");
+    if (next.error) throw new RevisionChanged("Game changed");
     return next;
   }
 
+  let verified: string | undefined;
   async function upload(slot: GameSlot, latest: State) {
     const hubId = scope(), secret = hub.pairing?.privateKey;
     if (!hubId || !secret || !usable()) throw new Error("Offline");
@@ -79,10 +83,15 @@ export function createGameSync() {
     const input = JSON.stringify([text, clients.map(c => c.public_key)]);
     const hash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(input))));
     if (previous && localStorage.getItem(receipt) === previous + hash) return;
+    if (slot === "rush" && raw !== verified) {
+      await validateReplays(readShelf(raw));
+      verified = raw;
+    }
     const binding = gameScope(hubId, slot, previous);
     const { message } = await prepareShared(binding, secret, clients, text, undefined, GAME_BODY);
     if (hubId !== scope()) throw new Error("Offline");
-    if (raw !== localStorage.getItem(storageKey(slot)) || dock !== localStorage.getItem(layout())) {
+    const current = snapshot(slot);
+    if (raw !== current.raw || dock !== current.dock) {
       pending = true;
       return;
     }
@@ -95,6 +104,7 @@ export function createGameSync() {
   let flushing = false;
   async function flush() {
     if (flushing || !scope()) return;
+    let retries = 0;
     flushing = true;
     setSaving(true);
     try {
@@ -102,6 +112,9 @@ export function createGameSync() {
         pending = false;
         const latest = await request({ kind: "list" });
         const results = await Promise.allSettled([upload("boxes", latest), upload("rush", latest)]);
+        if (results.some(r => r.status === "rejected" && r.reason instanceof RevisionChanged) && retries++ < 2) {
+          pending = true;
+        }
         setUnsaved(results.some(r => r.status === "rejected"));
       }
     } catch { setUnsaved(true); }
@@ -154,8 +167,9 @@ export function createGameSync() {
       const key = storageKey(slot);
       const commit = () => {
         const available = state()?.saves.some(s => s.id === id && s.sender === sender && s.slot === slot);
+        const now = snapshot(slot);
         if (disposed || !current() || !usable() || scope() !== hubId || !available ||
-            localStorage.getItem(key) !== before.raw || localStorage.getItem(layout()) !== before.dock) {
+            now.raw !== before.raw || now.dock !== before.dock) {
           throw new Error("Game changed");
         }
         const selection = profileKey("weft.game");
