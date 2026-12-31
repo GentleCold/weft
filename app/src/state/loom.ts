@@ -171,7 +171,7 @@ export function createLoom(
   async function prepareClose() {
     pause();
     await writing;
-    return !pending || pending === staged;
+    return !unsaved() || pending !== undefined && pending === staged;
   }
   function save() {
     persist();

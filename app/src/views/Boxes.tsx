@@ -93,7 +93,7 @@ export function Setup(props: {
 
 export function Boxes(props: {
   match: ReturnType<typeof createBoxes>; setup: boolean; configure: (v: boolean) => void;
-  live?: ReturnType<typeof createGameSync>;
+  live?: ReturnType<typeof createGameSync>; away?: boolean;
 }) {
   const match = props.match, live = props.live;
   const table = () => live?.table();
@@ -110,6 +110,18 @@ export function Boxes(props: {
     void live.act({ kind: "leave", revision: last.revision }, () => props.configure(false));
   };
   let playArea!: HTMLDivElement;
+  // WebKit resets scroll offsets when a board leaves the layout.
+  createEffect(() => props.away, away => {
+    if (!away) return;
+    const area = playArea, field = area.querySelector<HTMLElement>(".boxes-field")!;
+    const { scrollTop, scrollLeft } = field, top = area.scrollTop;
+    area.hidden = true;
+    return () => {
+      area.hidden = false;
+      area.scrollTop = top;
+      field.scrollTo(scrollLeft, scrollTop);
+    };
+  });
   const rules = () => b().rules;
   const local = () => rules().opponent === "local";
   const name = (p: number) => live ? live.seat() === p ? online.you : online.other : players(local())[p - 1];
@@ -125,7 +137,7 @@ export function Boxes(props: {
     document.addEventListener("visibilitychange", visibility);
     return () => document.removeEventListener("visibilitychange", visibility);
   });
-  createEffect(() => cpu() && !props.setup && !hidden() && !asking() && !zoomed() && b(), from => {
+  createEffect(() => cpu() && !props.setup && !props.away && !hidden() && !asking() && !zoomed() && b(), from => {
     if (!from) return;
     const timer = window.setTimeout(() => {
       const reply = suggest(from);

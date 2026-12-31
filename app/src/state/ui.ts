@@ -861,7 +861,23 @@ export type Dialog =
   | { kind: "search"; sessionId?: string }
   | null;
 
-export const [dialog, setDialog] = createSignal<Dialog>(null);
+const [dialog, changeDialog] = createSignal<Dialog>(null);
+export { dialog };
+
+// A sidebar action or notification can replace the game without using its close button.
+let leaveGame: (() => Promise<boolean>) | undefined;
+export function beforeGameClose(check: () => Promise<boolean>) {
+  leaveGame = check;
+  return () => { if (leaveGame === check) leaveGame = undefined; };
+}
+
+export function setDialog(next: Dialog | ((current: Dialog) => Dialog)) {
+  const open = untrack(dialog), check = leaveGame;
+  if (!check || open?.kind !== "loom" || typeof next === "function") return changeDialog(next);
+  void check().then(accepted => {
+    if (accepted && check === leaveGame) changeDialog(current => current === open ? next : current);
+  });
+}
 
 /** Snapshot the run id when the dialog opens. A second device may move
  *  the thread before this one submits its changes. */

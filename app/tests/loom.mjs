@@ -653,6 +653,11 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(storage.get(progress), damaged);
   await new Promise(resolve => setTimeout(resolve, 10));
   assert(invalid.failed() && !invalid.layoutFailed());
+  assert(await invalid.prepareClose());
+  invalid.start();
+  draw(clock += 100);
+  assert.equal(await invalid.prepareClose(), false);
+  assert.equal(storage.get(progress), damaged);
   dispose();
   const floating = open();
   assert(!floating.docked());
