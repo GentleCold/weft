@@ -252,8 +252,8 @@ function Grid(props: {
   const dots = createMemo(() => indices((cols() + 1) * (rows() + 1)));
   const cells = createMemo(() => indices(cols() * rows()));
   const position = (x: number, y: number) => ({ left: x * 100 / cols() + "%", top: y * 100 / rows() + "%" });
-  const [cursor, setCursor] = createSignal(0);
-  createEffect(() => [cols(), rows()], () => { setCursor(0); });
+  // A resized board needs a valid tab stop in the same render that moves focus.
+  const [cursor, setCursor] = createSignal<number>(() => { cols(); rows(); return 0; });
   let grid!: HTMLDivElement;
   createEffect(() => props.hint, hint => {
     if (hint === undefined) return;
