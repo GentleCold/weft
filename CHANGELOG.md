@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.40 - 2026-12-31
+
+### Features
+
+- **loom**: Add Dots and Boxes alongside Weave Rush
+
 ## 0.1.39 - 2026-12-29
 
 ### Features
