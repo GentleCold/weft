@@ -21,6 +21,16 @@ export function createBoxes() {
   const [active, select] = createSignal(selected);
   const [selectionFailed, setSelectionFailed] = createSignal(invalidSelection);
   const [failed, setFailed] = createSignal(damaged);
+  const [conflict, setConflict] = createSignal(false);
+  function reload() {
+    try {
+      current = load();
+      update(current);
+      dirty = false;
+      setFailed(false);
+      setConflict(false);
+    } catch { setFailed(true); }
+  }
 
   function change(next: Board) {
     if (current === next) return;
@@ -35,7 +45,10 @@ export function createBoxes() {
       const raw = JSON.stringify({ rules, moves });
       const latest = localStorage.getItem(key);
       if (latest !== stored && latest !== raw) {
-        setFailed(true);
+        // Only offer to replace the local position if the other save is readable.
+        resumeBoard(latest);
+        setFailed(false);
+        setConflict(true);
         return;
       }
       localStorage.setItem(key, raw);
@@ -49,16 +62,10 @@ export function createBoxes() {
     } catch { setFailed(true); }
   }
   return {
-    game, active, failed, selectionFailed,
+    game, active, failed, selectionFailed, conflict, reload,
     switchTo(boxes: boolean) {
       // Switching games must never write stale moves over a newer board from another window.
-      if (boxes && !active() && !dirty) {
-        try {
-          current = load();
-          update(current);
-          setFailed(false);
-        } catch { setFailed(true); }
-      }
+      if (boxes && !active() && !dirty) reload();
       select(boxes);
       try {
         if (!currentProfile() || leavePending()) return void setSelectionFailed(true);

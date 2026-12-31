@@ -171,7 +171,7 @@
     align-content: safe center;
   }
   .boxes-grid { grid-area: 1 / 1 / 4 / 2; width: min(100% - 40px, max(184px, 100cqh - 108px)); justify-self: center; }
-  .boxes-setup {
+  .boxes-setup:has(.segmented) {
     display: grid;
     grid-template-columns: minmax(150px, 2fr) minmax(238px, 3fr);
     align-content: safe center;

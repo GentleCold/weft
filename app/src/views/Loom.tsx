@@ -437,10 +437,21 @@ export function Loom(props: { onClose: () => void }) {
     <Show when={match.selectionFailed()}><small role="alert">{label.selectionFailed}</small></Show>
     <Show when={game.layoutFailed()}><small role="alert">{label.layoutFailed}</small></Show>
     <Show when={game.failed()}><small role="alert">{label.failed(label.title)}</small></Show>
-    <Show when={match.failed()}><small role="alert">{label.failed(t.boxes.title)}</small></Show>
+    <Show when={match.failed() || match.conflict() && !match.active()}>
+      <small role="alert">{label.failed(t.boxes.title)}</small>
+    </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
     <Show when={match.active()}>
-      <Boxes match={match} setup={setup()} configure={v => { configure(v); focus(); }} />
+      <Show when={!match.conflict()} fallback={
+        <div class="boxes-setup">
+          <p role="alert">{t.boxes.conflict}</p>
+          <button type="button" class="loom-main" onClick={() => { match.reload(); configure(false); focus(); }}>
+            {t.boxes.reload}
+          </button>
+        </div>
+      }>
+        <Boxes match={match} setup={setup()} configure={v => { configure(v); focus(); }} />
+      </Show>
     </Show>
     <div class="loom-game" hidden={nested() || match.active()}>
       <div class="rush-stage" hidden={choices() || game.restoring()}>
