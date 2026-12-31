@@ -109,6 +109,7 @@ export function createLoom(
   }
   function tape(): Tape { return { seed: game.seed, moves, gate: origin, day: daily() }; }
   let disposed = false;
+  let writing: Promise<void> | undefined;
   function store(raw: string) {
     pending = raw;
     const reject = () => { if (!disposed && raw === pending) setFailed(true); };
@@ -134,7 +135,7 @@ export function createLoom(
       staged = undefined;
     };
     try {
-      if (navigator.locks) void navigator.locks.request(key, commit).catch(reject);
+      if (navigator.locks) writing = navigator.locks.request(key, commit).catch(reject);
       else commit();
     } catch { reject(); }
   }
@@ -165,6 +166,12 @@ export function createLoom(
   function pagehide() {
     pause();
     stage();
+  }
+  // Explicit dismissal can wait for the lock. A document shutdown still uses the journal.
+  async function prepareClose() {
+    pause();
+    await writing;
+    return !pending || pending === staged;
   }
   function save() {
     persist();
@@ -346,7 +353,7 @@ export function createLoom(
     if (audio) void audio.close();
   });
   return {
-    saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, start,
+    saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, prepareClose, start,
     revision: () => stored,
     automatic, toggle, manual, picked, daily, watch, replay, fast,
     faster() { speed(!fast()); },

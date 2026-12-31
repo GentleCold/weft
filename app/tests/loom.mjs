@@ -504,6 +504,7 @@ test("the automatic pilot takes ordinary inputs across gates, with bounded, repl
   for (const letter of round.moves) assert(apply(copy, letter.charCodeAt(0) - 48));
   assert.deepEqual(copy, g);
   for (const fields of [
+    { extra: true }, { route: { ...gate.route, extra: true } },
     { tick: -1 }, { hp: 100 }, { build: { needle: 100 } }, { build: { ...gate.build, fake: 1 } },
     { recent: [] }, { route: { ...gate.route, realm: "other" } }, { spools: gate.act + 1 },
   ]) assert.throws(() => readShelf(save({ ...gate, ...fields })));
@@ -544,6 +545,8 @@ test("enrage gives time to rally, attrition ends stalemates and oversized saves 
   const data = { ...readShelf(null), pieces: [piece] };
   assert.deepEqual(readShelf(JSON.stringify(data)).pieces[0], piece);
   for (const invalid of [
+    { extra: "unknown" }, { pieces: [{ ...piece, extra: "unknown" }] },
+    { round: { seed: 1, moves: "", extra: "unknown" } },
     { pieces: Array(KEEP + 1).fill(piece) }, { pieces: [{ ...piece, yarns: [] }] },
     { pieces: [{ ...piece, picks: [101] }] }, { pieces: [{ ...piece, yarns: [7] }] },
     { round: { seed: 1, moves: "a".repeat(30000) } }, { round: { seed: -1, moves: "" } },
@@ -727,6 +730,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   commit();
   await Promise.resolve();
   assert(waiting.conflict() && waiting.unsaved());
+  assert.equal(await waiting.prepareClose(), false);
   assert.equal(storage.get(progress), incoming);
   dispose();
   const closing = open();

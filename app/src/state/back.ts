@@ -39,9 +39,10 @@ const [drawer, viewerDrawer] = layer();
 const [directory, directoryLayer] = layer();
 const [closePreview, previewLayer] = layer();
 const [menu, menuLayer] = layer();
+const [closeGame, gameLayer] = layer();
 const [details, dialogTrail] = createSignal<(() => void)[]>([]);
 export const detail = () => details().at(-1);
-export { directoryLayer, viewerDrawer, menuLayer, previewLayer, dialogTrail };
+export { directoryLayer, viewerDrawer, menuLayer, previewLayer, gameLayer, dialogTrail };
 
 /** What is open, from the bottom up: each entry shuts one. */
 function layers(): (() => void)[] {
@@ -57,7 +58,8 @@ function layers(): (() => void)[] {
   const closeDrawer = drawer();
   if (closeDrawer) open.push(closeDrawer);
   if (panelOver()) open.push(() => showPanel(null));
-  if (dialog()) open.push(() => setDialog(null));
+  const game = dialog()?.kind === "loom" && closeGame();
+  if (dialog()) open.push(game || (() => setDialog(null)));
   open.push(...details());
   const ask = asking();
   if (ask) open.push(() => ask.settle(false));

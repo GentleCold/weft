@@ -64,7 +64,7 @@ export function GameLobby(props: {
         <h3>{label.progress}
           <Show when={sync.online()}><small role="status">{status()}</small></Show>
           <IconButton label={label.refresh} icon="refresh" disabled={!sync.online() || sync.busy() || sync.saving()}
-            onClick={sync.refresh} />
+            onClick={() => { props.focus(); sync.refresh(); }} />
         </h3>
         <Show when={stale()} fallback={<p>{sync.online() ? label.info : label.offline}</p>}>
           <p role="alert">{label.stale}

@@ -412,6 +412,7 @@
 }
 .loom.immersive {
   inset: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   width: 100%;
   height: var(--visible-height, 100dvh);
   border: 0;

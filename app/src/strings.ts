@@ -54,6 +54,7 @@ export const t = {
   },
   loom: {
     conflict: "另一窗口已更新织潮。重新载入会放弃本窗口未保存的进度。",
+    unsavedClose: "织潮进度未能保存。关闭会丢失本窗口的进度，已保存的记录不变。", discard: "放弃并关闭",
     reload: "载入已保存的织潮进度",
     selectionFailed: "无法保存游戏选择，重新打开时可能回到上次的游戏。",
     layoutFailed: "无法保存游戏窗口布局。",

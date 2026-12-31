@@ -8,12 +8,12 @@ import { bondGlyphs, loomGlyphs } from "../lib/icons";
 import {
   bonds, empowered, HZ, linked, pairs, rank, rare, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
 } from "../lib/loom";
-import { dialogTrail } from "../state/back";
+import { dialogTrail, gameLayer } from "../state/back";
 import { createBoxes } from "../state/boxes";
 import { createGameSync } from "../state/games";
 import { sessionOf, threadNotice } from "../state/hub";
 import { createLoom } from "../state/loom";
-import { asking, narrow, revealSession, zoomed } from "../state/ui";
+import { asking, confirm, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
 import { Boxes } from "./Boxes";
 import { GameLobby, type GamePage } from "./GameLobby";
@@ -340,6 +340,20 @@ function GameWindow(props: {
     const session = note && note !== previous && sessionOf(note.id);
     if (session && session.unread && !session.archived && session.notice === note?.ticket) return session;
   });
+  let closing = false;
+  async function close(thread?: string) {
+    if (closing) return;
+    closing = true;
+    try {
+      const saved = await game.prepareClose();
+      if (!root.isConnected || asking() || playing()) return;
+      if (!saved && !await confirm(label.unsavedClose, label.discard)) return;
+      if (!root.isConnected) return;
+      props.onClose();
+      if (thread) revealSession(thread);
+    } finally { closing = false; }
+  }
+  onSettled(() => gameLayer(() => void close()));
   function back() {
     if (page()) navigate(page() === "lobby" ? undefined : "lobby");
     else if (setup()) configure(false);
@@ -347,7 +361,7 @@ function GameWindow(props: {
     else if (album()) setAlbum(false);
     else if (book()) setBook(false);
     else if (props.full) props.toggle();
-    else return props.onClose();
+    else return void close();
     focus();
   }
   createEffect(() => [album(), viewed(), book(), setup(), props.full, page()] as const,
@@ -471,10 +485,10 @@ function GameWindow(props: {
         <IconButton icon={props.full ? "shrink" : "expand"} label={props.full ? label.restore : label.fullscreen}
           onClick={() => { props.toggle(); focus(); }} />
       </Show>
-      <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
+      <IconButton icon="close" label={t.common.close} onClick={() => void close()} />
     </header>
     <Show when={!props.full && message()}>{session =>
-      <button class="loom-notice" type="button" onClick={() => { props.onClose(); revealSession(session().id); }}>
+      <button class="loom-notice" type="button" onClick={() => void close(session().id)}>
         <span role="status">{session().question_seq !== undefined || session().state === "needs_input" ?
           label.pending : t.settings.noticeState[session().state]}</span>
         <bdi>{session().title}</bdi><strong>{label.read}</strong>
