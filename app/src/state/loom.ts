@@ -27,6 +27,20 @@ export function interruptedRush(base: string | null, entry = rushJournal()) {
   } catch { return null; }
 }
 
+export function localShelf(raw: string | null) {
+  const shelf = readShelf(raw);
+  // Keep preferences across rulesets. Old replays belong to the old simulation.
+  if (raw === null) {
+    try {
+      const previous = readShelf(localStorage.getItem(profileKey("weft.expedition")) ??
+        localStorage.getItem(profileKey("weft.rush")), true);
+      shelf.dock = previous.dock;
+      shelf.sound = previous.sound;
+    } catch { /* The album reports unreadable earlier work. */ }
+  }
+  return shelf;
+}
+
 export function createLoom(
   paint: (r: Rush, mix: number) => void, direction: () => number | undefined, reset: () => void, smooth = () => false,
   checkpoint?: (played?: string) => void, trackResume?: (raw: string) => (valid: boolean) => void,
@@ -38,21 +52,12 @@ export function createLoom(
   try {
     const raw = localStorage.getItem(key);
     stored = raw;
-    shelf = readShelf(raw);
+    shelf = localShelf(raw);
     initialJournal = rushJournal();
     const recovery = interruptedRush(raw, initialJournal);
     malformed = recovery === null;
     pending = recovery ?? undefined;
     if (pending) shelf = readShelf(pending);
-    if (raw === null && !pending) {
-      // Keep preferences across rulesets. Old replays belong to the old simulation.
-      try {
-        const previous = readShelf(localStorage.getItem(profileKey("weft.expedition")) ??
-          localStorage.getItem(profileKey("weft.rush")), true);
-        shelf.dock = previous.dock;
-        shelf.sound = previous.sound;
-      } catch { /* The album reports unreadable earlier work. */ }
-    }
   } catch { damaged = true; shelf = readShelf(null); }
   let staged = pending;
   // Both games share the window. Changing its layout must not write either game's progress.

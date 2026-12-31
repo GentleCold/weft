@@ -7,7 +7,7 @@ import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSave, GameSlot } from "../proto";
 import { approvals, gameRequest, gameRevision, hub, sharingHub } from "./hub";
-import { interruptedRush, retireJournal, rushJournal } from "./loom";
+import { interruptedRush, localShelf, retireJournal, rushJournal } from "./loom";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
 class RevisionChanged extends Error {}
@@ -21,7 +21,7 @@ const validLayout = (v: unknown) => v === null || v === "dock" || v === "float";
 
 function effectiveLayout(dock: string | null) {
   if (dock !== null) return dock;
-  try { return readShelf(localStorage.getItem(storageKey("rush"))).dock ? "dock" : "float"; }
+  try { return localShelf(localStorage.getItem(storageKey("rush"))).dock ? "dock" : "float"; }
   catch { return "dock"; }
 }
 
@@ -229,19 +229,21 @@ export function createGameSync() {
         }
         const selection = profileKey("weft.game"), selected = localStorage.getItem(selection);
         readSelection(selected);
-        localStorage.setItem(key, data.raw);
+        const undo: (() => void)[] = [];
+        const write = (name: string, value: string, old: string | null) => {
+          if (value === old) return;
+          localStorage.setItem(name, value);
+          undo.push(() => old === null ? localStorage.removeItem(name) : localStorage.setItem(name, old));
+        };
         try {
-          localStorage.setItem(layout(), data.dock);
-          localStorage.setItem(selection, slot);
+          write(key, data.raw, now.raw);
+          write(layout(), data.dock, now.dock);
+          write(selection, slot, selected);
           // An old journal must not be revived by restoring its original base.
           retireJournal(now.journal);
         } catch (error) {
-          if (before.raw === null) localStorage.removeItem(key);
-          else localStorage.setItem(key, before.raw);
-          if (before.dock === null) localStorage.removeItem(layout());
-          else localStorage.setItem(layout(), before.dock);
-          if (selected === null) localStorage.removeItem(selection);
-          else localStorage.setItem(selection, selected);
+          // Free newly allocated preferences before restoring a larger save under quota pressure.
+          for (const revert of undo.reverse()) revert();
           throw error;
         }
         schedule();
