@@ -11,13 +11,14 @@ const label = t.boxes;
 const players = (local: boolean) => local ? label.players : label.soloPlayers;
 const pair = [1, 2] as const;
 
-function Setup(props: { initial: Rules; replacing: boolean; start: (rules: Rules) => void }) {
+function Setup(props: { initial: Rules; replacing: boolean; start: (rules: Rules, keyboard: boolean) => void }) {
   const initial = untrack(() => props.initial);
   const [local, setLocal] = createSignal(initial.opponent === "local");
   const [level, setLevel] = createSignal(initial.opponent === "local" ? "normal" : initial.opponent);
   const [size, setSize] = createSignal(initial.size);
   const [first, setFirst] = createSignal(initial.first);
-  const start = () => props.start({ size: size(), first: first(), opponent: local() ? "local" : level() });
+  const start = (event: MouseEvent) =>
+    props.start({ size: size(), first: first(), opponent: local() ? "local" : level() }, !event.detail);
   return <div class="boxes-setup">
     <p>{label.rule}</p>
     <div><span>{label.mode}</span>
@@ -72,7 +73,15 @@ export function Boxes(props: {
     return () => clearTimeout(timer);
   });
 
-  function start(next: Rules) {
+  // Undo and rematch can disable or remove the button that owns focus.
+  let returnToGrid = false;
+  createEffect(b, () => {
+    if (!returnToGrid) return;
+    returnToGrid = false;
+    playArea.querySelector<HTMLButtonElement>('.boxes-edge[tabindex="0"]')?.focus();
+  });
+  function start(next: Rules, keyboard: boolean) {
+    returnToGrid = keyboard;
     setTip(undefined);
     match.start(next);
     props.configure(false);
@@ -109,8 +118,8 @@ export function Boxes(props: {
       <footer class="boxes-actions">
         <button type="button" disabled={!canUndo()} onClick={event => {
           setTip(undefined);
+          returnToGrid = !event.detail;
           match.undo();
-          if (!event.detail) playArea.querySelector<HTMLButtonElement>('.boxes-edge[tabindex="0"]')?.focus();
         }}>
           <Icon name="undo" />{label.undo}
         </button>
@@ -121,7 +130,7 @@ export function Boxes(props: {
           </button>
         }>
           <button type="button" class="loom-main"
-            onClick={() => start({ ...rules(), first: rules().first === 1 ? 2 : 1 })}>
+            onClick={e => start({ ...rules(), first: rules().first === 1 ? 2 : 1 }, !e.detail)}>
             {label.swap}
           </button>
         </Show>
@@ -170,9 +179,7 @@ function Grid(props: {
       data-player={b().owners[i]} aria-hidden="true">
       <Show when={b().owners[i]}><i class="boxes-mark" /></Show>
     </div>}</For>
-    <For each={b().edges} keyed={e => e.id}>{item => {
-      // A new board size remounts the grid. Undo only replaces the move history.
-      const edge = untrack(item);
+    <For each={b().edges}>{edge => {
       const owner = () => b().lines[edge.id];
       const disabled = () => props.blocked || !!owner();
       const title = label.edge(edge.x + 1, edge.y + 1, edge.vertical);
