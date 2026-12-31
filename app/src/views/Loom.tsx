@@ -8,13 +8,15 @@ import { bondGlyphs, loomGlyphs } from "../lib/icons";
 import {
   bonds, empowered, HZ, linked, pairs, rank, rare, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
 } from "../lib/loom";
-import { dialogTrail } from "../state/back";
+import { detail as topLayer, dialogTrail } from "../state/back";
 import { createBoxes } from "../state/boxes";
+import { createGameSync } from "../state/games";
 import { sessionOf, threadNotice } from "../state/hub";
 import { createLoom } from "../state/loom";
-import { asking, narrow, revealSession, zoomed } from "../state/ui";
+import { asking, beforeGameClose, confirm, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
 import { Boxes } from "./Boxes";
+import { GameLobby, type GamePage } from "./GameLobby";
 import { painter, sprite } from "./glow";
 import { Icon, IconButton, Segmented } from "./ui";
 import { Album, FabricView, Textile, woven, type Artwork } from "./Weaving";
@@ -189,9 +191,33 @@ function Fork(props: { paths: Route[]; act: number; seed: number; choose: (index
 
 export function Loom(props: { onClose: () => void }) {
   const opener = document.activeElement;
+  const previous = untrack(threadNotice);
+  onSettled(() => () => queueMicrotask(() => {
+    if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
+      opener.focus({ preventScroll: true });
+    }
+  }));
+  const sync = createGameSync();
+  const [version, setVersion] = createSignal(1);
+  const [full, setFull] = createSignal(false);
+  return <Show when={version()} keyed>{_version =>
+    <GameWindow sync={sync} previous={previous} onClose={props.onClose} restored={() => setVersion(n => n + 1)}
+      full={full()} toggle={() => setFull(v => !v)} />
+  }</Show>;
+}
+
+function GameWindow(props: {
+  previous: ReturnType<typeof threadNotice>;
+  sync: ReturnType<typeof createGameSync>; onClose: () => void; restored: () => void; full: boolean; toggle: () => void;
+}) {
+  const sync = props.sync;
+  const [page, navigate] = createSignal<GamePage>();
+  const visitedTable = createMemo<boolean>((visited = false) => !!sync.seat() && (visited || page() === "table"));
+  const showPage = (next?: GamePage) => { navigate(next); focus(); };
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
-  const match = createBoxes();
+  const match = createBoxes(sync.save);
+  const visitedBoard = createMemo<boolean>((visited = false) => visited || match.active());
   const [setup, configure] = createSignal(false);
   const [album, setAlbum] = createSignal(false);
   const [book, setBook] = createSignal(false);
@@ -208,14 +234,22 @@ export function Loom(props: { onClose: () => void }) {
     return x || y ? Math.atan2(y, x) : aim;
   };
   const reset = () => { drag = aim = undefined; keys.clear(); };
-  const game = createLoom((r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still());
+  const game = createLoom(
+    (r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still(), sync.save, sync.trackResume,
+  );
   const { saved, snapshot: run, playing, pause } = game;
   const done = () => run().done;
   const choices = () => !game.replay() && !game.restoring() && run().choosing;
   const start = () => { focus(); game.start(); };
   const focus = () => root.focus({ preventScroll: true });
   const show = (art?: Artwork) => { view(art); focus(); };
-  const nested = () => book() || album() || !!viewed() || setup();
+  const nested = () => book() || album() || !!viewed() || setup() || !!page();
+  let depth = 0, fullDepth = 0;
+  const toggleFull = () => {
+    fullDepth = depth;
+    props.toggle();
+    focus();
+  };
   const reward = createMemo(() => done() ? woven(run().piece()) : undefined);
   const level = () => run().mastery ? label.mastery(run().mastery) : label.level(run().level);
   const challenge = () => game.daily() !== undefined;
@@ -305,42 +339,74 @@ export function Loom(props: { onClose: () => void }) {
     release(event);
     // Only the primary touch gets a browser click. Keep the other hand
     // free to tap controls while the steering pointer is captured.
-    if (match.active() || event.pointerType !== "touch" || event.isPrimary ||
+    if (match.active() || page() || event.pointerType !== "touch" || event.isPrimary ||
         !(event.target instanceof Element)) return;
     const button = event.target.closest("button");
     if (button?.contains(document.elementFromPoint(event.clientX, event.clientY))) button.click();
   };
-  const previous = untrack(threadNotice);
   const message = createMemo(() => {
     const note = threadNotice();
-    const session = note && note !== previous && sessionOf(note.id);
+    const session = note && note !== props.previous && sessionOf(note.id);
     if (session && session.unread && !session.archived && session.notice === note?.ticket) return session;
   });
+  let closing = false;
+  onSettled(() => beforeGameClose(async () => {
+    if (closing) return false;
+    closing = true;
+    try {
+      const ready = game.prepareClose(), rush = game.settled(), board = match.settled();
+      const unchanged = () => root.isConnected && !playing() && rush === game.settled() && board === match.settled();
+      const [saved] = await Promise.all([ready, board]);
+      if (!unchanged() || asking()) return false;
+      if (saved && !match.unsaved()) return true;
+      if (!await confirm(label.unsavedClose, label.discard) || !unchanged()) return false;
+      game.discard();
+      return true;
+    } finally { closing = false; }
+  }));
   function back() {
-    if (setup()) configure(false);
+    if (page()) navigate(page() === "lobby" ? undefined : "lobby");
+    else if (setup()) configure(false);
     else if (viewed()) view(undefined);
     else if (album()) setAlbum(false);
     else if (book()) setBook(false);
+    else if (props.full) props.toggle();
     else return props.onClose();
     focus();
   }
-  createEffect(() => [album(), viewed(), book(), setup()] as const, ([open, art, guide, settings]) => {
-    const trail = [];
-    if (open) trail.push(() => { setAlbum(false); focus(); });
-    if (art) trail.push(() => show());
-    if (guide) trail.push(() => { setBook(false); focus(); });
-    if (settings) trail.push(back);
-    dialogTrail(trail);
-    return () => { dialogTrail([]); };
+  createEffect(() => [album(), viewed(), book(), setup(), props.full, page()] as const,
+    ([open, art, guide, settings, full, layer]) => {
+      const trail = [];
+      if (layer) trail.push(() => showPage());
+      if (layer && layer !== "lobby") trail.push(back);
+      if (open) trail.push(() => { setAlbum(false); focus(); });
+      if (art) trail.push(() => show());
+      if (guide) trail.push(() => { setBook(false); focus(); });
+      if (settings) trail.push(back);
+      // Escape and system Back undo full view where it was entered, including at a live table.
+      depth = trail.length;
+      fullDepth = Math.min(fullDepth, depth);
+      if (full) trail.splice(fullDepth, 0, () => { props.toggle(); focus(); });
+      dialogTrail(trail);
+      return () => { dialogTrail([]); };
   });
-  createEffect(threadNotice, note => { if (note && note !== previous) pause(); });
-  createEffect(() => [asking(), zoomed(), nested()] as const, open => { if (open.some(Boolean)) pause(); });
-  createEffect(still, () => game.draw());
+  createEffect(() => page() === "table" ? !sync.seat() :
+    !nested() && (match.active() ? match.conflict() : game.conflict()), replaced => {
+    if (!replaced) return;
+    // Removing the board also removes its focused edge. Keep Escape in the game.
+    const frame = requestAnimationFrame(() => { if (document.activeElement === document.body) focus(); });
+    return () => cancelAnimationFrame(frame);
+  });
+  createEffect(threadNotice, note => { if (!untrack(() => props.full) && note && note !== props.previous) pause(); });
+  createEffect(() => [asking(), zoomed(), nested(), game.conflict()] as const, open => {
+    if (open.some(Boolean)) pause();
+  });
+  createEffect(still, () => untrack(game.draw));
   onSettled(() => {
     focus();
     const resize = new ResizeObserver(([{ contentRect: rect }]) => {
       if (!rect.width || !rect.height) return;
-      const ratio = Math.min(2, devicePixelRatio);
+      const ratio = Math.min(2, devicePixelRatio, Math.sqrt(2_500_000 / (rect.width * rect.height)));
       canvas.width = Math.round(rect.width * ratio);
       canvas.height = Math.round(rect.height * ratio);
       game.draw();
@@ -351,24 +417,21 @@ export function Loom(props: { onClose: () => void }) {
     const outside = (event: Event) => { if (!root.contains(event.target as Node)) pause(); };
     motion.addEventListener("change", () => { pause(); setStill(!motion.matches); }, { signal });
     window.addEventListener("blur", pause, { signal });
-    window.addEventListener("pagehide", pause, { signal });
-    document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); }, { signal });
+    window.addEventListener("pagehide", game.pagehide, { signal });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) game.pagehide(); }, { signal });
     document.addEventListener("pointerdown", outside, { signal, capture: true });
     document.addEventListener("focusin", outside, { signal });
     return () => {
       resize.disconnect();
       listeners.abort();
-      if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
-        opener.focus({ preventScroll: true });
-      }
     };
   });
   const choose = (i: number) => { focus(); game.choose(i); };
   const redraw = () => { focus(); game.redraw(); };
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === "Escape") { event.preventDefault(); return back(); }
-    if (match.active() || nested() || game.restoring()) return;
+    if (event.key === "Escape") { event.preventDefault(); return (topLayer() ?? back)(); }
+    if (match.active() || nested() || game.restoring() || game.conflict()) return;
     const key = event.code;
     if (game.replay() && key !== "KeyP" && key !== "Space") return;
     if (playing() && steering.has(key)) {
@@ -393,8 +456,10 @@ export function Loom(props: { onClose: () => void }) {
       else game.dash();
     }
   };
-  return <section ref={root} tabindex={-1} class={{ loom: true, docked: game.docked() }}
-    aria-label={match.active() ? t.boxes.title : label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
+  return <section ref={root} tabindex={-1}
+    class={{ loom: true, docked: game.docked(), immersive: props.full }}
+    aria-label={page() ? t.gameSync.title : match.active() ? t.boxes.title : label.title}
+    onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
     onPointerMove={move} onPointerUp={lift} onLostPointerCapture={release} onPointerCancel={release}>
     <header class="loom-head">
       <Show when={nested()} fallback={
@@ -402,12 +467,14 @@ export function Loom(props: { onClose: () => void }) {
           options={[{ value: "rush", label: label.title }, { value: "boxes", label: t.boxes.title }]}
           onChange={v => { if (v === "boxes") pause(); match.switchTo(v === "boxes"); }} />
       }>
-        <IconButton icon="back" label={setup() ? t.boxes.back : viewed() && album() ? label.album : label.back}
+        <IconButton icon="back" label={page() ? page() === "lobby" ? t.gameSync.back : t.gameSync.title :
+          setup() ? t.boxes.back : viewed() && album() ? label.album : label.back}
           onClick={back} />
-        <h2>{viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
+        <h2>{page() ? page() === "lobby" ? t.gameSync.title : t.gameSync.table :
+          viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
       </Show>
       <span class="grow" />
-      <Show when={!nested() && !match.active()}>
+      <Show when={!nested() && !match.active() && !game.conflict()}>
         <Show when={playing()}>
           <IconButton icon="pause" label={label.pause} onClick={() => { pause(); focus(); }} />
         </Show>
@@ -416,19 +483,26 @@ export function Loom(props: { onClose: () => void }) {
           label={saved().sound ? label.mute : label.sound} onClick={() => { game.sound(); focus(); }} />
         <IconButton icon="tiles" label={label.album} onClick={() => { setAlbum(true); focus(); }} />
       </Show>
-      <Show when={match.active() && !setup()}>
+      <Show when={match.active() && !nested()}>
         <small class="boxes-mode">{t.boxes[match.game().rules.opponent]}</small>
       </Show>
-      <Show when={!narrow()}>
+      <Show when={!nested() && !playing()}>
+        <IconButton icon="network" label={t.gameSync.title} onClick={() => showPage("lobby")} />
+      </Show>
+      <Show when={!narrow() && !props.full}>
         <span class="loom-layout">
-          <IconButton disabled={game.restoring()} icon={game.docked() ? "expand" : "columns"}
+          <IconButton disabled={game.restoring()} icon={game.docked() ? "gameWindow" : "columns"}
             label={game.docked() ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
         </span>
       </Show>
+      <Show when={!narrow() || props.full}>
+        <IconButton icon={props.full ? "shrink" : "expand"} label={props.full ? label.restore : label.fullscreen}
+          onClick={toggleFull} />
+      </Show>
       <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
     </header>
-    <Show when={message()}>{session =>
-      <button class="loom-notice" type="button" onClick={() => { props.onClose(); revealSession(session().id); }}>
+    <Show when={!props.full && message()}>{session =>
+      <button class="loom-notice" type="button" onClick={() => revealSession(session().id)}>
         <span role="status">{session().question_seq !== undefined || session().state === "needs_input" ?
           label.pending : t.settings.noticeState[session().state]}</span>
         <bdi>{session().title}</bdi><strong>{label.read}</strong>
@@ -446,19 +520,59 @@ export function Loom(props: { onClose: () => void }) {
       </small>
     </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
-    <Show when={match.active()}>
+    <Show when={page()} keyed>{layer => <>
+      <Show when={sync.failed()}>
+        <small role="alert">{t.gameSync.failed}
+          <button class="link" type="button" onClick={() => { focus(); sync.refresh(); }}>{t.gameSync.refresh}</button>
+        </small>
+      </Show>
+      <Show when={layer === "table"} fallback={
+        <GameLobby sync={sync} initial={match.game()} creating={layer === "create"} show={showPage} focus={focus}
+          reload={() => {
+            if (sync.recovery()) match.switchTo(false);
+            sync.refresh();
+            props.restored();
+          }}
+          localError={!!match.failed() || game.failed() || game.conflict() || match.conflict() || game.layoutFailed()}
+          pending={game.unsaved() || match.unsaved()} restored={props.restored}
+          revision={slot => slot === "boxes" ? match.revision() : game.revision()}
+          blocked={slot => game.unsaved() || match.unsaved() ||
+            (slot === "rush" ? game.restoring() || game.failed() : !!match.failed())} />
+      }>
+        <Show when={!sync.seat()}>
+          <div class="boxes-setup">
+            <p role="status">{t.gameSync.closed}</p>
+            <button type="button" class="loom-main" onClick={back}>{t.gameSync.title}</button>
+          </div>
+        </Show>
+      </Show>
+    </>}</Show>
+    <Show when={visitedTable()}>
+      <Boxes live={sync} match={match} setup={false} away={page() !== "table"}
+        configure={() => { if (page() === "table") showPage(); }} />
+    </Show>
+    <Show when={visitedBoard()}>
       <Show when={!match.conflict()} fallback={
-        <div class="boxes-setup">
+        <div class="boxes-setup" hidden={!match.active() || !!page()}>
           <p role="alert">{t.boxes.conflict}</p>
           <button type="button" class="loom-main" onClick={() => { match.reload(); configure(false); focus(); }}>
             {t.boxes.reload}
           </button>
         </div>
       }>
-        <Boxes match={match} setup={setup()} configure={v => { configure(v); focus(); }} />
+        <Boxes match={match} setup={setup()} away={!match.active() || !!page()}
+          configure={v => { configure(v); focus(); }} />
       </Show>
     </Show>
-    <div class="loom-game" hidden={nested() || match.active()}>
+    <Show when={game.conflict() && !match.active() && !nested()}>
+      <div class="boxes-setup">
+        <p role="alert">{game.badRecovery() ? label.badRecovery : label.conflict}</p>
+        <button type="button" class="loom-main" disabled={match.unsaved()} onClick={() => game.reload(props.restored)}>
+          {label.reload}
+        </button>
+      </div>
+    </Show>
+    <div class="loom-game" hidden={nested() || match.active() || game.conflict()}>
       <div class="rush-stage" hidden={choices() || game.restoring()}>
         <canvas ref={canvas} class="loom-board" aria-label={label.board} onPointerDown={press} />
         <Show when={run().tick || playing()}>

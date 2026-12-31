@@ -43,6 +43,7 @@ export type Bond = keyof typeof pairs;
 export const bonds = Object.keys(pairs) as Bond[];
 export type Build = Partial<Record<Skill, number>>;
 export const rank = (build: Build, skill: Skill) => build[skill] ?? 0;
+const maxHealth = (build: Build) => rank(build, "borrow") ? 1 : 8 + 2 * rank(build, "heart");
 export function empowered(build: Build, key: Skill) {
   const spec = weapon(key);
   return !!spec && !!build[key] && !!build[spec.catalyst] && rank(build, key) + rank(build, spec.catalyst) >= 3;
@@ -260,7 +261,7 @@ export class Rush {
   get boss() {
     for (let i = this.bugs.length - 1; i >= 0; i--) if (this.bugs[i].elite) return this.bugs[i];
   }
-  get max() { return this.rank("borrow") ? 1 : 8 + 2 * this.rank("heart"); }
+  get max() { return maxHealth(this.build); }
   get goal() { return 2 + Math.ceil(this.level ** 1.45 * 1.22); }
   get held() { return skills.filter(s => weapons.has(s) && this.rank(s)).length; }
   get cooldown() { return 3.2 - .48 * this.rank("dash"); }
@@ -1635,12 +1636,22 @@ export function apply(game: Rush, code: number) {
   return true;
 }
 
+const clothFields = ["seed", "points", "picks", "yarns", "motifs"];
+const gateFields = [...clothFields, "act", "tick", "level", "mastery", "spent", "route", "recent", "build", "color",
+  "hp", "xp", "kills", "loops", "captured", "spools", "rerolls"];
+function fields(value: object, allowed: string[]) {
+  return Object.keys(value).every(key => allowed.includes(key));
+}
+
 export function readShelf(raw: string | null, earlier = false): Shelf {
   if (raw === null) return { sound: false, dock: true, pieces: [], record: 0 };
   if (raw.length > 240000) throw new Error("Invalid album");
   const data: Shelf = JSON.parse(raw);
   const { pieces, record, sound, dock } = data;
   const { round, best, daily } = earlier ? {} : data;
+  if (!earlier && !fields(data, ["pieces", "record", "sound", "dock", "round", "best", "daily"])) {
+    throw new Error("Unknown album fields");
+  }
   const valid = (n: number, limit = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= 0 && n <= limit;
   const cloth = (piece: Piece) =>
     valid(piece.seed, 0xffffffff) && valid(piece.points, Number.MAX_SAFE_INTEGER) &&
@@ -1648,20 +1659,25 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
     piece.picks.length === piece.yarns.length && piece.picks.every(n => valid(n, 100)) &&
     piece.yarns.every(n => valid(n, 6)) && (piece.motifs === undefined || Array.isArray(piece.motifs) &&
       piece.motifs.length === piece.picks.length && piece.motifs.every(n => valid(n, 33)));
-  if (!Array.isArray(pieces) || pieces.length > KEEP || !pieces.every(cloth) || !valid(record) ||
+  if (!Array.isArray(pieces) || pieces.length > KEEP || !valid(record) ||
+    !pieces.every(piece => cloth(piece) && (earlier || fields(piece, clothFields))) ||
     typeof dock !== "boolean" || typeof sound !== "boolean" ||
-    best !== undefined && best.points !== record ||
-    daily !== undefined && (daily.day === undefined || !valid(daily.points))) throw new Error("Invalid run");
+    !earlier && record > 0 && best === undefined || best !== undefined && best.points !== record ||
+    daily !== undefined && (daily.day === undefined || !valid(daily.points) || daily.points > record)) {
+    throw new Error("Invalid run");
+  }
   for (const tape of [round, best, daily]) {
     if (tape === undefined) continue;
-    if (!valid(tape.seed, 0xffffffff) || typeof tape.moves !== "string" || tape.moves.length > ROLL_OVER + 5000 ||
+    if (!fields(tape, tape === round ? ["seed", "moves", "gate", "day"] : ["seed", "moves", "gate", "day", "points"]) ||
+      !valid(tape.seed, 0xffffffff) || typeof tape.moves !== "string" || tape.moves.length > ROLL_OVER + 5000 ||
       tape.day !== undefined && (!valid(tape.day, 1e7) || tape.seed !== daySeed(tape.day))) {
       throw new Error("Invalid tape");
     }
     if (tape.gate === undefined) continue;
     const g = tape.gate, { realm, ruler, shrine, peril } = g.route;
     const owned = Object.keys(g.build) as Skill[];
-    if (!cloth(g) || g.seed !== tape.seed || !valid(g.act, 1e8) || g.act < 3 ||
+    if (!fields(g, gateFields) || !fields(g.route, ["realm", "ruler", "shrine", "peril"]) ||
+      !cloth(g) || g.seed !== tape.seed || !valid(g.act, 1e8) || g.act < 3 ||
       !valid(g.color, 5) || !valid(g.tick, g.act * LIMIT * HZ) || g.tick < FINAL * HZ ||
       !realms.includes(realm) ||
       !(rulers[realm] as readonly Ruler[]).includes(ruler) || shrines[realms.indexOf(realm)] !== shrine ||
@@ -1670,10 +1686,38 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
       !owned.every(k => skills.includes(k) && (rare(k) ? g.build[k] === 1 : [1, 2, 3].includes(rank(g.build, k)))) ||
       !g.build.needle || owned.filter(k => weapons.has(k)).length > 6 ||
       owned.reduce((sum, k) => sum + rank(g.build, k), 0) > 45 + relics.length ||
-      !g.level || !valid(g.level, 45) || typeof g.spent !== "boolean" || !valid(g.mastery) || !g.motifs ||
-      !valid(g.hp, 8 + rank(g.build, "heart") * 2) || !g.hp || !valid(g.spools, g.act) ||
+      !g.level || !valid(g.level, 45) || typeof g.spent !== "boolean" || !g.motifs ||
+      !valid(g.hp, maxHealth(g.build)) || !g.hp || !valid(g.spools, g.act) ||
       !valid(g.rerolls, 3 + g.act * 4) || !valid(g.xp, 5000) ||
-      ![g.loops, g.kills, g.captured].every(n => valid(n))) throw new Error("Invalid gate");
+      // Leave safe integer headroom for rewards earned after the checkpoint.
+      ![g.points, g.mastery, g.loops, g.kills, g.captured].every(n => valid(n, Number.MAX_SAFE_INTEGER / 2))) {
+      throw new Error("Invalid gate");
+    }
   }
   return { pieces, record, sound, dock, round, best, daily };
+}
+
+// Receiving a save replaces the local records. Require the active tape to
+// resume and completed tapes to reproduce their scores before committing.
+export async function validateReplays(
+  { round, daily, best }: Pick<Shelf, "round" | "daily" | "best">, active = () => true,
+) {
+  // A daily high score can occupy both record slots.
+  if (best && daily && JSON.stringify(best) === JSON.stringify(daily)) daily = undefined;
+  let start = performance.now();
+  for (const tape of [round, daily, best]) {
+    if (!tape) continue;
+    const game = new Rush(tape.seed, tape.gate);
+    for (let i = 0; i < tape.moves.length; i++) {
+      if (!apply(game, tape.moves.charCodeAt(i) - 48)) throw new Error("Invalid replay");
+      if (performance.now() - start >= 6) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (!active()) throw new DOMException("Replay cancelled", "AbortError");
+        start = performance.now();
+      }
+    }
+    if (tape === round ? game.done : !game.done || !("points" in tape) || game.points !== tape.points) {
+      throw new Error("Inconsistent replay result");
+    }
+  }
 }

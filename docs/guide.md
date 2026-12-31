@@ -238,6 +238,27 @@ native checkpoint. **Rewind** on a supported idle run
 removes a prompt and later turns, returning the prompt and its files
 to an empty composer. Changes on disk survive both actions.
 
+## Games across devices
+
+Open **Weft** at the top of the sidebar. On desktop, **游戏全屏** hides
+the conversation for either game. Exit with the same button or Escape.
+Narrow screens use the full window automatically.
+
+Pick **多端同步与联机** in the game toolbar. Pause Weave Rush first.
+Each paired client syncs its own latest save per game. Pause a run to
+save it before changing devices. Choose **接续** under the source device
+and confirm to replace this device's progress and settings for that game,
+including the current Rush album and records when resuming Rush. The
+window layout follows the save. Offline changes sync when the game
+reconnects or reopens. Open the game again on the source device after
+pairing a new client. A running machine is unnecessary.
+
+For live Dots and Boxes, choose **创建棋桌**, set the board and who
+starts, then tap **加入棋桌** on another paired client. The two seats
+share one table. Close the panel and use **回到棋桌** to rejoin. Either
+seat can end the table for both players. A day of inactivity frees it.
+Your separate local match stays intact.
+
 ### Dots and Boxes
 
 Tap **Weft** at the top of the sidebar and choose **点格棋**. Tap a
@@ -248,8 +269,10 @@ score twice. When all squares are taken, the higher score wins. Equal
 scores are a draw.
 
 **新一局** lets you play the computer at three difficulty levels or
-take turns on one device. Choose who starts and a board of 3×3, 4×4 or
-5×5 squares. **提示** highlights a move and explains it. **悔棋** takes
+take turns on one device. Choose who starts. Pick a preset or choose
+**自定义** to set 1–12 columns and 1–12 rows independently. Pan larger
+boards to reach the outer edges. **提示** highlights a move and explains
+it. **悔棋** takes
 back one line in two-player mode or your last move and the computer's
 replies in solo mode. **换先再战** swaps the starting player after a game.
 The current board and game selection are saved locally for this profile.
@@ -323,9 +346,9 @@ adds a needle, chain lightning and an echo at ranks one, three and six.
 Tap **自动游玩** or press F to steer, dash, upgrade and choose routes
 automatically, including into endless play. Tap **接管**, press F again,
 move or dash to take over. Press P or tap pause to take a break. Leaving
-the game or receiving a thread notification pauses play and turns off
-autoplay. Tap the banner to return to that thread. Saves stay on this
-device. Select **每日** for the same starting seed across devices, refreshed
+the game pauses play and turns off autoplay. Outside desktop full view,
+a thread notification also pauses play. Tap its banner to return to the
+thread. Select **每日** for the same starting seed across devices, refreshed
 at midnight UTC. From the start or result screen, replay the local best
 or the daily best at normal or triple speed. Long endless recordings
 restart at a gate after 24,000 inputs. Earlier rulesets keep their own

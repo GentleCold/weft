@@ -104,9 +104,75 @@ pub struct SharingClient {
     pub signing_key: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum GameSlot {
+    Boxes,
+    Rush,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct GameSave {
+    pub slot: GameSlot,
+    pub sender: String,
+    pub id: String,
+    pub previous: Option<String>,
+    #[ts(type = "number")]
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct GameTable {
+    pub revision: String,
+    pub host: String,
+    pub guest: Option<String>,
+    pub cols: u8,
+    pub rows: u8,
+    pub first: u8,
+    pub moves: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GameAction {
+    List,
+    Get {
+        slot: GameSlot,
+        sender: String,
+        id: String,
+    },
+    Save {
+        slot: GameSlot,
+        previous: Option<String>,
+        message: SharedMessage,
+    },
+    Create {
+        cols: u8,
+        rows: u8,
+        first: u8,
+    },
+    Join {
+        revision: String,
+    },
+    Move {
+        revision: String,
+        edge: u16,
+    },
+    Leave {
+        revision: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
+    WatchGames {
+        active: bool,
+    },
+    Game {
+        request_id: String,
+        action: GameAction,
+    },
     ListShared {
         request_id: String,
     },
@@ -342,6 +408,15 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    GameChanged,
+    GameState {
+        request_id: String,
+        clients: Vec<SharingClient>,
+        saves: Vec<GameSave>,
+        table: Option<GameTable>,
+        message: Option<SharedMessage>,
+        error: Option<String>,
+    },
     SharedChanged,
     SharedInbox {
         request_id: String,

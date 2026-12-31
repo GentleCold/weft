@@ -1,31 +1,67 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
-import { opponents, sizes, suggest, type Board, type Edge, type Player, type Rules } from "../lib/boxes";
+import {
+  board, limit, opponents, play, suggest, validCount, type Board, type Edge, type Player, type Rules,
+} from "../lib/boxes";
 import type { createBoxes } from "../state/boxes";
-import { asking, zoomed } from "../state/ui";
+import type { createGameSync } from "../state/games";
+import { asking, confirm, zoomed } from "../state/ui";
 import { t } from "../strings";
-import { Icon, Segmented } from "./ui";
+import { Icon, IconButton, Segmented } from "./ui";
 import "../styles/boxes.css";
 
-const label = t.boxes;
+const label = t.boxes, online = t.gameSync;
 const players = (local: boolean) => local ? label.players : label.soloPlayers;
 const pair = [1, 2] as const;
 
-function Setup(props: { initial: Rules; replacing: boolean; start: (rules: Rules, keyboard: boolean) => void }) {
-  const initial = untrack(() => props.initial);
-  const [local, setLocal] = createSignal(initial.opponent === "local");
+function Count(props: { label: string; value: string; change: (value: string) => void }) {
+  const count = () => Number(props.value);
+  const adjust = (step: number) => props.change(String(Math.max(1, Math.min(limit, Math.round(count()) + step))));
+  return <div class="boxes-count">
+    <IconButton icon="minus" label={label.less(props.label)} disabled={count() <= 1} onClick={() => adjust(-1)} />
+    <label>{props.label}
+      <input aria-label={props.label} type="number" min={1} max={limit} inputmode="numeric" required
+        value={props.value} onInput={e => props.change(e.currentTarget.value)}
+        onFocus={e => e.currentTarget.select()} />
+    </label>
+    <IconButton icon="plus" label={label.more(props.label)} disabled={count() >= limit} onClick={() => adjust(1)} />
+  </div>;
+}
+
+const presets = [3, 4, 5];
+export function Setup(props: {
+  initial: Board; replacing?: boolean; live?: boolean; disabled?: boolean;
+  start: (rules: Rules, keyboard: boolean) => void;
+}) {
+  const { cols, rows, rules: initial } = untrack(() => props.initial);
+  const [local, setLocal] = createSignal(props.live || initial.opponent === "local");
   const [level, setLevel] = createSignal(initial.opponent === "local" ? "normal" : initial.opponent);
-  const [size, setSize] = createSignal(initial.size);
+  const [size, setSize] = createSignal(cols === rows && presets.includes(cols) ? String(cols) : "custom");
+  const [width, setWidth] = createSignal(String(cols));
+  const [height, setHeight] = createSignal(String(rows));
   const [first, setFirst] = createSignal(initial.first);
-  const start = (event: MouseEvent) =>
-    props.start({ size: size(), first: first(), opponent: local() ? "local" : level() }, !event.detail);
+  const custom = () => size() === "custom";
+  const x = () => Number(custom() ? width() : size());
+  const y = () => Number(custom() ? height() : size());
+  const valid = () => validCount(x()) && validCount(y());
+  function start(event: MouseEvent) {
+    if (!valid()) return;
+    props.start({
+      size: x() === y() ? x() : [x(), y()], first: first(), opponent: local() ? "local" : level(),
+    }, !event.detail);
+  }
   return <div class="boxes-setup">
-    <p>{label.rule}</p>
-    <div><span>{label.mode}</span>
-      <Segmented label={label.mode} value={local() ? "local" : "solo"}
-        options={["solo", "local"].map(value => ({ value, label: value === "local" ? label.local : label.solo }))}
-        onChange={v => setLocal(v === "local")} />
-    </div>
+    <section class="boxes-intro">
+      <strong>{valid() ? label.summary(x(), y()) : label.range(limit)}</strong>
+      <p>{label.rule}</p>
+    </section>
+    <Show when={!props.live}>
+      <div><span>{label.mode}</span>
+        <Segmented label={label.mode} value={local() ? "local" : "solo"}
+          options={["solo", "local"].map(value => ({ value, label: value === "local" ? label.local : label.solo }))}
+          onChange={v => setLocal(v === "local")} />
+      </div>
+    </Show>
     <Show when={!local()}>
       <div><span>{label.level}</span>
         <Segmented label={label.level} value={level()} onChange={setLevel}
@@ -33,25 +69,68 @@ function Setup(props: { initial: Rules; replacing: boolean; start: (rules: Rules
       </div>
     </Show>
     <div><span>{label.size}</span>
-      <Segmented label={label.size} value={String(size())} onChange={v => setSize(Number(v) as Rules["size"])}
-        options={sizes.map(n => ({ value: String(n), label: n + "×" + n }))} />
+      <Segmented label={label.size} value={size()} onChange={setSize}
+        options={[...presets.map(n => ({ value: String(n), label: n + "×" + n })),
+          { value: "custom", label: label.custom }]} />
     </div>
+    <Show when={custom()}>
+      <div class="boxes-counts">
+        <Count label={label.cols} value={width()} change={setWidth} />
+        <Count label={label.rows} value={height()} change={setHeight} />
+      </div>
+      <small role="status">{label.range(limit)}</small>
+    </Show>
     <div><span>{label.first}</span>
       <Segmented label={label.first} value={String(first())} onChange={v => setFirst(Number(v) as Player)}
-        options={pair.map(p => ({ value: String(p), label: players(local())[p - 1] }))} />
+        options={pair.map(p => ({ value: String(p),
+          label: props.live ? p === 1 ? online.you : online.other : players(local())[p - 1] }))} />
     </div>
-    <button type="button" class="loom-main" onClick={start}>{props.replacing ? label.restart : label.play}</button>
+    <button type="button" class="loom-main" disabled={!valid() || props.disabled} onClick={start}>
+      {props.live ? online.create : props.replacing ? label.restart : label.play}
+    </button>
   </div>;
 }
 
 export function Boxes(props: {
   match: ReturnType<typeof createBoxes>; setup: boolean; configure: (v: boolean) => void;
+  live?: ReturnType<typeof createGameSync>; away?: boolean;
 }) {
-  const match = props.match, b = match.game;
+  const match = props.match, live = props.live;
+  const table = () => live?.table();
+  const cols = createMemo(() => table()?.cols ?? 1), rows = createMemo(() => table()?.rows ?? 1);
+  const first = createMemo(() => table()?.first === 2 ? 2 : 1);
+  const empty = createMemo(() => live && board({
+    size: [cols(), rows()], first: first(), opponent: "local",
+  }));
+  const b = createMemo(() => live ? (table()?.moves ?? []).reduce(play, empty()!) : match.game());
+  const blocked = () => live && (!live.online() || !table()?.guest || live.busy() || live.seat() !== b().turn);
+  const leave = async () => {
+    const last = table();
+    if (!live || !last || last.guest && !done() && !await confirm(online.closing, online.leave)) return;
+    void live.act({ kind: "leave", revision: last.revision }, () => props.configure(false));
+  };
   let playArea!: HTMLDivElement;
+  // WebKit resets scroll offsets when a board leaves the layout.
+  createEffect(() => props.away || props.setup, away => {
+    if (!away) return;
+    const area = playArea, field = area.querySelector<HTMLElement>(".boxes-field")!;
+    const { scrollTop, scrollLeft } = field, top = area.scrollTop, edges = untrack(b).edges;
+    area.hidden = true;
+    return () => {
+      area.hidden = false;
+      // Moves reuse the same grid, including an opponent's move while the table is hidden.
+      if (edges === untrack(b).edges) {
+        area.scrollTop = top;
+        field.scrollTo(scrollLeft, scrollTop);
+      } else {
+        area.scrollTop = 0;
+        field.scrollTo(0, 0);
+      }
+    };
+  });
   const rules = () => b().rules;
   const local = () => rules().opponent === "local";
-  const name = (p: number) => players(local())[p - 1];
+  const name = (p: number) => live ? live.seat() === p ? online.you : online.other : players(local())[p - 1];
   const scores = createMemo(() => pair.map(p => b().owners.filter(owner => owner === p).length));
   const left = () => b().owners.length - scores()[0] - scores()[1];
   const done = () => !left();
@@ -64,35 +143,42 @@ export function Boxes(props: {
     document.addEventListener("visibilitychange", visibility);
     return () => document.removeEventListener("visibilitychange", visibility);
   });
-  createEffect(() => cpu() && !props.setup && !hidden() && !asking() && !zoomed() && b(), from => {
+  createEffect(() => cpu() && !props.setup && !props.away && !hidden() && !asking() && !zoomed() && b(), from => {
     if (!from) return;
     const timer = window.setTimeout(() => {
       const reply = suggest(from);
       if (reply) match.move(from, reply.id);
-    }, 490);
+    }, from.gain ? 310 : 490);
     return () => clearTimeout(timer);
   });
 
   // Undo and rematch can disable or remove the button that owns focus.
   let returnToGrid = false;
   createEffect(b, () => {
+    setTip(undefined);
     if (!returnToGrid) return;
     returnToGrid = false;
     playArea.querySelector<HTMLButtonElement>('.boxes-edge[tabindex="0"]')?.focus();
   });
   function start(next: Rules, keyboard: boolean) {
     returnToGrid = keyboard;
-    setTip(undefined);
     match.start(next);
     props.configure(false);
   }
   function status() {
     const [a, other] = scores();
     if (done()) return a === other ? label.draw : label.winner(name(a > other ? 1 : 2));
+    if (live) {
+      if (!live.online()) return online.connecting;
+      if (!table()?.guest) return online.waiting;
+      if (live.busy()) return online.playing;
+      if (blocked()) return online.waitingMove;
+    }
     if (cpu()) return label.wait;
     return label.turn(name(b().turn));
   }
   function advice() {
+    if (live && !table()?.guest) return online.invite;
     const hint = tip();
     if (hint) return label[hint.reason];
     if (!b().moves.length) return label.intro;
@@ -100,7 +186,7 @@ export function Boxes(props: {
     if (b().gain) return label.point(b().gain) + " · " + label.again;
     return label.left(left());
   }
-  return <Show when={props.setup} fallback={
+  return <>
     <div class="boxes-play" ref={playArea}>
       <div class="boxes-score">
         <For each={pair}>{p =>
@@ -109,50 +195,76 @@ export function Boxes(props: {
           </div>
         }</For>
       </div>
-      <Grid board={b()} blocked={cpu() || done()} hint={tip()?.id} name={name}
-        move={id => { setTip(undefined); match.move(b(), id); }} />
+      <Grid board={b()} blocked={cpu() || done() || !!blocked()} hint={tip()?.id} name={name}
+        move={id => {
+          if (live) {
+            const now = table();
+            if (now && !blocked()) void live.act({ kind: "move", revision: now.revision, edge: id });
+          } else {
+            match.move(b(), id);
+          }
+        }} />
       <div class="boxes-status" role="status" aria-atomic="true">
         <strong>{status()}</strong>
         <small>{advice()}</small>
       </div>
-      <footer class="boxes-actions">
-        <button type="button" disabled={!canUndo()} onClick={event => {
-          setTip(undefined);
-          returnToGrid = !event.detail;
-          match.undo();
-        }}>
-          <Icon name="undo" />{label.undo}
-        </button>
-        <Show when={done()} fallback={
-          <button type="button" disabled={cpu()} aria-pressed={tip() ? "true" : "false"}
-            onClick={() => setTip(tip() ? undefined : suggest(b(), "expert"))}>
-            <Icon name="hint" />{label.hint}
+      <Show when={!live} fallback={
+        <footer class="boxes-actions">
+          <button type="button" onClick={() => props.configure(false)}>{online.back}</button>
+          <button type="button" disabled={!live?.online() || live.busy()} onClick={leave}>
+            {table()?.guest ? online.leave : online.cancel}
           </button>
-        }>
-          <button type="button" class="loom-main"
-            onClick={e => start({ ...rules(), first: rules().first === 1 ? 2 : 1 }, !e.detail)}>
-            {label.swap}
+        </footer>
+      }>
+        <footer class="boxes-actions">
+          <button type="button" disabled={!canUndo()} onClick={event => {
+            returnToGrid = !event.detail;
+            match.undo();
+          }}>
+            <Icon name="undo" />{label.undo}
           </button>
-        </Show>
-        <button type="button" onClick={() => props.configure(true)}><Icon name="refresh" />{label.setup}</button>
-      </footer>
+          <Show when={done()} fallback={
+            <button type="button" disabled={cpu()} aria-pressed={tip() ? "true" : "false"}
+              onClick={() => setTip(tip() ? undefined : suggest(b(), "expert"))}>
+              <Icon name="hint" />{label.hint}
+            </button>
+          }>
+            <button type="button" class="loom-main"
+              onClick={e => start({ ...rules(), first: rules().first === 1 ? 2 : 1 }, !e.detail)}>
+              {label.swap}
+            </button>
+          </Show>
+          <button type="button" onClick={() => props.configure(true)}><Icon name="refresh" />{label.setup}</button>
+        </footer>
+      </Show>
     </div>
-  }>
-    <Setup initial={rules()} replacing={!done() && canUndo()} start={start} />
-  </Show>;
+    <Show when={props.setup}>
+      <Setup initial={b()} replacing={!done() && canUndo()} start={start} />
+    </Show>
+  </>;
 }
 
 function Grid(props: {
   board: Board; blocked: boolean; hint?: number; name: (p: number) => string; move: (id: number) => void;
 }) {
   const b = () => props.board;
-  const n = () => b().rules.size;
+  const cols = createMemo(() => b().cols), rows = createMemo(() => b().rows);
   const indices = (count: number) => Array.from({ length: count }, (_, i) => i);
-  const dots = createMemo(() => indices((n() + 1) ** 2));
-  const cells = createMemo(() => indices(n() ** 2));
-  const position = (x: number, y: number) => ({ left: x * 100 / n() + "%", top: y * 100 / n() + "%" });
-  const [cursor, setCursor] = createSignal(0);
-  createEffect(() => props.hint, hint => { if (hint !== undefined) setCursor(hint); });
+  const dots = createMemo(() => indices((cols() + 1) * (rows() + 1)));
+  const cells = createMemo(() => indices(cols() * rows()));
+  const position = (x: number, y: number) => ({ left: x * 100 / cols() + "%", top: y * 100 / rows() + "%" });
+  // A resized board needs a valid tab stop in the same render that moves focus.
+  const [cursor, setCursor] = createSignal<number>(() => { cols(); rows(); return 0; });
+  let grid!: HTMLDivElement;
+  createEffect(() => props.hint, hint => {
+    if (hint === undefined) return;
+    setCursor(hint);
+    grid.querySelectorAll("button")[hint].scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  createEffect(() => b().moves.at(-1), last => {
+    if (last === undefined || grid.querySelector(".boxes-edge:focus-visible")) return;
+    grid.querySelectorAll("button")[last].scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
   const focus = (event: KeyboardEvent, edge: Edge) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.defaultPrevented) return;
     const { x, y, vertical } = edge;
@@ -164,33 +276,38 @@ function Grid(props: {
       case "ArrowLeft": col--; break;
       case "ArrowRight": col++; break;
       case "Home": col = 0; break;
-      case "End": col = n(); break;
+      case "End": col = cols(); break;
       default: return;
     }
     event.preventDefault();
-    if (next < 0 || next > 2 * n()) return;
-    const start = Math.floor(next / 2) * (2 * n() + 1) + (next % 2) * n();
-    const id = start + Math.max(0, Math.min(col, n() - 1 + next % 2));
-    const grid = (event.currentTarget as HTMLElement).parentElement!;
+    if (next < 0 || next > 2 * rows()) return;
+    const start = Math.floor(next / 2) * (2 * cols() + 1) + (next % 2) * cols();
+    const id = start + Math.max(0, Math.min(col, cols() - 1 + next % 2));
     grid.querySelectorAll("button")[id].focus();
   };
-  return <div class="boxes-grid" role="group" aria-label={label.board} style={{ "--cell": (100 / n()) + "%" }}>
-    <For each={cells()}>{i => <div class="boxes-cell" style={position(i % n(), Math.floor(i / n()))}
-      data-player={b().owners[i]} aria-hidden="true">
-      <Show when={b().owners[i]}><i class="boxes-mark" /></Show>
-    </div>}</For>
-    <For each={b().edges}>{edge => {
-      const owner = () => b().lines[edge.id];
-      const disabled = () => props.blocked || !!owner();
-      const title = label.edge(edge.x + 1, edge.y + 1, edge.vertical);
-      return <button type="button" class="boxes-edge" style={position(edge.x, edge.y)} data-player={owner()}
-        data-vertical={String(edge.vertical)} data-last={String(edge.id === b().moves.at(-1))}
-        data-hint={String(props.hint === edge.id)}
-        tabindex={cursor() === edge.id ? 0 : -1} aria-disabled={disabled() ? "true" : "false"}
-        aria-label={title + (owner() ? " · " + props.name(owner()) : props.hint === edge.id ? " · " + label.hint : "")}
-        onFocus={() => setCursor(edge.id)} onKeyDown={e => focus(e, edge)}
-        onClick={() => { if (!disabled()) props.move(edge.id); }} />;
-    }}</For>
-    <For each={dots()}>{i => <i class="boxes-dot" style={position(i % (n() + 1), Math.floor(i / (n() + 1)))} />}</For>
+  return <div class="boxes-field">
+    <div class="boxes-grid" ref={grid} role="group" aria-label={label.board}
+      style={{ "--cols": cols(), "--rows": rows() }}>
+      <For each={cells()}>{i => <div class="boxes-cell" style={position(i % cols(), Math.floor(i / cols()))}
+        data-player={b().owners[i]} aria-hidden="true">
+        <Show when={b().owners[i]}><i class="boxes-mark" /></Show>
+      </div>}</For>
+      <For each={b().edges}>{edge => {
+        const owner = () => b().lines[edge.id];
+        const disabled = () => props.blocked || !!owner();
+        const title = label.edge(edge.x + 1, edge.y + 1, edge.vertical);
+        return <button type="button" class="boxes-edge" style={position(edge.x, edge.y)} data-player={owner()}
+          data-vertical={String(edge.vertical)} data-last={String(edge.id === b().moves.at(-1))}
+          data-hint={String(props.hint === edge.id)}
+          tabindex={cursor() === edge.id ? 0 : -1} aria-disabled={disabled() ? "true" : "false"}
+          aria-label={title + (owner() ? " · " + props.name(owner()) :
+            props.hint === edge.id ? " · " + label.hint : "")}
+          onFocus={() => setCursor(edge.id)} onKeyDown={e => focus(e, edge)}
+          onClick={() => { if (!disabled()) props.move(edge.id); }} />;
+      }}</For>
+      <For each={dots()}>{i =>
+        <i class="boxes-dot" style={position(i % (cols() + 1), Math.floor(i / (cols() + 1)))} />
+      }</For>
+    </div>
   </div>;
 }

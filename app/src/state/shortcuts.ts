@@ -34,7 +34,7 @@ interface Composer {
 
 /** Return a problem without consuming the draft. No command arguments
  *  are ever passed to a terminal, an installer or an authentication flow. */
-export function runShortcut(command: NonNullable<ReturnType<typeof shortcut>>, props: Composer): string | undefined {
+export function runShortcut(command: NonNullable<ReturnType<typeof shortcut>>, props: Composer) {
   const { name, args } = command;
   const { session, preset } = props;
   if (!preset || session.archived) return t.command.unavailable;
@@ -45,11 +45,11 @@ export function runShortcut(command: NonNullable<ReturnType<typeof shortcut>>, p
     return t.command.singleLine;
   }
   switch (name) {
-    case "clear": case "new": setDialog({ kind: "fresh", thread: { ...session } }); break;
-    case "resume": setDialog({ kind: "local", project, preset, choice: { preset_id: preset.id,
-      provider_id: session.provider_id, model: session.model, effort: session.effort } }); break;
-    case "usage": case "search": setDialog({ kind: name }); break;
-    case "login": case "settings": setDialog({ kind: "settings", machineId: preset.machine_id }); break;
+    case "clear": case "new": return setDialog({ kind: "fresh", thread: { ...session } });
+    case "resume": return setDialog({ kind: "local", project, preset, choice: { preset_id: preset.id,
+      provider_id: session.provider_id, model: session.model, effort: session.effort } });
+    case "usage": case "search": return setDialog({ kind: name });
+    case "login": case "settings": return setDialog({ kind: "settings", machineId: preset.machine_id });
     case "context": case "memory": showPanel("memory"); break;
     case "files": case "tree": showPanel(name); break;
     case "diff": showPanel("git"); break;
@@ -57,7 +57,7 @@ export function runShortcut(command: NonNullable<ReturnType<typeof shortcut>>, p
       showPanel("extensions", name === "skills" ? "skill" : name === "plugins" ? "plugin" : "mcp");
       break;
     case "wake": openWakes(session.id); break;
-    case "model": switchRun(session, args || undefined); break;
+    case "model": return switchRun(session, args || undefined);
     case "terminal": newTerminal(preset.machine_id, session.cwd); break;
     case "rename": props.onRename(args || undefined); break;
     case "fork": if (!props.onFork()) return t.command.noPoint; break;

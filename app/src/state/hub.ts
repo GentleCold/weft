@@ -24,6 +24,7 @@ import type {
   ThreadSelection,
   ClientToHub,
   HubToClient,
+  GameAction,
   Machine,
   Project,
   ProjectInput,
@@ -273,6 +274,12 @@ export function orderGroup(type: "order_projects" | "order_pins", machine_id: st
 let link: Link<ClientToHub> | undefined;
 const requests = createRequests<HubToClient>();
 const [sharingHub, setSharingHub] = createSignal<string>();
+export const [gameRevision, updateGames] = createSignal(0);
+export function watchGames(active: boolean) {
+  link?.send({ type: "watch_games", active });
+}
+export const gameRequest = (action: GameAction) =>
+  request(request_id => ({ type: "game", request_id, action }), "game_state");
 const [inboxRevision, updateInbox] = createSignal(0);
 export { inboxRevision, sharingHub };
 export const listShared = () => request(request_id => ({ type: "list_shared", request_id }), "shared_inbox");
@@ -1037,6 +1044,7 @@ async function fetchTitles(machine: string, sessions: Session[], origin: typeof 
 }
 
 function receive(message: HubToClient): void {
+  if (message.type === "game_changed") return void updateGames(n => n + 1);
   if (message.type === "shared_changed") return void updateInbox(n => n + 1);
   if (message.type === "connected_clients") {
     setHub((draft) => { reconcile(message.versions)(draft.clients); });

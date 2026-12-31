@@ -3,30 +3,33 @@ import { createSignal } from "solid-js";
 import { board, play, readSelection, resumeBoard, undo, type Board, type Rules } from "../lib/boxes";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
-export function createBoxes() {
+export function createBoxes(saved?: () => void) {
   const key = profileKey("weft.boxes"), selection = profileKey("weft.game");
   let current: Board, stored: string | null = null;
-  let selected = false, invalidSelection = false, damaged = false, dirty = false;
-  function load() {
-    const raw = localStorage.getItem(key);
+  let selected = false, invalidSelection = false, damaged = false;
+  const [unsaved, setUnsaved] = createSignal(false);
+  function load(raw: string | null) {
     const next = resumeBoard(raw);
     stored = raw;
     return next;
   }
   try { selected = readSelection(localStorage.getItem(selection)); }
   catch { invalidSelection = true; }
-  try { current = load(); }
+  try { current = load(localStorage.getItem(key)); }
   catch { damaged = true; current = board(); }
   const [game, update] = createSignal(current);
   const [active, select] = createSignal(selected);
   const [selectionFailed, setSelectionFailed] = createSignal(invalidSelection);
   const [failed, setFailed] = createSignal<"read" | "save" | undefined>(damaged ? "read" : undefined);
   const [conflict, setConflict] = createSignal(false);
+  let writing: Promise<void> | undefined;
   function reload() {
     try {
-      current = load();
+      const raw = localStorage.getItem(key);
+      if (!unsaved() && !failed() && raw === stored) return;
+      current = load(raw);
       update(current);
-      dirty = false;
+      setUnsaved(false);
       setFailed(undefined);
       setConflict(false);
     } catch { setFailed("read"); }
@@ -36,7 +39,7 @@ export function createBoxes() {
     if (current === next) return;
     current = next;
     update(next);
-    dirty = true;
+    setUnsaved(true);
     persist(next);
   }
   function persist(next: Board) {
@@ -56,20 +59,23 @@ export function createBoxes() {
       }
       localStorage.setItem(key, raw);
       stored = raw;
-      dirty = false;
+      saved?.();
+      setUnsaved(false);
       setFailed(undefined);
     };
     try {
-      if (navigator.locks) void navigator.locks.request(key, save).catch(() => setFailed("save"));
+      if (navigator.locks) writing = navigator.locks.request(key, save).catch(() => { setFailed("save"); });
       else save();
     } catch { setFailed("save"); }
   }
   return {
-    game, active, failed, selectionFailed, conflict, reload,
-    retry() { if (dirty) persist(current); },
+    game, active, failed, unsaved, selectionFailed, conflict, reload,
+    revision: () => stored,
+    settled: () => writing,
+    retry() { if (unsaved()) persist(current); },
     switchTo(boxes: boolean) {
       // Switching games must never write stale moves over a newer board from another window.
-      if (boxes && !active() && !dirty) reload();
+      if (boxes && !active() && !unsaved()) reload();
       select(boxes);
       try {
         if (!currentProfile() || leavePending()) return void setSelectionFailed(true);

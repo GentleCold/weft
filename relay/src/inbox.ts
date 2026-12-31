@@ -12,9 +12,9 @@ type Entry = { message: SharedMessage; received: number; deadline?: number };
 const index = "inbox-list";
 const block = (id: string, part: number) => "inbox-" + id + "-" + part;
 const addressed = (m: SharedMessage, key: string) => m.keys.some(([recipient]) => key === recipient);
-const binary = (value: unknown, max: number) => typeof value === "string" && value.length > 0 &&
+export const binary = (value: unknown, max: number) => typeof value === "string" && value.length > 0 &&
   value.length <= Math.ceil(max / 3) * 4 && value.length % 4 === 0 && !/[^A-Za-z0-9+/=]/.test(value);
-const sameClients = (m: SharedMessage, clients: SharingClient[]) =>
+export const sameClients = (m: SharedMessage, clients: SharingClient[]) =>
   Array.isArray(m.keys) && m.keys.length === clients.length &&
   m.keys.every((row, i) => Array.isArray(row) && row.length === 2 && row[0] === clients[i].public_key &&
     binary(row[1], 48) && row[1].length === 64);

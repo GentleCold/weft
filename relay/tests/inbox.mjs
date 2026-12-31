@@ -9,9 +9,10 @@ const vite = await createServer({
   optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
+const { Games } = await vite.ssrLoadModule("/src/games.ts");
 const { Inbox } = await vite.ssrLoadModule("/src/inbox.ts");
 const { random } = await vite.ssrLoadModule("/src/vault.ts");
-const { sharedProof } = await vite.ssrLoadModule("/@fs/" +
+const { gameScope, sharedProof } = await vite.ssrLoadModule("/@fs/" +
   new URL("../../app/src/lib/sharedEnvelope.ts", import.meta.url).pathname);
 
 function fixture() {
@@ -25,16 +26,21 @@ function fixture() {
   const other = random(32), later = random(32);
   const peer = signing_key => ({ signing_key, public_key: random(32), name: "Example" });
   const clients = [peer(sender), peer(other)];
-  const create = (parts = 0) => {
+  const create = (parts = 0, binding = hub) => {
     const header = { id: random(), ephemeral: random(32), sender, parts, body: "AAAA",
       keys: clients.map(c => [c.public_key, "A".repeat(64)]) };
-    const signature = sign(null, Buffer.from(sharedProof(hub, header)), privateKey).toString("hex");
+    const signature = sign(null, Buffer.from(sharedProof(binding, header)), privateKey).toString("hex");
     return { ...header, signature };
   };
   let inbox = new Inbox(vault, hub), changes = 0;
   const run = (type, fields = {}, as = sender) =>
     inbox.handle({ type, request_id: "r1", ...fields }, as, clients, () => changes++);
-  return { clients, other, later: peer(later), create, run, store, changes: () => changes,
+  const game = (action, as = sender) =>
+    new Games(vault, hub).handle({ type: "game", request_id: "g1", action }, as, clients, () => changes++);
+  const save = (slot, previous = null) => ({
+    kind: "save", slot, previous, message: create(0, gameScope(hub, slot, previous)),
+  });
+  return { game, save, sender, clients, other, later: peer(later), create, run, store, changes: () => changes,
     restart: () => { inbox = new Inbox(vault, hub); } };
 }
 
@@ -76,4 +82,76 @@ test("publication is atomic and limited to original, still paired clients", asyn
   assert.equal(changes(), 2);
   assert.deepEqual([...store.keys()], ["inbox-list"]);
   assert.deepEqual((await run("list_shared")).messages, []);
+});
+
+test("a game checkpoint is bound to its sender, audience, game and previous revision, outside the inbox", async () => {
+  const { game, save, run, create, clients, other, sender, later, store } = fixture();
+  const a = save("boxes");
+  assert.ok((await game(a, other)).error);
+  assert.ok((await game({ ...a, message: create() })).error);
+  assert.ok((await game({ ...a, slot: "rush" })).error);
+  assert.ok((await run("post_shared", { message: a.message })).error);
+  const first = await game(a);
+  assert.equal(first.error, null);
+  const get = { kind: "get", slot: "boxes", id: a.message.id, sender };
+  assert.equal((await game(get, other)).message.signature, a.message.signature);
+  assert.ok((await game(a)).error);
+  const b = save("boxes", get.id);
+  clients.push(later);
+  assert.ok((await game(b)).error);
+  assert.equal((await game(get, later.signing_key)).message, null);
+  assert.equal((await game(save("boxes", get.id))).error, null);
+  assert.ok((await game(get)).error);
+  assert.equal((await game(save("rush"))).saves.length, 2);
+  assert.equal((await run("list_shared")).messages.length, 0);
+  assert.equal(store.size, 3);
+  clients.shift();
+  assert.ok((await game(get)).error);
+  assert.deepEqual((await game({ kind: "list" }, other)).saves, []);
+  assert.equal(store.size, 1);
+});
+
+test("the persisted table admits two seats and only commits a fresh legal move on the correct turn", async () => {
+  const { game, clients, sender, other, later } = fixture();
+  clients.push(later);
+  const open = { kind: "create", cols: 2, rows: 1, first: 2 };
+  for (const bad of [{ cols: 13 }, { rows: -1 }, { first: "2" }]) assert.ok((await game({ ...open, ...bad })).error);
+  const { table } = await game(open);
+  const join = { kind: "join", revision: table.revision };
+  assert.ok((await game(open)).error);
+  assert.ok((await game(join)).error);
+  assert.ok((await game({ ...join, kind: "move", edge: 0 }, other)).error);
+  let current = (await game(join, other)).table;
+  assert.ok((await game({ ...join, revision: current.revision }, later.signing_key)).error);
+  assert.ok((await game({ kind: "leave", revision: current.revision }, later.signing_key)).error);
+  const order = [0, 1, 2, 4, 5, 6, 3];
+  for (const [i, edge] of order.entries()) {
+    const actor = i % 2 ? sender : other;
+    const move = { kind: "move", edge, revision: current.revision };
+    assert.ok((await game(move, i % 2 ? other : sender)).error);
+    assert.ok((await game({ ...move, edge: i ? 0 : -1 }, actor)).error);
+    const result = await game(move, actor);
+    assert.equal(result.error, null);
+    current = result.table;
+    assert.deepEqual(current.moves, order.slice(0, i + 1));
+    assert.ok((await game(move, actor)).error);
+  }
+  assert.equal((await game({ kind: "leave", revision: current.revision }, other)).table, null);
+});
+
+test("captures keep the turn, and expired or revoked seats free the table", async () => {
+  const { game, clients, sender, other, store } = fixture();
+  const create = { kind: "create", cols: 2, rows: 2, first: 1 };
+  const { revision } = (await game(create)).table;
+  let table = (await game({ kind: "join", revision }, other)).table;
+  for (const [edge, actor] of [[0, sender], [2, other], [3, sender], [5, other], [6, other]]) {
+    const result = await game({ kind: "move", revision: table.revision, edge }, actor);
+    assert.equal(result.error, null);
+    table = result.table;
+  }
+  clients.pop();
+  assert.equal((await game({ kind: "list" })).table, null);
+  assert.equal((await game(create)).error, null);
+  store.get("games-index").expires = Date.now() - 1;
+  assert.equal((await game({ kind: "list" })).table, null);
 });

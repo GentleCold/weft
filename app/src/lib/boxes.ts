@@ -1,10 +1,14 @@
-export const sizes = [3, 4, 5] as const;
+export const limit = 12;
+export const validCount = (n: number) => Number.isInteger(n) && n >= 1 && n <= limit;
 export const opponents = ["easy", "normal", "expert", "local"] as const;
 export type Player = 1 | 2;
-export type Rules = { size: typeof sizes[number]; opponent: typeof opponents[number]; first: Player };
+// A square uses its side length, a rectangle uses [columns, rows].
+export type Rules = { size: number | [number, number]; opponent: typeof opponents[number]; first: Player };
 export type Edge = { id: number; x: number; y: number; vertical: boolean; cells: number[] };
 export type Board = {
   rules: Rules;
+  cols: number;
+  rows: number;
   edges: Edge[];
   lines: number[];
   owners: number[];
@@ -16,26 +20,30 @@ export type Board = {
 
 export function board(rules: Rules = { size: 4, opponent: "normal", first: 1 }): Board {
   // Interleave rows of horizontal and vertical edges, in keyboard reading order.
-  const n = rules.size;
+  const { size } = rules;
+  const [cols, rows] = Array.isArray(size) ? size : [size, size];
+  if ((Array.isArray(size) && size.length !== 2) || !validCount(cols) || !validCount(rows)) {
+    throw new Error("Invalid dimensions");
+  }
   const edges: Edge[] = [];
-  for (let y = 0; y <= n; y++) {
-    for (let x = 0; x < n; x++) {
+  for (let y = 0; y <= rows; y++) {
+    for (let x = 0; x < cols; x++) {
       const cells = [];
-      if (y) cells.push((y - 1) * n + x);
-      if (y < n) cells.push(y * n + x);
+      if (y) cells.push((y - 1) * cols + x);
+      if (y < rows) cells.push(y * cols + x);
       edges.push({ id: edges.length, x, y, vertical: false, cells });
     }
-    if (y === n) break;
-    for (let x = 0; x <= n; x++) {
+    if (y === rows) break;
+    for (let x = 0; x <= cols; x++) {
       const cells = [];
-      if (x) cells.push(y * n + x - 1);
-      if (x < n) cells.push(y * n + x);
+      if (x) cells.push(y * cols + x - 1);
+      if (x < cols) cells.push(y * cols + x);
       edges.push({ id: edges.length, x, y, vertical: true, cells });
     }
   }
   return {
-    rules, edges, lines: Array(edges.length).fill(0), owners: Array(n * n).fill(0),
-    sides: Array(n * n).fill(0), moves: [], turn: rules.first, gain: 0,
+    rules, cols, rows, edges, lines: Array(edges.length).fill(0), owners: Array(cols * rows).fill(0),
+    sides: Array(cols * rows).fill(0), moves: [], turn: rules.first, gain: 0,
   };
 }
 
@@ -68,10 +76,10 @@ export function readSelection(raw: string | null) {
 
 export function resumeBoard(raw: string | null) {
   if (raw === null) return board();
-  if (raw.length > 1024) throw new Error("Invalid board");
+  if (raw.length > 2048) throw new Error("Invalid board");
   const data = JSON.parse(raw);
   const { rules, moves } = data;
-  if (Object.keys(data).length !== 2 || !sizes.includes(rules?.size) || Object.keys(rules).length !== 3 ||
+  if (Object.keys(data).length !== 2 || !rules || Object.keys(rules).length !== 3 ||
       !opponents.includes(rules.opponent) ||
       ![1, 2].includes(rules.first) || !Array.isArray(moves)) throw new Error("Invalid board");
   let b = board({ size: rules.size, first: rules.first, opponent: rules.opponent });
@@ -114,18 +122,28 @@ function endgame(free: Edge[], cells: number) {
   return free[best];
 }
 
-// When every move gives something away, estimate the full chain an opponent can collect.
-function gift(b: Board, edge: Edge, free: Edge[]) {
-  const sides = b.sides.slice();
-  const taken = new Set<number>();
-  let count = 0;
-  let next: Edge | undefined = edge;
-  while (next) {
-    taken.add(next.id);
-    for (const cell of next.cells) if (++sides[cell] === 4) count++;
-    next = free.find(e => !taken.has(e.id) && e.cells.some(c => sides[c] === 3));
-  }
-  return count;
+// Only visit edges touching a newly three-sided cell. Scanning the whole lattice
+// at each link makes long chains expensive on a large board.
+function shortestChain(b: Board, free: Edge[]) {
+  const links = b.owners.map(() => [] as Edge[]);
+  for (const edge of free) for (const c of edge.cells) links[c].push(edge);
+  const losses = free.map(edge => {
+    const sides = b.sides.slice(), used = b.lines.slice();
+    const pending = [edge];
+    let count = 0;
+    while (pending.length) {
+      const line = pending.pop()!;
+      if (used[line.id]) continue;
+      used[line.id] = 1;
+      for (const cell of line.cells) {
+        if (++sides[cell] === 4) count++;
+        else if (sides[cell] === 3) pending.push(links[cell].find(e => !used[e.id])!);
+      }
+    }
+    return count;
+  });
+  const least = Math.min(...losses);
+  return free.filter((_, i) => losses[i] === least);
 }
 
 export function suggest(b: Board, level = b.rules.opponent) {
@@ -143,9 +161,7 @@ export function suggest(b: Board, level = b.rules.opponent) {
     const quiet = free.filter(safe);
     if (quiet.length) return pick(quiet);
     if (level !== "expert") return pick(free);
-    const losses = free.map(e => gift(b, e, free));
-    const least = Math.min(...losses);
-    return pick(free.filter((_, i) => losses[i] === least));
+    return pick(shortestChain(b, free));
   }
   const edge = choose();
   const reason = gain(edge) ? "capture" : safe(edge) ? "safe" : exact ? "endgame" : "chain";

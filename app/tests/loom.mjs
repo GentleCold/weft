@@ -11,7 +11,7 @@ const imports = registerHooks({
 });
 const {
   apply, bonds, chargeRange, command, core, empowered, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs,
-  daySeed, readShelf, relics, REDRAW, Rush, SELECT, skills, unlocks, weapons,
+  daySeed, readShelf, relics, REDRAW, Rush, SELECT, skills, unlocks, validateReplays, weapons,
 } = await import("../src/lib/loom.ts");
 const { pattern } = await import("../src/lib/knots.ts");
 const { pilot } = await import("../src/lib/pilot.ts");
@@ -504,6 +504,8 @@ test("the automatic pilot takes ordinary inputs across gates, with bounded, repl
   for (const letter of round.moves) assert(apply(copy, letter.charCodeAt(0) - 48));
   assert.deepEqual(copy, g);
   for (const fields of [
+    { extra: true }, { route: { ...gate.route, extra: true } },
+    { hp: 8, build: { ...gate.build, borrow: 1 } }, { points: Number.MAX_SAFE_INTEGER },
     { tick: -1 }, { hp: 100 }, { build: { needle: 100 } }, { build: { ...gate.build, fake: 1 } },
     { recent: [] }, { route: { ...gate.route, realm: "other" } }, { spools: gate.act + 1 },
   ]) assert.throws(() => readShelf(save({ ...gate, ...fields })));
@@ -544,6 +546,8 @@ test("enrage gives time to rally, attrition ends stalemates and oversized saves 
   const data = { ...readShelf(null), pieces: [piece] };
   assert.deepEqual(readShelf(JSON.stringify(data)).pieces[0], piece);
   for (const invalid of [
+    { extra: "unknown" }, { pieces: [{ ...piece, extra: "unknown" }] },
+    { round: { seed: 1, moves: "", extra: "unknown" } },
     { pieces: Array(KEEP + 1).fill(piece) }, { pieces: [{ ...piece, yarns: [] }] },
     { pieces: [{ ...piece, picks: [101] }] }, { pieces: [{ ...piece, yarns: [7] }] },
     { round: { seed: 1, moves: "a".repeat(30000) } }, { round: { seed: -1, moves: "" } },
@@ -564,11 +568,17 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   });
   t.after(() => hooks.deregister());
   const { createRoot } = await import("solid-js");
-  const { createLoom } = await import("../src/state/loom.ts");
+  const { createLoom, interruptedRush } = await import("../src/state/loom.ts");
   let clock = 1000, draw, dispose, frame;
   const storage = new Map();
   const progress = "weft.tide", layout = "weft.loom.layout";
   let writes = 0, paints = 0;
+  let hold = false, commit;
+  t.mock.method(navigator.locks, "request", async (key, action) => {
+    assert.equal(key, progress);
+    if (hold) commit = action;
+    else action();
+  });
   t.mock.method(performance, "now", () => clock);
   // Keep the movement assertions independent of portals, current and ice.
   t.mock.method(Math, "random", () => 1 / 0x100000000);
@@ -577,6 +587,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   globalThis.window = { setTimeout };
   globalThis.localStorage = {
     getItem: key => storage.get(key) ?? null,
+    removeItem: key => storage.delete(key),
     setItem: (key, value) => {
       if (key === progress) writes++;
       storage.set(key, value);
@@ -643,6 +654,11 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(storage.get(progress), damaged);
   await new Promise(resolve => setTimeout(resolve, 10));
   assert(invalid.failed() && !invalid.layoutFailed());
+  assert(await invalid.prepareClose());
+  invalid.start();
+  draw(clock += 100);
+  assert.equal(await invalid.prepareClose(), false);
+  assert.equal(storage.get(progress), damaged);
   dispose();
   const floating = open();
   assert(!floating.docked());
@@ -680,6 +696,11 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert(frame.done && daily.saved().daily.points === frame.points);
   const after = writes;
   const best = daily.saved().daily;
+  await validateReplays(readShelf(storage.get(progress)));
+  for (const invalid of [{ moves: "" }, { moves: best.moves + "!" }, { points: best.points + 1 }]) {
+    await assert.rejects(validateReplays({ ...daily.saved(), daily: { ...best, ...invalid } }));
+  }
+  await assert.rejects(validateReplays({ ...daily.saved(), round: best }));
   daily.watch(best);
   await Promise.resolve();
   daily.faster();
@@ -702,6 +723,103 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(daily.daily(), undefined);
   assert.equal(writes, after);
   dispose();
+
+  // Another window can adopt a checkpoint before a pending write obtains the lock.
+  storage.clear();
+  hold = true;
+  const waiting = open();
+  waiting.start();
+  draw(clock += 100);
+  waiting.pause();
+  const incoming = JSON.stringify({ ...readShelf(null), sound: true });
+  storage.set(progress, incoming);
+  commit();
+  await Promise.resolve();
+  assert(waiting.conflict() && waiting.unsaved());
+  assert.equal(await waiting.prepareClose(), false);
+  assert.equal(storage.get(progress), incoming);
+  dispose();
+  const discarded = open();
+  discarded.start();
+  draw(clock += 100);
+  assert.equal(await discarded.prepareClose(), false);
+  discarded.discard();
+  dispose();
+  commit();
+  assert.equal(storage.get(progress), incoming);
+  assert(!storage.has("weft.interruptedRush"));
+  const closing = open();
+  closing.start();
+  draw(clock += 100);
+  dispose();
+  storage.delete(progress);
+  commit();
+  assert.equal(storage.has(progress), false);
+  hold = false;
+  const stale = open();
+  assert(!stale.saved().round);
+  dispose();
+  storage.clear();
+  hold = true;
+  const existing = open(), disposeExisting = dispose;
+  const interrupted = open();
+  interrupted.start();
+  draw(clock += 140);
+  interrupted.pagehide();
+  dispose();
+  assert(!storage.has(progress));
+  const journal = storage.get("weft.interruptedRush");
+  existing.start();
+  draw(clock += 230);
+  existing.pause();
+  commit();
+  await Promise.resolve();
+  assert(existing.conflict());
+  disposeExisting();
+  assert(!storage.has(progress));
+  assert.equal(storage.get("weft.interruptedRush"), journal);
+  hold = false;
+  const resumed = open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert(resumed.saved().round.moves.length > 0);
+  assert.equal(readShelf(storage.get(progress)).round.moves, resumed.saved().round.moves);
+  assert(!storage.has("weft.interruptedRush"));
+  dispose();
+  const base = storage.get(progress);
+  // A second window can consume a recovery and then explicitly restore the original base.
+  const alternate = JSON.stringify({ ...readShelf(base), sound: !readShelf(base).sound });
+  storage.set("weft.interruptedRush", JSON.stringify({ base, raw: alternate }));
+  hold = true;
+  const superseded = open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  storage.delete("weft.interruptedRush");
+  commit();
+  await Promise.resolve();
+  assert(superseded.conflict());
+  dispose();
+  assert.equal(storage.get(progress), base);
+  assert(!storage.has("weft.interruptedRush"));
+  hold = false;
+  assert.equal(interruptedRush(base, JSON.stringify({ base, raw: base })), undefined);
+  for (const entry of ["", "broken", JSON.stringify({ base, raw: base, version: 2 })]) {
+    storage.set("weft.interruptedRush", entry);
+    const unknown = open();
+    assert(unknown.badRecovery() && unknown.conflict());
+    unknown.pagehide();
+    dispose();
+    assert.equal(storage.get("weft.interruptedRush"), entry);
+    assert.equal(storage.get(progress), base);
+  }
+  storage.set("weft.interruptedRush", JSON.stringify({ base, raw: damaged }));
+  const broken = open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert(broken.badRecovery() && broken.conflict());
+  assert.equal(storage.get(progress), base);
+  let reopened = false;
+  broken.reload(() => { reopened = true; });
+  assert(reopened && !storage.has("weft.interruptedRush"));
+  dispose();
+  assert.equal(storage.get(progress), base);
 });
 
 function square(time = 0) {
@@ -848,6 +966,10 @@ test("daily and personal tapes are validated separately from the active run", ()
   const tape = { day, seed: daySeed(day), points: 42, moves: "A" };
   const shelf = { ...readShelf(null), best: tape, daily: tape, record: 42 };
   assert.deepEqual(readShelf(JSON.stringify(shelf)).daily, tape);
+  const missing = JSON.stringify({ ...shelf, best: undefined });
+  assert.throws(() => readShelf(missing));
+  assert.equal(readShelf(missing, true).record, 42);
+  assert.throws(() => readShelf(JSON.stringify({ ...shelf, daily: { ...tape, points: 43 } })));
   for (const fields of [{ day: day + 1 }, { seed: 0 }, { gate: {} }, { points: -1 }]) {
     assert.throws(() => readShelf(JSON.stringify({ ...shelf, daily: { ...tape, ...fields } })));
   }

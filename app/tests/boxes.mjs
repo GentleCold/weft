@@ -1,25 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { board, opponents, play, readSelection, resumeBoard, sizes, suggest, undo } from "../src/lib/boxes.ts";
+import { board, opponents, play, readSelection, resumeBoard, limit, suggest, undo } from "../src/lib/boxes.ts";
 
+const sizes = [1, 2, 3, 4, 5, 12, [1, 12], [12, 1], [4, 7], [11, 6]];
 const small = { size: 3, first: 1, opponent: "local" };
 const double = [0, 1, 3, 5, 7, 8, 4];
 
 test("the lattice has one edge per adjacent pair and four distinct sides per cell", () => {
-  for (const size of sizes) {
-    const b = board({ ...small, size });
-    assert.equal(b.edges.length, 2 * size * (size + 1));
+  for (let w = 1; w <= limit; w++) for (let h = 1; h <= limit; h++) {
+    const b = board({ ...small, size: [w, h] });
+    assert.equal(b.edges.length, 2 * w * h + w + h);
     const keys = new Set();
     for (const { x, y, vertical, cells, id } of b.edges) {
       assert.equal(keys.size, id);
-      assert.ok(x >= 0 && x < size + Number(vertical));
-      assert.ok(y >= 0 && y < size + Number(!vertical));
+      assert.ok(x >= 0 && x < w + Number(vertical));
+      assert.ok(y >= 0 && y < h + Number(!vertical));
       keys.add([x, y, vertical].join());
-      assert.equal(cells.length, [0, size].includes(vertical ? x : y) ? 1 : 2);
+      assert.equal(cells.length, [0, vertical ? w : h].includes(vertical ? x : y) ? 1 : 2);
     }
     assert.equal(keys.size, b.edges.length);
-    for (let i = 0; i < size ** 2; i++) assert.equal(b.edges.filter(e => e.cells.includes(i)).length, 4);
+    for (let i = 0; i < w * h; i++) assert.equal(b.edges.filter(e => e.cells.includes(i)).length, 4);
   }
 });
 
@@ -76,6 +77,9 @@ test("resume replays a drawn game and rejects malformed or impossible saves", ()
   for (const rules of [null, {}, { ...small, size: 50 }, { ...small, opponent: "bad" }, { ...small, first: 0 }]) {
     assert.throws(() => resumeBoard(JSON.stringify({ rules, moves: [] })));
   }
+  for (const size of [null, "3", [], [1], [3, 2, 1], [3.1, 1], [0, 5], [1, limit + 1], [2, "2"]]) {
+    assert.throws(() => resumeBoard(JSON.stringify({ rules: { ...small, size }, moves: [] })));
+  }
   for (const bad of [moves, [1, 1], null, [2, -1], "0", [false], [1, 24]]) {
     assert.throws(() => resumeBoard(JSON.stringify({ rules: small, moves: bad })));
   }
@@ -99,6 +103,7 @@ test("all levels play complete games and conserve scores through capture chains"
       assert.equal(next.turn === b.turn, next.gain > 0);
       b = next;
     }
+    assert.deepEqual(resumeBoard(JSON.stringify({ rules: b.rules, moves: b.moves })), b);
     assert.ok(b.sides.every(v => v === 4));
     assert.equal(suggest(b), undefined);
   }

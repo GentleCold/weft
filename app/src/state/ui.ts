@@ -553,9 +553,13 @@ export function changeMode(mode: WorkMode) {
 export function revealSession(id: string): void {
   // A notification opens the conversation even when a narrow pane was
   // displaying a wake editor. Keep its draft.
-  closeThreadPanel(id);
-  setZoomed(null);
-  select(id);
+  const reveal = () => {
+    closeThreadPanel(id);
+    setZoomed(null);
+    select(id);
+  };
+  if (untrack(dialog)?.kind === "loom") setDialog(null, reveal);
+  else reveal();
 }
 
 function same(a: Viewing, b: Viewing): boolean {
@@ -861,13 +865,35 @@ export type Dialog =
   | { kind: "search"; sessionId?: string }
   | null;
 
-export const [dialog, setDialog] = createSignal<Dialog>(null);
+const [dialog, changeDialog] = createSignal<Dialog>(null);
+const [closingGame, setClosingGame] = createSignal(false);
+export { dialog, closingGame };
+
+// A sidebar action or notification can replace the game without using its close button.
+let leaveGame: (() => Promise<boolean>) | undefined;
+export function beforeGameClose(check: () => Promise<boolean>) {
+  leaveGame = check;
+  return () => { if (leaveGame === check) leaveGame = undefined; };
+}
+
+export function setDialog(next: Dialog | ((current: Dialog) => Dialog), after?: () => void) {
+  const open = untrack(dialog), check = leaveGame;
+  const commit = () => { changeDialog(next); after?.(); };
+  if (!check || open?.kind !== "loom" || typeof next === "function") return commit();
+  if (untrack(closingGame)) return Promise.resolve(false);
+  setClosingGame(true);
+  return check().then(accepted => {
+    if (!accepted || check !== leaveGame || open !== dialog()) return false;
+    commit();
+    return true;
+  }).finally(() => setClosingGame(false));
+}
 
 /** Snapshot the run id when the dialog opens. A second device may move
  *  the thread before this one submits its changes. */
 export function switchRun(thread: Session, model?: string) {
   const project = projectOf(thread);
-  if (project) setDialog({ kind: "session", project, model, thread: { ...thread } });
+  if (project) return setDialog({ kind: "session", project, model, thread: { ...thread } });
 }
 
 /** A message the user asked to be taken to. The pane of its session
