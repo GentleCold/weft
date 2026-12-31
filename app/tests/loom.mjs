@@ -786,6 +786,20 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert(!storage.has("weft.interruptedRush"));
   dispose();
   const base = storage.get(progress);
+  // A second window can consume a recovery and then explicitly restore the original base.
+  const alternate = JSON.stringify({ ...readShelf(base), sound: !readShelf(base).sound });
+  storage.set("weft.interruptedRush", JSON.stringify({ base, raw: alternate }));
+  hold = true;
+  const superseded = open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  storage.delete("weft.interruptedRush");
+  commit();
+  await Promise.resolve();
+  assert(superseded.conflict());
+  dispose();
+  assert.equal(storage.get(progress), base);
+  assert(!storage.has("weft.interruptedRush"));
+  hold = false;
   assert.equal(interruptedRush(base, JSON.stringify({ base, raw: base })), undefined);
   for (const entry of ["", "broken", JSON.stringify({ base, raw: base, version: 2 })]) {
     storage.set("weft.interruptedRush", entry);

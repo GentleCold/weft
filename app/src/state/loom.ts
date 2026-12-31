@@ -59,7 +59,12 @@ export function createLoom(
     pending = recovery ?? undefined;
     if (pending) shelf = readShelf(pending);
   } catch { damaged = true; shelf = readShelf(null); }
-  let staged = pending;
+  let staged = pending, recovering = !!pending;
+  function journalConflict(other: string | null | undefined, raw: string, latest: string | null) {
+    // Another window can consume the journal and then explicitly restore its old base.
+    if (recovering && latest !== raw && other !== staged) return true;
+    return other !== undefined && other !== staged && other !== raw;
+  }
   // Both games share the window. Changing its layout must not write either game's progress.
   const layout = profileKey("weft.loom.layout");
   const readLayout = () => {
@@ -133,7 +138,7 @@ export function createLoom(
       if (!currentProfile() || leavePending()) return reject();
       const latest = localStorage.getItem(key);
       const entry = rushJournal(), other = interruptedRush(latest, entry);
-      if (latest !== stored && latest !== raw || other !== undefined && other !== staged && other !== raw) {
+      if (latest !== stored && latest !== raw || journalConflict(other, raw, latest)) {
         readShelf(latest);
         if (!disposed) setConflict(true);
         return;
@@ -141,6 +146,7 @@ export function createLoom(
       localStorage.setItem(key, raw);
       stored = raw;
       pending = undefined;
+      recovering = false;
       if (!disposed) {
         setUnsaved(false);
         setFailed(false);
@@ -165,11 +171,11 @@ export function createLoom(
     store(JSON.stringify(shelf));
   }
   function stage() {
-    if (!pending || damaged) return;
+    if (!pending || pending === staged || damaged) return;
     try {
       if (currentProfile() && !leavePending() && localStorage.getItem(key) === stored) {
         const other = interruptedRush(stored);
-        if (other !== undefined && other !== staged && other !== pending) {
+        if (journalConflict(other, pending, stored)) {
           if (!disposed) setConflict(true);
           return;
         }
