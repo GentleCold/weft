@@ -346,10 +346,12 @@ function GameWindow(props: {
     if (closing) return false;
     closing = true;
     try {
-      const [saved] = await Promise.all([game.prepareClose(), match.settled()]);
-      if (!root.isConnected || asking() || playing()) return false;
+      const ready = game.prepareClose(), rush = game.settled(), board = match.settled();
+      const unchanged = () => root.isConnected && !playing() && rush === game.settled() && board === match.settled();
+      const [saved] = await Promise.all([ready, board]);
+      if (!unchanged() || asking()) return false;
       if (saved && !match.unsaved()) return true;
-      if (!await confirm(label.unsavedClose, label.discard)) return false;
+      if (!await confirm(label.unsavedClose, label.discard) || !unchanged()) return false;
       game.discard();
       return true;
     } finally { closing = false; }

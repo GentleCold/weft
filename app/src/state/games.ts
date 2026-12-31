@@ -7,7 +7,7 @@ import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSave, GameSlot } from "../proto";
 import { approvals, gameRequest, gameRevision, hub, sharingHub } from "./hub";
-import { interruptedRush } from "./loom";
+import { interruptedRush, retireJournal, rushJournal } from "./loom";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
 class RevisionChanged extends Error {}
@@ -57,14 +57,15 @@ export function createGameSync() {
 
   function snapshot(slot: GameSlot) {
     const raw = localStorage.getItem(storageKey(slot)), dock = localStorage.getItem(layout());
+    const journal = slot === "rush" ? rushJournal() : null;
     if (slot === "boxes") resumeBoard(raw);
     else {
-      const interrupted = interruptedRush(raw) !== undefined;
+      const interrupted = interruptedRush(raw, journal) !== undefined;
       setRecovery(interrupted);
       if (interrupted) throw new Error("Pending recovery");
     }
     if (!validLayout(dock)) throw new Error("Invalid layout");
-    return { raw, dock };
+    return { raw, dock, journal };
   }
 
   async function request(action: GameAction) {
@@ -226,17 +227,21 @@ export function createGameSync() {
             !available(state()) || now.raw !== before.raw || now.dock !== before.dock) {
           throw new Error("Game changed");
         }
-        const selection = profileKey("weft.game");
-        readSelection(localStorage.getItem(selection));
+        const selection = profileKey("weft.game"), selected = localStorage.getItem(selection);
+        readSelection(selected);
         localStorage.setItem(key, data.raw);
         try {
           localStorage.setItem(layout(), data.dock);
           localStorage.setItem(selection, slot);
+          // An old journal must not be revived by restoring its original base.
+          retireJournal(now.journal);
         } catch (error) {
           if (before.raw === null) localStorage.removeItem(key);
           else localStorage.setItem(key, before.raw);
           if (before.dock === null) localStorage.removeItem(layout());
           else localStorage.setItem(layout(), before.dock);
+          if (selected === null) localStorage.removeItem(selection);
+          else localStorage.setItem(selection, selected);
           throw error;
         }
         schedule();

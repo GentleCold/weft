@@ -8,11 +8,15 @@ import { pilot } from "../lib/pilot";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
 const journal = () => profileKey("weft.interruptedRush");
+export const rushJournal = () => localStorage.getItem(journal());
+export function retireJournal(entry: string | null) {
+  if (entry !== null && rushJournal() === entry) localStorage.removeItem(journal());
+}
 
 // A closing document cannot await the profile lock. A checkpoint supersedes
 // only the save it was based on, including when another window is still open.
 // Undefined means there is nothing to apply. Null reserves an unreadable record for explicit recovery.
-export function interruptedRush(base: string | null, entry = localStorage.getItem(journal())) {
+export function interruptedRush(base: string | null, entry = rushJournal()) {
   if (entry === null) return;
   try {
     const recovery = JSON.parse(entry);
@@ -35,7 +39,7 @@ export function createLoom(
     const raw = localStorage.getItem(key);
     stored = raw;
     shelf = readShelf(raw);
-    initialJournal = localStorage.getItem(journal());
+    initialJournal = rushJournal();
     const recovery = interruptedRush(raw, initialJournal);
     malformed = recovery === null;
     pending = recovery ?? undefined;
@@ -123,7 +127,7 @@ export function createLoom(
       if (raw !== pending) return;
       if (!currentProfile() || leavePending()) return reject();
       const latest = localStorage.getItem(key);
-      const other = interruptedRush(latest);
+      const entry = rushJournal(), other = interruptedRush(latest, entry);
       if (latest !== stored && latest !== raw || other !== undefined && other !== staged && other !== raw) {
         readShelf(latest);
         if (!disposed) setConflict(true);
@@ -137,7 +141,7 @@ export function createLoom(
         setFailed(false);
       }
       if (checkpoint) queueMicrotask(() => checkpoint(raw));
-      if (other && interruptedRush(latest) === other) localStorage.removeItem(journal());
+      retireJournal(entry);
       staged = undefined;
     };
     try {
@@ -340,9 +344,8 @@ export function createLoom(
   }
   function reload(reopen: () => void) {
     try {
-      if (badRecovery() && currentProfile() && !leavePending() && localStorage.getItem(key) === stored &&
-          localStorage.getItem(journal()) === initialJournal) {
-        localStorage.removeItem(journal());
+      if (badRecovery() && currentProfile() && !leavePending() && localStorage.getItem(key) === stored) {
+        retireJournal(initialJournal);
         checkpoint?.();
       }
       reopen();
@@ -391,6 +394,7 @@ export function createLoom(
   return {
     saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, prepareClose, start,
     revision: () => stored,
+    settled: () => writing,
     badRecovery, reload,
     discard() { pending = undefined; },
     automatic, toggle, manual, picked, daily, watch, replay, fast,
