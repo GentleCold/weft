@@ -145,6 +145,8 @@ export function createGameSync() {
     } catch {
       setUnsaved(true);
       setListFailed(true);
+      // A checkpoint may have arrived and its debounce expired during the failed request.
+      if (pending && scope()) schedule();
     }
     finally { flushing = false; setSaving(false); }
   }

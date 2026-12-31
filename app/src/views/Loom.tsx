@@ -214,6 +214,7 @@ function GameWindow(props: {
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
   const match = createBoxes(sync.save);
+  const visitedBoard = createMemo<boolean>((visited = false) => visited || match.active());
   const [setup, configure] = createSignal(false);
   const [album, setAlbum] = createSignal(false);
   const [book, setBook] = createSignal(false);
@@ -530,16 +531,17 @@ function GameWindow(props: {
         </Show>
       </Show>
     </>}</Show>
-    <Show when={match.active()}>
+    <Show when={visitedBoard()}>
       <Show when={!match.conflict()} fallback={
-        <div class="boxes-setup" hidden={!!page()}>
+        <div class="boxes-setup" hidden={!match.active() || !!page()}>
           <p role="alert">{t.boxes.conflict}</p>
           <button type="button" class="loom-main" onClick={() => { match.reload(); configure(false); focus(); }}>
             {t.boxes.reload}
           </button>
         </div>
       }>
-        <Boxes match={match} setup={setup()} away={!!page()} configure={v => { configure(v); focus(); }} />
+        <Boxes match={match} setup={setup()} away={!match.active() || !!page()}
+          configure={v => { configure(v); focus(); }} />
       </Show>
     </Show>
     <Show when={game.conflict() && !match.active() && !nested()}>

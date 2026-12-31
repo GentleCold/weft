@@ -8,15 +8,14 @@ export function createBoxes(saved?: () => void) {
   let current: Board, stored: string | null = null;
   let selected = false, invalidSelection = false, damaged = false;
   const [unsaved, setUnsaved] = createSignal(false);
-  function load() {
-    const raw = localStorage.getItem(key);
+  function load(raw: string | null) {
     const next = resumeBoard(raw);
     stored = raw;
     return next;
   }
   try { selected = readSelection(localStorage.getItem(selection)); }
   catch { invalidSelection = true; }
-  try { current = load(); }
+  try { current = load(localStorage.getItem(key)); }
   catch { damaged = true; current = board(); }
   const [game, update] = createSignal(current);
   const [active, select] = createSignal(selected);
@@ -25,7 +24,9 @@ export function createBoxes(saved?: () => void) {
   const [conflict, setConflict] = createSignal(false);
   function reload() {
     try {
-      current = load();
+      const raw = localStorage.getItem(key);
+      if (!unsaved() && !failed() && raw === stored) return;
+      current = load(raw);
       update(current);
       setUnsaved(false);
       setFailed(undefined);

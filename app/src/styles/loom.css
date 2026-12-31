@@ -424,7 +424,7 @@
   align-self: center;
 }
 .loom.immersive .rush-stage { max-width: 120cqh; }
-.loom:has(.boxes-play, .game-lobby, .boxes-setup) { background: var(--bar); }
+.loom:has(.boxes-play:not([hidden]), .game-lobby, .boxes-setup:not([hidden])) { background: var(--bar); }
 .loom-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container (width < 430px) {
   .loom-head { gap: 0; padding-inline: 6px; }

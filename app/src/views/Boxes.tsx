@@ -111,15 +111,20 @@ export function Boxes(props: {
   };
   let playArea!: HTMLDivElement;
   // WebKit resets scroll offsets when a board leaves the layout.
-  createEffect(() => props.away, away => {
+  createEffect(() => props.away || props.setup, away => {
     if (!away) return;
     const area = playArea, field = area.querySelector<HTMLElement>(".boxes-field")!;
-    const { scrollTop, scrollLeft } = field, top = area.scrollTop;
+    const { scrollTop, scrollLeft } = field, top = area.scrollTop, prior = untrack(b);
     area.hidden = true;
     return () => {
       area.hidden = false;
-      area.scrollTop = top;
-      field.scrollTo(scrollLeft, scrollTop);
+      if (prior === untrack(b)) {
+        area.scrollTop = top;
+        field.scrollTo(scrollLeft, scrollTop);
+      } else {
+        area.scrollTop = 0;
+        field.scrollTo(0, 0);
+      }
     };
   });
   const rules = () => b().rules;
@@ -149,13 +154,13 @@ export function Boxes(props: {
   // Undo and rematch can disable or remove the button that owns focus.
   let returnToGrid = false;
   createEffect(b, () => {
+    setTip(undefined);
     if (!returnToGrid) return;
     returnToGrid = false;
     playArea.querySelector<HTMLButtonElement>('.boxes-edge[tabindex="0"]')?.focus();
   });
   function start(next: Rules, keyboard: boolean) {
     returnToGrid = keyboard;
-    setTip(undefined);
     match.start(next);
     props.configure(false);
   }
@@ -180,7 +185,7 @@ export function Boxes(props: {
     if (b().gain) return label.point(b().gain) + " · " + label.again;
     return label.left(left());
   }
-  return <Show when={props.setup} fallback={
+  return <>
     <div class="boxes-play" ref={playArea}>
       <div class="boxes-score">
         <For each={pair}>{p =>
@@ -195,7 +200,6 @@ export function Boxes(props: {
             const now = table();
             if (now && !blocked()) void live.act({ kind: "move", revision: now.revision, edge: id });
           } else {
-            setTip(undefined);
             match.move(b(), id);
           }
         }} />
@@ -213,7 +217,6 @@ export function Boxes(props: {
       }>
         <footer class="boxes-actions">
           <button type="button" disabled={!canUndo()} onClick={event => {
-            setTip(undefined);
             returnToGrid = !event.detail;
             match.undo();
           }}>
@@ -234,21 +237,23 @@ export function Boxes(props: {
         </footer>
       </Show>
     </div>
-  }>
-    <Setup initial={b()} replacing={!done() && canUndo()} start={start} />
-  </Show>;
+    <Show when={props.setup}>
+      <Setup initial={b()} replacing={!done() && canUndo()} start={start} />
+    </Show>
+  </>;
 }
 
 function Grid(props: {
   board: Board; blocked: boolean; hint?: number; name: (p: number) => string; move: (id: number) => void;
 }) {
   const b = () => props.board;
-  const cols = () => b().cols, rows = () => b().rows;
+  const cols = createMemo(() => b().cols), rows = createMemo(() => b().rows);
   const indices = (count: number) => Array.from({ length: count }, (_, i) => i);
   const dots = createMemo(() => indices((cols() + 1) * (rows() + 1)));
   const cells = createMemo(() => indices(cols() * rows()));
   const position = (x: number, y: number) => ({ left: x * 100 / cols() + "%", top: y * 100 / rows() + "%" });
   const [cursor, setCursor] = createSignal(0);
+  createEffect(() => [cols(), rows()], () => { setCursor(0); });
   let grid!: HTMLDivElement;
   createEffect(() => props.hint, hint => {
     if (hint === undefined) return;
