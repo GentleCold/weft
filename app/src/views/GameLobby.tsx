@@ -1,6 +1,7 @@
 import { For, onCleanup, Show } from "solid-js";
 
 import type { Board, Rules } from "../lib/boxes";
+import type { GameSlot } from "../proto";
 import type { createGameSync } from "../state/games";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
@@ -12,7 +13,7 @@ const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric"
 export type GamePage = "lobby" | "create" | "table";
 
 export function GameLobby(props: {
-  sync: ReturnType<typeof createGameSync>; initial: Board; creating: boolean; blocked: boolean;
+  sync: ReturnType<typeof createGameSync>; initial: Board; creating: boolean; blocked: (slot: GameSlot) => boolean;
   show: (page: GamePage) => void; restored: () => void;
 }) {
   const sync = props.sync;
@@ -61,15 +62,18 @@ export function GameLobby(props: {
         </h3>
         <p>{sync.online() ? label.info : label.offline}</p>
         <Show when={sync.online() && !sync.saving() && !sync.saves().length}><p>{label.empty}</p></Show>
-        <For each={sync.saves()}>{save => {
-          const game = save.slot === "boxes" ? t.boxes.title : t.loom.title;
+        <For each={sync.saves()} keyed={s => s.sender + s.slot}>{save => {
+          const game = () => save().slot === "boxes" ? t.boxes.title : t.loom.title;
           return <div class="game-save">
-            <div><strong>{game} · <bdi>{sync.name(save.sender) ?? label.device}</bdi></strong>
-              <small>{date.format(save.at)}</small>
+            <div><strong>{game()} · <bdi>{sync.name(save().sender) ?? label.device}</bdi></strong>
+              <small>{date.format(save().at)}</small>
             </div>
-            <button type="button" disabled={props.blocked || !sync.online() || sync.busy()}
-              onClick={() => void sync.restore(save, () => active && !props.creating && !props.blocked,
-                () => confirm(label.restore(game), label.resume), props.restored)}>
+            <button type="button" disabled={props.blocked(save().slot) || !sync.online() || sync.busy()}
+              onClick={() => {
+                const row = save(), title = game();
+                void sync.restore(row, () => active && !props.creating && !props.blocked(row.slot),
+                  () => confirm(label.restore(title), label.resume), props.restored);
+              }}>
               {label.resume}
             </button>
           </div>;

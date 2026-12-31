@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack } from "soli
 
 import { readSelection, resumeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
-import { apply, readShelf, Rush } from "../lib/loom";
+import { readShelf, validateReplays } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSave, GameSlot } from "../proto";
@@ -24,25 +24,17 @@ function snapshot(slot: GameSlot) {
   return { raw, dock };
 }
 
-// Check the active replay before replacing a playable local round. Yield between slices.
+function effectiveLayout(dock: string | null) {
+  if (dock !== null) return dock;
+  try { return readShelf(localStorage.getItem(storageKey("rush"))).dock ? "dock" : "float"; }
+  catch { return "dock"; }
+}
+
 async function validated(slot: GameSlot, text: string) {
   const { raw, dock } = JSON.parse(text);
-  if (typeof raw !== "string" || !validLayout(dock)) throw new Error("Invalid save");
+  if (typeof raw !== "string" || !validLayout(dock) || dock === null) throw new Error("Invalid save");
   if (slot === "boxes") resumeBoard(raw);
-  else {
-    const { round } = readShelf(raw);
-    if (round) {
-      const game = new Rush(round.seed, round.gate);
-      let start = performance.now();
-      for (const code of round.moves) {
-        if (!apply(game, code.charCodeAt(0) - 48) || game.done) throw new Error("Invalid round");
-        if (performance.now() - start >= 6) {
-          await new Promise(resolve => setTimeout(resolve, 0));
-          start = performance.now();
-        }
-      }
-    }
-  }
+  else await validateReplays(readShelf(raw));
   return { raw, dock };
 }
 
@@ -80,7 +72,7 @@ export function createGameSync() {
     if (!hubId || !secret || !usable()) throw new Error("Offline");
     const { raw, dock } = snapshot(slot);
     if (raw === null) return;
-    const text = JSON.stringify({ raw, dock });
+    const text = JSON.stringify({ raw, dock: effectiveLayout(dock) });
     const { clients } = latest;
     const previous = latest.saves.find(s => s.slot === slot && s.sender === me())?.id ?? null;
     const receipt = profileKey("weft.synced." + slot);
@@ -167,7 +159,7 @@ export function createGameSync() {
         readSelection(localStorage.getItem(selection));
         localStorage.setItem(key, data.raw);
         try {
-          if (data.dock !== null) localStorage.setItem(layout(), data.dock);
+          localStorage.setItem(layout(), data.dock);
           localStorage.setItem(selection, slot);
         } catch (error) {
           if (before.raw === null) localStorage.removeItem(key);

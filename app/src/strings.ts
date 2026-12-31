@@ -52,6 +52,8 @@ export const t = {
       "第 " + y + " 行第 " + x + " 列向" + (vertical ? "下" : "右") + "连线",
   },
   loom: {
+    conflict: "另一窗口已更新织潮。重新载入会放弃本窗口未保存的进度。",
+    reload: "载入已保存的织潮进度",
     selectionFailed: "无法保存游戏选择，重新打开时可能回到上次的游戏。",
     layoutFailed: "无法保存游戏窗口布局。",
     fullscreen: "游戏全屏", restore: "退出游戏全屏",

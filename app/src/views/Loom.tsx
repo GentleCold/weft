@@ -359,7 +359,9 @@ function GameWindow(props: {
       return () => { dialogTrail([]); };
   });
   createEffect(threadNotice, note => { if (!untrack(() => props.full) && note && note !== previous) pause(); });
-  createEffect(() => [asking(), zoomed(), nested()] as const, open => { if (open.some(Boolean)) pause(); });
+  createEffect(() => [asking(), zoomed(), nested(), game.conflict()] as const, open => {
+    if (open.some(Boolean)) pause();
+  });
   createEffect(still, () => game.draw());
   onSettled(() => {
     focus();
@@ -393,7 +395,7 @@ function GameWindow(props: {
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") { event.preventDefault(); return back(); }
-    if (match.active() || nested() || game.restoring()) return;
+    if (match.active() || nested() || game.restoring() || game.conflict()) return;
     const key = event.code;
     if (game.replay() && key !== "KeyP" && key !== "Space") return;
     if (playing() && steering.has(key)) {
@@ -436,7 +438,7 @@ function GameWindow(props: {
           viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
       </Show>
       <span class="grow" />
-      <Show when={!nested() && !match.active()}>
+      <Show when={!nested() && !match.active() && !game.conflict()}>
         <Show when={playing()}>
           <IconButton icon="pause" label={label.pause} onClick={() => { pause(); focus(); }} />
         </Show>
@@ -490,7 +492,8 @@ function GameWindow(props: {
       </Show>
       <Show when={page() === "table"} fallback={
         <GameLobby sync={sync} initial={match.game()} creating={page() === "create"} show={showPage}
-          restored={props.restored} blocked={game.restoring() || game.failed() || !!match.failed() || match.conflict()} />
+          restored={props.restored} blocked={slot => game.unsaved() || match.unsaved() ||
+            (slot === "rush" ? game.restoring() || game.failed() : !!match.failed())} />
       }>
         <Show when={sync.table() && sync.seat()} fallback={
           <div class="boxes-setup">
@@ -514,7 +517,15 @@ function GameWindow(props: {
         <Boxes match={match} setup={setup()} configure={v => { configure(v); focus(); }} />
       </Show>
     </Show>
-    <div class="loom-game" hidden={nested() || match.active()}>
+    <Show when={game.conflict() && !match.active() && !nested()}>
+      <div class="boxes-setup">
+        <p role="alert">{label.conflict}</p>
+        <button type="button" class="loom-main" disabled={match.unsaved()} onClick={props.restored}>
+          {label.reload}
+        </button>
+      </div>
+    </Show>
+    <div class="loom-game" hidden={nested() || match.active() || game.conflict()}>
       <div class="rush-stage" hidden={choices() || game.restoring()}>
         <canvas ref={canvas} class="loom-board" aria-label={label.board} onPointerDown={press} />
         <Show when={run().tick || playing()}>

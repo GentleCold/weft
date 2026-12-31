@@ -51,6 +51,8 @@ export function createLoom(
   }
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
+  const [conflict, setConflict] = createSignal(false);
+  const [unsaved, setUnsaved] = createSignal(false);
   const [playing, play] = createSignal(false);
   const [restoring, restore] = createSignal(!!shelf.round);
   const [automatic, automate] = createSignal(false);
@@ -87,23 +89,37 @@ export function createLoom(
     }
   }
   function tape(): Tape { return { seed: game.seed, moves, gate: origin, day: daily() }; }
+  let revision = 0;
   function persist() {
     const round = playback ? shelf.round : (moves || origin) && !game.done ? tape() : undefined;
     shelf = { ...shelf, round };
-    if (damaged || restoring() || !currentProfile()) return false;
-    try {
-      if (leavePending()) return false;
+    const next = ++revision;
+    setUnsaved(true);
+    const reject = () => { if (next === revision) setFailed(true); };
+    if (damaged || restoring()) return reject();
+    const commit = () => {
+      if (next !== revision) return;
+      if (!currentProfile() || leavePending()) return reject();
       const raw = JSON.stringify(shelf);
       const latest = localStorage.getItem(key);
-      if (latest !== stored && latest !== raw) return false;
+      if (latest !== stored && latest !== raw) {
+        readShelf(latest);
+        setConflict(true);
+        return;
+      }
       localStorage.setItem(key, raw);
       stored = raw;
+      setUnsaved(false);
+      setFailed(false);
       checkpoint?.();
-      return true;
-    } catch { return false; }
+    };
+    try {
+      if (navigator.locks) void navigator.locks.request(key, commit).catch(reject);
+      else commit();
+    } catch { reject(); }
   }
   function save() {
-    setFailed(!persist());
+    persist();
     publish(shelf);
   }
   function draw() { paint(game, 1); }
@@ -219,7 +235,7 @@ export function createLoom(
     paint(game, running && smooth() ? elapsed / 1000 : 1);
   }
   function start() {
-    if (running || restoring() || game.choosing) return;
+    if (running || restoring() || conflict() || game.choosing) return;
     if (game.done || !playback && !game.tick && daily() !== undefined && daily() !== today().day) {
       change(daily() === undefined ? undefined : today());
     }
@@ -278,7 +294,7 @@ export function createLoom(
     if (audio) void audio.close();
   });
   return {
-    saved, failed, playing, restoring, record, snapshot, draw, pause, start,
+    saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, start,
     automatic, toggle, manual, picked, daily, watch, replay, fast,
     faster() { speed(!fast()); },
     mode(challenge: boolean) { if (!playback) change(challenge ? today() : undefined); },

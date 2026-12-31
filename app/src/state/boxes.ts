@@ -6,7 +6,8 @@ import { currentProfile, leavePending, profileKey } from "./pairing";
 export function createBoxes(saved?: () => void) {
   const key = profileKey("weft.boxes"), selection = profileKey("weft.game");
   let current: Board, stored: string | null = null;
-  let selected = false, invalidSelection = false, damaged = false, dirty = false;
+  let selected = false, invalidSelection = false, damaged = false;
+  const [unsaved, setUnsaved] = createSignal(false);
   function load() {
     const raw = localStorage.getItem(key);
     const next = resumeBoard(raw);
@@ -26,7 +27,7 @@ export function createBoxes(saved?: () => void) {
     try {
       current = load();
       update(current);
-      dirty = false;
+      setUnsaved(false);
       setFailed(undefined);
       setConflict(false);
     } catch { setFailed("read"); }
@@ -36,7 +37,7 @@ export function createBoxes(saved?: () => void) {
     if (current === next) return;
     current = next;
     update(next);
-    dirty = true;
+    setUnsaved(true);
     persist(next);
   }
   function persist(next: Board) {
@@ -57,7 +58,7 @@ export function createBoxes(saved?: () => void) {
       localStorage.setItem(key, raw);
       stored = raw;
       saved?.();
-      dirty = false;
+      setUnsaved(false);
       setFailed(undefined);
     };
     try {
@@ -66,11 +67,11 @@ export function createBoxes(saved?: () => void) {
     } catch { setFailed("save"); }
   }
   return {
-    game, active, failed, selectionFailed, conflict, reload,
-    retry() { if (dirty) persist(current); },
+    game, active, failed, unsaved, selectionFailed, conflict, reload,
+    retry() { if (unsaved()) persist(current); },
     switchTo(boxes: boolean) {
       // Switching games must never write stale moves over a newer board from another window.
-      if (boxes && !active() && !dirty) reload();
+      if (boxes && !active() && !unsaved()) reload();
       select(boxes);
       try {
         if (!currentProfile() || leavePending()) return void setSelectionFailed(true);

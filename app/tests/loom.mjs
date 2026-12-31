@@ -11,7 +11,7 @@ const imports = registerHooks({
 });
 const {
   apply, bonds, chargeRange, command, core, empowered, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs,
-  daySeed, readShelf, relics, REDRAW, Rush, SELECT, skills, unlocks, weapons,
+  daySeed, readShelf, relics, REDRAW, Rush, SELECT, skills, unlocks, validateReplays, weapons,
 } = await import("../src/lib/loom.ts");
 const { pattern } = await import("../src/lib/knots.ts");
 const { pilot } = await import("../src/lib/pilot.ts");
@@ -569,6 +569,12 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   const storage = new Map();
   const progress = "weft.tide", layout = "weft.loom.layout";
   let writes = 0, paints = 0;
+  let hold = false, commit;
+  t.mock.method(navigator.locks, "request", async (key, action) => {
+    assert.equal(key, progress);
+    if (hold) commit = action;
+    else action();
+  });
   t.mock.method(performance, "now", () => clock);
   // Keep the movement assertions independent of portals, current and ice.
   t.mock.method(Math, "random", () => 1 / 0x100000000);
@@ -680,6 +686,11 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert(frame.done && daily.saved().daily.points === frame.points);
   const after = writes;
   const best = daily.saved().daily;
+  await validateReplays(readShelf(storage.get(progress)));
+  for (const invalid of [{ moves: "" }, { moves: best.moves + "!" }, { points: best.points + 1 }]) {
+    await assert.rejects(validateReplays({ ...daily.saved(), daily: { ...best, ...invalid } }));
+  }
+  await assert.rejects(validateReplays({ ...daily.saved(), round: best }));
   daily.watch(best);
   await Promise.resolve();
   daily.faster();
@@ -702,6 +713,28 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(daily.daily(), undefined);
   assert.equal(writes, after);
   dispose();
+
+  // Another window can adopt a checkpoint before a pending write obtains the lock.
+  storage.clear();
+  hold = true;
+  const waiting = open();
+  waiting.start();
+  draw(clock += 100);
+  waiting.pause();
+  const incoming = JSON.stringify({ ...readShelf(null), sound: true });
+  storage.set(progress, incoming);
+  commit();
+  await Promise.resolve();
+  assert(waiting.conflict() && waiting.unsaved());
+  assert.equal(storage.get(progress), incoming);
+  dispose();
+  const closing = open();
+  closing.start();
+  draw(clock += 100);
+  dispose();
+  storage.delete(progress);
+  commit();
+  assert.equal(storage.has(progress), false);
 });
 
 function square(time = 0) {

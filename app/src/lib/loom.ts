@@ -1677,3 +1677,23 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
   }
   return { pieces, record, sound, dock, round, best, daily };
 }
+
+// Receiving a save replaces the local records. Require the active tape to
+// resume and completed tapes to reproduce their scores before committing.
+export async function validateReplays({ round, daily, best }: Shelf) {
+  let start = performance.now();
+  for (const tape of [round, daily, best]) {
+    if (!tape) continue;
+    const game = new Rush(tape.seed, tape.gate);
+    for (let i = 0; i < tape.moves.length; i++) {
+      if (!apply(game, tape.moves.charCodeAt(i) - 48)) throw new Error("Invalid replay");
+      if (performance.now() - start >= 6) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        start = performance.now();
+      }
+    }
+    if (tape === round ? game.done : !game.done || !("points" in tape) || game.points !== tape.points) {
+      throw new Error("Inconsistent replay result");
+    }
+  }
+}
