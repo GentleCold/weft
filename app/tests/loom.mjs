@@ -505,6 +505,7 @@ test("the automatic pilot takes ordinary inputs across gates, with bounded, repl
   assert.deepEqual(copy, g);
   for (const fields of [
     { extra: true }, { route: { ...gate.route, extra: true } },
+    { hp: 8, build: { ...gate.build, borrow: 1 } }, { points: Number.MAX_SAFE_INTEGER },
     { tick: -1 }, { hp: 100 }, { build: { needle: 100 } }, { build: { ...gate.build, fake: 1 } },
     { recent: [] }, { route: { ...gate.route, realm: "other" } }, { spools: gate.act + 1 },
   ]) assert.throws(() => readShelf(save({ ...gate, ...fields })));

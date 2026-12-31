@@ -190,7 +190,10 @@ export function createLoom(
   async function prepareClose() {
     pause();
     await writing;
-    return !unsaved() || pending !== undefined && pending === staged;
+    if (!unsaved()) return true;
+    if (!pending || pending !== staged || conflict()) return false;
+    try { return localStorage.getItem(key) === stored && interruptedRush(stored) === pending; }
+    catch { return false; }
   }
   function save() {
     persist();

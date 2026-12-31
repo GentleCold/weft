@@ -8,7 +8,7 @@ import { bondGlyphs, loomGlyphs } from "../lib/icons";
 import {
   bonds, empowered, HZ, linked, pairs, rank, rare, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
 } from "../lib/loom";
-import { dialogTrail } from "../state/back";
+import { detail as topLayer, dialogTrail } from "../state/back";
 import { createBoxes } from "../state/boxes";
 import { createGameSync } from "../state/games";
 import { sessionOf, threadNotice } from "../state/hub";
@@ -243,6 +243,12 @@ function GameWindow(props: {
   const focus = () => root.focus({ preventScroll: true });
   const show = (art?: Artwork) => { view(art); focus(); };
   const nested = () => book() || album() || !!viewed() || setup() || !!page();
+  let depth = 0, fullDepth = 0;
+  const toggleFull = () => {
+    fullDepth = depth;
+    props.toggle();
+    focus();
+  };
   const reward = createMemo(() => done() ? woven(run().piece()) : undefined);
   const level = () => run().mastery ? label.mastery(run().mastery) : label.level(run().level);
   const challenge = () => game.daily() !== undefined;
@@ -370,13 +376,16 @@ function GameWindow(props: {
   createEffect(() => [album(), viewed(), book(), setup(), props.full, page()] as const,
     ([open, art, guide, settings, full, layer]) => {
       const trail = [];
-      if (full) trail.push(() => { props.toggle(); focus(); });
       if (layer) trail.push(() => showPage());
       if (layer && layer !== "lobby") trail.push(back);
       if (open) trail.push(() => { setAlbum(false); focus(); });
       if (art) trail.push(() => show());
       if (guide) trail.push(() => { setBook(false); focus(); });
       if (settings) trail.push(back);
+      // Escape and system Back undo full view where it was entered, including at a live table.
+      depth = trail.length;
+      fullDepth = Math.min(fullDepth, depth);
+      if (full) trail.splice(fullDepth, 0, () => { props.toggle(); focus(); });
       dialogTrail(trail);
       return () => { dialogTrail([]); };
   });
@@ -420,7 +429,7 @@ function GameWindow(props: {
   const redraw = () => { focus(); game.redraw(); };
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === "Escape") { event.preventDefault(); return back(); }
+    if (event.key === "Escape") { event.preventDefault(); return (topLayer() ?? back)(); }
     if (match.active() || nested() || game.restoring() || game.conflict()) return;
     const key = event.code;
     if (game.replay() && key !== "KeyP" && key !== "Space") return;
@@ -487,7 +496,7 @@ function GameWindow(props: {
       </Show>
       <Show when={!narrow() || props.full}>
         <IconButton icon={props.full ? "shrink" : "expand"} label={props.full ? label.restore : label.fullscreen}
-          onClick={() => { props.toggle(); focus(); }} />
+          onClick={toggleFull} />
       </Show>
       <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
     </header>

@@ -43,6 +43,7 @@ export type Bond = keyof typeof pairs;
 export const bonds = Object.keys(pairs) as Bond[];
 export type Build = Partial<Record<Skill, number>>;
 export const rank = (build: Build, skill: Skill) => build[skill] ?? 0;
+const maxHealth = (build: Build) => rank(build, "borrow") ? 1 : 8 + 2 * rank(build, "heart");
 export function empowered(build: Build, key: Skill) {
   const spec = weapon(key);
   return !!spec && !!build[key] && !!build[spec.catalyst] && rank(build, key) + rank(build, spec.catalyst) >= 3;
@@ -260,7 +261,7 @@ export class Rush {
   get boss() {
     for (let i = this.bugs.length - 1; i >= 0; i--) if (this.bugs[i].elite) return this.bugs[i];
   }
-  get max() { return this.rank("borrow") ? 1 : 8 + 2 * this.rank("heart"); }
+  get max() { return maxHealth(this.build); }
   get goal() { return 2 + Math.ceil(this.level ** 1.45 * 1.22); }
   get held() { return skills.filter(s => weapons.has(s) && this.rank(s)).length; }
   get cooldown() { return 3.2 - .48 * this.rank("dash"); }
@@ -1685,10 +1686,13 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
       !owned.every(k => skills.includes(k) && (rare(k) ? g.build[k] === 1 : [1, 2, 3].includes(rank(g.build, k)))) ||
       !g.build.needle || owned.filter(k => weapons.has(k)).length > 6 ||
       owned.reduce((sum, k) => sum + rank(g.build, k), 0) > 45 + relics.length ||
-      !g.level || !valid(g.level, 45) || typeof g.spent !== "boolean" || !valid(g.mastery) || !g.motifs ||
-      !valid(g.hp, 8 + rank(g.build, "heart") * 2) || !g.hp || !valid(g.spools, g.act) ||
+      !g.level || !valid(g.level, 45) || typeof g.spent !== "boolean" || !g.motifs ||
+      !valid(g.hp, maxHealth(g.build)) || !g.hp || !valid(g.spools, g.act) ||
       !valid(g.rerolls, 3 + g.act * 4) || !valid(g.xp, 5000) ||
-      ![g.loops, g.kills, g.captured].every(n => valid(n))) throw new Error("Invalid gate");
+      // Leave safe integer headroom for rewards earned after the checkpoint.
+      ![g.points, g.mastery, g.loops, g.kills, g.captured].every(n => valid(n, Number.MAX_SAFE_INTEGER / 2))) {
+      throw new Error("Invalid gate");
+    }
   }
   return { pieces, record, sound, dock, round, best, daily };
 }
