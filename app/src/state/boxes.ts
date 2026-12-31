@@ -29,7 +29,8 @@ export function createBoxes() {
     dirty = true;
     const save = () => {
       // Only the latest pending move matters. Compare and write under the same profile lock.
-      if (next !== current || !currentProfile() || leavePending()) return;
+      if (next !== current) return;
+      if (!currentProfile() || leavePending()) return void setFailed(true);
       const { rules, moves } = next;
       const raw = JSON.stringify({ rules, moves });
       const latest = localStorage.getItem(key);
@@ -60,7 +61,7 @@ export function createBoxes() {
       }
       select(boxes);
       try {
-        if (!currentProfile() || leavePending()) return;
+        if (!currentProfile() || leavePending()) return void setSelectionFailed(true);
         if (readSelection(localStorage.getItem(selection)) !== boxes) {
           localStorage.setItem(selection, boxes ? "boxes" : "rush");
         }

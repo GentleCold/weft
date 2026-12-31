@@ -41,7 +41,7 @@ export function createLoom(
     const next = !docked();
     setDocked(next);
     try {
-      if (!currentProfile() || leavePending()) return;
+      if (!currentProfile() || leavePending()) return void setLayoutFailed(true);
       if (readLayout() !== next) localStorage.setItem(layout, next ? "dock" : "float");
       setLayoutFailed(false);
     } catch { setLayoutFailed(true); }
