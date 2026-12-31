@@ -1,0 +1,184 @@
+.boxes-mode { color: var(--muted); padding-inline: 8px; font-size: 13px; }
+.boxes-play, .boxes-setup {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: 16px;
+  padding: 14px 16px;
+  font-size: 14px;
+  color: var(--indigo);
+  font-variant-numeric: tabular-nums;
+}
+.boxes-play { --blue: #3659a0; --orange: #ac481c; --inset: 24px; }
+.boxes-play > *, .boxes-setup > * { flex: none; }
+.boxes-play [data-player="1"] { --side: var(--blue); --tint: #e1e9f7; }
+.boxes-play [data-player="2"] { --side: var(--orange); --tint: #f9e4d5; }
+
+.boxes-score, .boxes-score > div, .boxes-actions, .boxes-actions button, .boxes-setup > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.boxes-score > div {
+  flex: 1;
+  color: var(--side);
+  padding: 8px 14px;
+  font-weight: 600;
+  border-radius: 14px;
+  border: 1px solid transparent;
+}
+.boxes-score .current { background: var(--tint); border-color: color-mix(in srgb, currentColor 24%, transparent); }
+.boxes-score strong { margin-left: auto; font-size: 24px; }
+.boxes-mark {
+  display: block;
+  width: 1em;
+  height: 1em;
+  color: var(--side);
+  border: .18em solid currentColor;
+  border-radius: 50%;
+}
+[data-player="2"] > .boxes-mark { border-radius: 20%; transform: rotate(45deg) scale(.86); }
+.boxes-status { display: grid; gap: 4px; text-align: center; }
+.boxes-status strong { font-size: 18px; }
+.boxes-status small { color: var(--muted); font-size: 13px; }
+.boxes-actions button {
+  flex: 1;
+  justify-content: center;
+  height: 44px;
+  padding-inline: 4px;
+  gap: 5px;
+  font-size: 14px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+.boxes-actions button:not(.loom-main) { border: var(--line); border-radius: 12px; background: var(--paper); }
+.boxes-actions .icon { width: 17px; height: 17px; }
+.boxes-actions button[aria-pressed="true"] { color: var(--green-t); background: var(--green-soft); }
+.boxes-setup { padding-inline: clamp(16px, 5cqw, 40px); }
+.boxes-setup p { color: var(--muted); line-height: 1.8; margin: 0 0 6px; }
+.boxes-setup > div { gap: 16px; }
+.boxes-setup .segmented { flex: 1; }
+.boxes-setup .segmented button { min-height: 38px; }
+.boxes-setup .loom-main { margin-top: 8px; }
+
+.boxes-grid {
+  position: relative;
+  align-self: center;
+  width: min(100% - 2 * var(--inset), max(200px, 100cqh - 342px), 480px);
+  aspect-ratio: 1;
+  margin: var(--inset);
+  isolation: isolate;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.boxes-cell, .boxes-dot, .boxes-edge { position: absolute; }
+.boxes-cell {
+  width: var(--cell);
+  height: var(--cell);
+  display: grid;
+  place-items: center;
+  font-size: clamp(15px, 5cqw, 23px);
+}
+.boxes-cell:not([data-player="0"]) {
+  background: repeating-linear-gradient(var(--angle, 45deg), transparent 0 4px, #ffffff52 4px 6px), var(--tint);
+}
+.boxes-cell[data-player="2"] { --angle: -45deg; }
+.boxes-dot {
+  width: 9px;
+  height: 9px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #313853;
+  pointer-events: none;
+}
+/* Taper the touch target near each dot so perpendicular edges never overlap. */
+.boxes-edge {
+  width: var(--cell);
+  height: min(48px, var(--cell) * .62);
+  transform-origin: left center;
+  transform: translateY(-50%);
+  clip-path: polygon(0 50%, 31% 0, 69% 0, 100% 50%, 69% 100%, 31% 100%);
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  color: #c9c4b9;
+}
+.boxes-edge[data-vertical="true"] { transform: translateY(-50%) rotate(90deg); }
+.boxes-edge[aria-disabled="true"] { cursor: default; }
+.boxes-edge::before, .boxes-edge::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 100%;
+  translate: 0 -50%;
+}
+.boxes-edge::before { border-top: 2px dashed currentColor; }
+.boxes-edge:not([data-player="0"])::before, .boxes-edge[data-hint="true"]::before {
+  color: var(--side, var(--green-t));
+  border-top: 5px solid;
+}
+.boxes-edge[data-last="true"]::after {
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--side);
+  background: var(--paper);
+  border-radius: 50%;
+  translate: -50% -50%;
+}
+.boxes-edge:focus-visible { outline: none; background: #e4eaf5; }
+.boxes-edge:focus-visible::after {
+  left: 24%;
+  width: 52%;
+  height: 15px;
+  translate: 0 -50%;
+  border: 2px solid var(--indigo);
+  background: transparent;
+  border-radius: 8px;
+}
+@media (hover: hover) {
+  .boxes-actions button:enabled:hover:not(.loom-main) { background: var(--tint); }
+  .boxes-edge[aria-disabled="false"]:hover::before { border-top: 5px solid var(--indigo); opacity: .65; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .boxes-edge[data-last="true"]::before { animation: boxes-line .18s ease-out; }
+  .boxes-cell .boxes-mark { animation: boxes-claim .28s ease-out; }
+  .boxes-score > div { transition: background-color .16s, border-color .16s; }
+  @keyframes boxes-line { from { scale: .1 1; } }
+  @keyframes boxes-claim { from { scale: .3; opacity: 0; } 70% { scale: 1.18; } }
+}
+@media (forced-colors: active) {
+  .boxes-dot { background: CanvasText; }
+  .boxes-score .current { border-color: Highlight; }
+  .boxes-edge[data-hint="true"]::before, .boxes-edge:focus-visible::after { border-color: Highlight; }
+}
+@container (height < 640px) or (width < 360px) {
+  .boxes-play { --inset: 20px; padding: 10px; gap: 10px; }
+  .boxes-grid { width: min(100% - 40px, max(200px, 100cqh - 300px)); }
+}
+@container (width > 480px) and (height < 560px) {
+  .boxes-play {
+    display: grid;
+    padding: 6px 12px;
+    gap: 14px;
+    grid-template-columns: minmax(210px, 1fr) minmax(226px, 1fr);
+    align-content: safe center;
+  }
+  .boxes-grid { grid-area: 1 / 1 / 4 / 2; width: min(100% - 40px, max(184px, 100cqh - 108px)); justify-self: center; }
+  .boxes-setup {
+    display: grid;
+    grid-template-columns: minmax(150px, 2fr) minmax(238px, 3fr);
+    align-content: safe center;
+    padding: 8px 16px;
+    gap: 8px 20px;
+  }
+  .boxes-setup > div { grid-column: 2; gap: 8px; }
+  .boxes-setup p { grid-area: 1 / 1 / 4 / 2; align-self: center; margin: 0; line-height: 1.6; }
+  .boxes-setup .loom-main { grid-area: 4 / 1; margin: 0; }
+}
