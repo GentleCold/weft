@@ -81,9 +81,21 @@ export function createGameSync() {
     return next;
   }
 
-  // Trust only the active round just produced by this running game. Never
-  // replay unchanged completed recordings at every automatic upgrade.
+  // Reuse the local game's time-sliced reconstruction only for the exact same saved round.
   let played: string | undefined;
+  let loading: { raw: string; ready: Promise<boolean> } | undefined;
+  function trackResume(raw: string) {
+    let finish!: (valid: boolean) => void;
+    const ready = new Promise<boolean>(resolve => { finish = resolve; });
+    loading = { raw, ready };
+    return (valid: boolean) => {
+      if (loading?.ready === ready) {
+        if (valid) played = raw;
+        loading = undefined;
+      }
+      finish(valid);
+    };
+  }
   let verified = new Set<string>();
   async function checkLocal(raw: string) {
     const { round, daily, best } = readShelf(raw);
@@ -95,8 +107,9 @@ export function createGameSync() {
       if (!verified.has(key)) return tape;
     };
     const next = changed("active", round);
+    const resumed = played === raw || loading?.raw === raw && await loading.ready;
     await validateReplays({
-      round: played === raw ? undefined : next,
+      round: resumed ? undefined : next,
       best: changed("record", best), daily: changed("record", daily),
     });
     verified = keep;
@@ -205,14 +218,12 @@ export function createGameSync() {
       // manifest before taking the local lock and reject superseded choices.
       const available = (reply?: State) =>
         reply?.saves.some(s => s.id === id && s.sender === sender && s.slot === slot);
-      if (!available(await request({ kind: "list" }))) throw new RevisionChanged();
-      const observed = gameRevision();
       const key = storageKey(slot);
-      const commit = () => {
+      const commit = (observed: number) => {
+        if (gameRevision() !== observed) return false;
         const now = snapshot(slot);
         if (disposed || !current(now.raw) || !usable() || scope() !== hubId ||
-            gameRevision() !== observed || !available(state()) ||
-            now.raw !== before.raw || now.dock !== before.dock) {
+            !available(state()) || now.raw !== before.raw || now.dock !== before.dock) {
           throw new Error("Game changed");
         }
         const selection = profileKey("weft.game");
@@ -230,12 +241,19 @@ export function createGameSync() {
         }
         schedule();
         restored();
+        return true;
       };
-      if (navigator.locks) await navigator.locks.request(key, commit);
-      else commit();
+      // A notification can concern another game. Recheck outside the lock before giving up.
+      for (let attempt = 0; attempt < 3 && !disposed; attempt++) {
+        if (!available(await request({ kind: "list" }))) throw new RevisionChanged();
+        const observed = gameRevision();
+        if (navigator.locks ? await navigator.locks.request(key, () => commit(observed)) : commit(observed)) return;
+      }
+      throw new RevisionChanged();
     });
   }
   return {
-    table, seat, name, saves, online: scope, busy, failed, saving, unsaved, recovery, refresh, save: schedule, act, restore,
+    table, seat, name, saves, online: scope, busy, failed, saving, unsaved, recovery, refresh, save: schedule,
+    trackResume, act, restore,
   };
 }

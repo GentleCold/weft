@@ -25,7 +25,7 @@ export function interruptedRush(base: string | null, entry = localStorage.getIte
 
 export function createLoom(
   paint: (r: Rush, mix: number) => void, direction: () => number | undefined, reset: () => void, smooth = () => false,
-  checkpoint?: (played?: string) => void,
+  checkpoint?: (played?: string) => void, trackResume?: (raw: string) => (valid: boolean) => void,
 ) {
   const key = profileKey("weft.tide");
   let shelf: Shelf;
@@ -348,6 +348,7 @@ export function createLoom(
       reopen();
     } catch { setFailed(true); }
   }
+  const finishResume = stored && shelf.round && !pending ? trackResume?.(stored) : undefined;
   let cursor = 0;
   function resume() {
     const deadline = performance.now() + 6;
@@ -363,6 +364,7 @@ export function createLoom(
       if (performance.now() >= deadline) { timer = window.setTimeout(resume, 0); return; }
     }
     restore(false);
+    finishResume?.(!damaged);
     if (pending && !damaged) store(pending);
     update(game);
     draw();
@@ -381,6 +383,7 @@ export function createLoom(
     clearTimeout(timer);
     cancelAnimationFrame(frame);
     disposed = true;
+    finishResume?.(false);
     if (running && !playback) persist();
     stage();
     if (audio) void audio.close();

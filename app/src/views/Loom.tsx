@@ -232,7 +232,7 @@ function GameWindow(props: {
   };
   const reset = () => { drag = aim = undefined; keys.clear(); };
   const game = createLoom(
-    (r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still(), sync.save,
+    (r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still(), sync.save, sync.trackResume,
   );
   const { saved, snapshot: run, playing, pause } = game;
   const done = () => run().done;
@@ -515,6 +515,11 @@ function GameWindow(props: {
       </Show>
       <Show when={layer === "table"} fallback={
         <GameLobby sync={sync} initial={match.game()} creating={layer === "create"} show={showPage} focus={focus}
+          reload={() => {
+            if (sync.recovery()) match.switchTo(false);
+            sync.refresh();
+            props.restored();
+          }}
           localError={!!match.failed() || game.failed() || game.conflict() || match.conflict() || game.layoutFailed()}
           pending={game.unsaved() || match.unsaved()} restored={props.restored}
           revision={slot => slot === "boxes" ? match.revision() : game.revision()}

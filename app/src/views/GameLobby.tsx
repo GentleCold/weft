@@ -15,7 +15,7 @@ export type GamePage = "lobby" | "create" | "table";
 export function GameLobby(props: {
   sync: ReturnType<typeof createGameSync>; initial: Board; creating: boolean; blocked: (slot: GameSlot) => boolean;
   localError: boolean; pending: boolean; revision: (slot: GameSlot) => string | null;
-  show: (page: GamePage) => void; focus: () => void; restored: () => void;
+  show: (page: GamePage) => void; focus: () => void; restored: () => void; reload: () => void;
 }) {
   const sync = props.sync;
   const saving = () => sync.saving() || props.pending;
@@ -68,7 +68,7 @@ export function GameLobby(props: {
         </h3>
         <Show when={stale() || sync.recovery()} fallback={<p>{sync.online() ? label.info : label.offline}</p>}>
           <p role="alert">{label.stale}
-            <button type="button" class="link" disabled={props.pending} onClick={props.restored}>{label.reload}</button>
+            <button type="button" class="link" disabled={props.pending} onClick={props.reload}>{label.reload}</button>
           </p>
         </Show>
         <Show when={sync.online() && !sync.saving() && !sync.saves().length}><p>{label.empty}</p></Show>
