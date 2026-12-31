@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.41 - 2026-12-31
+
+### Features
+
+- **games**: Sync progress and play custom boards across devices
+
 ## 0.1.40 - 2026-12-31
 
 ### Features
