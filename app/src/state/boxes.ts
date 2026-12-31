@@ -20,16 +20,16 @@ export function createBoxes() {
   const [game, update] = createSignal(current);
   const [active, select] = createSignal(selected);
   const [selectionFailed, setSelectionFailed] = createSignal(invalidSelection);
-  const [failed, setFailed] = createSignal(damaged);
+  const [failed, setFailed] = createSignal<"read" | "save" | undefined>(damaged ? "read" : undefined);
   const [conflict, setConflict] = createSignal(false);
   function reload() {
     try {
       current = load();
       update(current);
       dirty = false;
-      setFailed(false);
+      setFailed(undefined);
       setConflict(false);
-    } catch { setFailed(true); }
+    } catch { setFailed("read"); }
   }
 
   function change(next: Board) {
@@ -37,32 +37,36 @@ export function createBoxes() {
     current = next;
     update(next);
     dirty = true;
+    persist(next);
+  }
+  function persist(next: Board) {
     const save = () => {
       // Only the latest pending move matters. Compare and write under the same profile lock.
       if (next !== current) return;
-      if (!currentProfile() || leavePending()) return void setFailed(true);
+      if (!currentProfile() || leavePending()) return void setFailed("save");
       const { rules, moves } = next;
       const raw = JSON.stringify({ rules, moves });
       const latest = localStorage.getItem(key);
       if (latest !== stored && latest !== raw) {
         // Only offer to replace the local position if the other save is readable.
         resumeBoard(latest);
-        setFailed(false);
+        setFailed(undefined);
         setConflict(true);
         return;
       }
       localStorage.setItem(key, raw);
       stored = raw;
       dirty = false;
-      setFailed(false);
+      setFailed(undefined);
     };
     try {
-      if (navigator.locks) void navigator.locks.request(key, save).catch(() => setFailed(true));
+      if (navigator.locks) void navigator.locks.request(key, save).catch(() => setFailed("save"));
       else save();
-    } catch { setFailed(true); }
+    } catch { setFailed("save"); }
   }
   return {
     game, active, failed, selectionFailed, conflict, reload,
+    retry() { if (dirty) persist(current); },
     switchTo(boxes: boolean) {
       // Switching games must never write stale moves over a newer board from another window.
       if (boxes && !active() && !dirty) reload();

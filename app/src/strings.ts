@@ -17,7 +17,7 @@ export const t = {
   },
   boxes: {
     conflict: "另一窗口已更新棋局。重新载入会放弃本窗口未保存的落子。",
-    reload: "载入已保存的棋局",
+    reload: "载入已保存的棋局", retry: "重试保存",
     title: "点格棋", setup: "新一局", back: "回到棋盘", board: "方向键选边，空格或回车连线",
     mode: "对手", solo: "人机对战", local: "同屏双人", level: "难度", easy: "入门", normal: "进阶", expert: "高手",
     first: "先手", size: "格数", players: ["蓝方", "橙方"], soloPlayers: ["你", "电脑"],

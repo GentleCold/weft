@@ -438,7 +438,12 @@ export function Loom(props: { onClose: () => void }) {
     <Show when={game.layoutFailed()}><small role="alert">{label.layoutFailed}</small></Show>
     <Show when={game.failed()}><small role="alert">{label.failed(label.title)}</small></Show>
     <Show when={match.failed() || match.conflict() && !match.active()}>
-      <small role="alert">{label.failed(t.boxes.title)}</small>
+      <small role="alert">
+        {label.failed(t.boxes.title)}
+        <Show when={match.failed() === "save" && !match.conflict()}>
+          <button class="link" type="button" onClick={() => { match.retry(); focus(); }}>{t.boxes.retry}</button>
+        </Show>
+      </small>
     </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
     <Show when={match.active()}>
