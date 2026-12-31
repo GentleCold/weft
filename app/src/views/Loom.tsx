@@ -378,7 +378,7 @@ function GameWindow(props: {
     const outside = (event: Event) => { if (!root.contains(event.target as Node)) pause(); };
     motion.addEventListener("change", () => { pause(); setStill(!motion.matches); }, { signal });
     window.addEventListener("blur", pause, { signal });
-    window.addEventListener("pagehide", pause, { signal });
+    window.addEventListener("pagehide", game.pagehide, { signal });
     document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); }, { signal });
     document.addEventListener("pointerdown", outside, { signal, capture: true });
     document.addEventListener("focusin", outside, { signal });
@@ -492,7 +492,9 @@ function GameWindow(props: {
       </Show>
       <Show when={page() === "table"} fallback={
         <GameLobby sync={sync} initial={match.game()} creating={page() === "create"} show={showPage}
-          restored={props.restored} blocked={slot => game.unsaved() || match.unsaved() ||
+          localError={!!match.failed() || game.failed() || game.conflict() || match.conflict() || game.layoutFailed()}
+          pending={game.unsaved() || match.unsaved()} restored={props.restored}
+          blocked={slot => game.unsaved() || match.unsaved() ||
             (slot === "rush" ? game.restoring() || game.failed() : !!match.failed())} />
       }>
         <Show when={sync.table() && sync.seat()} fallback={

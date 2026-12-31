@@ -110,6 +110,7 @@ export function createGameSync() {
   let timer = 0;
   function schedule() {
     pending = true;
+    setSaving(true);
     clearTimeout(timer);
     timer = window.setTimeout(() => void flush(), 180);
   }
@@ -141,12 +142,14 @@ export function createGameSync() {
     const { slot, sender, id, previous } = save;
     const hubId = scope(), secret = hub.pairing?.privateKey;
     if (!hubId || !secret) return;
+    let before: ReturnType<typeof snapshot>;
+    try { before = snapshot(slot); }
+    catch { return void setFailed(true); }
     return act({ kind: "get", slot, sender, id }, async ({ message }) => {
       if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
       const opened = await openShared(gameScope(hubId, slot, previous), secret, message);
       const data = await validated(slot, opened.text);
       if (disposed || !current() || opened.file) return;
-      const before = snapshot(slot);
       if (!await proceed()) return;
       const key = storageKey(slot);
       const commit = () => {

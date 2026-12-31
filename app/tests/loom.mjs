@@ -583,6 +583,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   globalThis.window = { setTimeout };
   globalThis.localStorage = {
     getItem: key => storage.get(key) ?? null,
+    removeItem: key => storage.delete(key),
     setItem: (key, value) => {
       if (key === progress) writes++;
       storage.set(key, value);
@@ -735,6 +736,25 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   storage.delete(progress);
   commit();
   assert.equal(storage.has(progress), false);
+  hold = false;
+  const stale = open();
+  assert(!stale.saved().round);
+  dispose();
+  storage.clear();
+  hold = true;
+  const interrupted = open();
+  interrupted.start();
+  draw(clock += 140);
+  interrupted.pagehide();
+  dispose();
+  assert(!storage.has(progress));
+  hold = false;
+  const resumed = open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert(resumed.saved().round.moves.length > 0);
+  assert.equal(readShelf(storage.get(progress)).round.moves, resumed.saved().round.moves);
+  assert(!storage.has("weft.interruptedRush"));
+  dispose();
 });
 
 function square(time = 0) {

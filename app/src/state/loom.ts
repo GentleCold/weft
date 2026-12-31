@@ -10,14 +10,23 @@ export function createLoom(
   paint: (r: Rush, mix: number) => void, direction: () => number | undefined, reset: () => void, smooth = () => false,
   checkpoint?: () => void,
 ) {
-  const key = profileKey("weft.tide");
+  const key = profileKey("weft.tide"), journal = profileKey("weft.interruptedRush");
   let shelf: Shelf;
-  let damaged = false, stored: string | null = null;
+  let damaged = false, stored: string | null = null, pending: string | undefined;
   try {
     const raw = localStorage.getItem(key);
     stored = raw;
     shelf = readShelf(raw);
-    if (raw === null) {
+    // A closing document cannot await the profile lock. Only recover its
+    // checkpoint when no other window has advanced the underlying save.
+    try {
+      const recovery = JSON.parse(localStorage.getItem(journal) ?? "null");
+      if (recovery?.base === stored && typeof recovery.raw === "string") {
+        shelf = readShelf(recovery.raw);
+        pending = recovery.raw;
+      }
+    } catch { /* Keep the verified local shelf intact. */ }
+    if (raw === null && !pending) {
       // Keep preferences across rulesets. Old replays belong to the old simulation.
       try {
         const previous = readShelf(localStorage.getItem(profileKey("weft.expedition")) ??
@@ -52,7 +61,7 @@ export function createLoom(
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
   const [conflict, setConflict] = createSignal(false);
-  const [unsaved, setUnsaved] = createSignal(false);
+  const [unsaved, setUnsaved] = createSignal(!!pending);
   const [playing, play] = createSignal(false);
   const [restoring, restore] = createSignal(!!shelf.round);
   const [automatic, automate] = createSignal(false);
@@ -89,18 +98,12 @@ export function createLoom(
     }
   }
   function tape(): Tape { return { seed: game.seed, moves, gate: origin, day: daily() }; }
-  let revision = 0;
-  function persist() {
-    const round = playback ? shelf.round : (moves || origin) && !game.done ? tape() : undefined;
-    shelf = { ...shelf, round };
-    const next = ++revision;
-    setUnsaved(true);
-    const reject = () => { if (next === revision) setFailed(true); };
-    if (damaged || restoring()) return reject();
+  function store(raw: string) {
+    pending = raw;
+    const reject = () => { if (raw === pending) setFailed(true); };
     const commit = () => {
-      if (next !== revision) return;
+      if (raw !== pending) return;
       if (!currentProfile() || leavePending()) return reject();
-      const raw = JSON.stringify(shelf);
       const latest = localStorage.getItem(key);
       if (latest !== stored && latest !== raw) {
         readShelf(latest);
@@ -109,14 +112,32 @@ export function createLoom(
       }
       localStorage.setItem(key, raw);
       stored = raw;
+      pending = undefined;
       setUnsaved(false);
       setFailed(false);
       checkpoint?.();
+      if (localStorage.getItem(journal)) localStorage.removeItem(journal);
     };
     try {
       if (navigator.locks) void navigator.locks.request(key, commit).catch(reject);
       else commit();
     } catch { reject(); }
+  }
+  function persist() {
+    const round = playback ? shelf.round : (moves || origin) && !game.done ? tape() : undefined;
+    shelf = { ...shelf, round };
+    setUnsaved(true);
+    if (damaged || restoring()) return void setFailed(true);
+    store(JSON.stringify(shelf));
+  }
+  function pagehide() {
+    pause();
+    if (!pending || damaged) return;
+    try {
+      if (currentProfile() && !leavePending() && localStorage.getItem(key) === stored) {
+        localStorage.setItem(journal, JSON.stringify({ base: stored, raw: pending }));
+      }
+    } catch { setFailed(true); }
   }
   function save() {
     persist();
@@ -279,6 +300,7 @@ export function createLoom(
       if (performance.now() >= deadline) { timer = window.setTimeout(resume, 0); return; }
     }
     restore(false);
+    if (pending && !damaged) store(pending);
     update(game);
     draw();
   }
@@ -287,14 +309,15 @@ export function createLoom(
     return { day, seed: daySeed(day), moves: "" };
   }
   if (shelf.round) timer = window.setTimeout(resume, 0);
+  else if (pending) store(pending);
   onCleanup(() => {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
-    if (running && !playback) persist();
+    pagehide();
     if (audio) void audio.close();
   });
   return {
-    saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, start,
+    saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, start,
     automatic, toggle, manual, picked, daily, watch, replay, fast,
     faster() { speed(!fast()); },
     mode(challenge: boolean) { if (!playback) change(challenge ? today() : undefined); },

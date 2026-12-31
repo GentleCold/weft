@@ -14,9 +14,13 @@ export type GamePage = "lobby" | "create" | "table";
 
 export function GameLobby(props: {
   sync: ReturnType<typeof createGameSync>; initial: Board; creating: boolean; blocked: (slot: GameSlot) => boolean;
+  localError: boolean; pending: boolean;
   show: (page: GamePage) => void; restored: () => void;
 }) {
   const sync = props.sync;
+  const saving = () => sync.saving() || props.pending;
+  const status = () => props.localError ? label.unsaved :
+    saving() ? label.saving : sync.unsaved() ? label.unsaved : label.synced;
   let active = true;
   onCleanup(() => { active = false; });
   const enter = () => { if (active) props.show("table"); };
@@ -55,8 +59,7 @@ export function GameLobby(props: {
       </section>
       <section>
         <h3>{label.progress}
-          <Show when={sync.online()}><small role="status">{sync.saving() ? label.saving :
-            sync.unsaved() ? label.unsaved : label.synced}</small></Show>
+          <Show when={sync.online()}><small role="status">{status()}</small></Show>
           <IconButton label={label.refresh} icon="refresh" disabled={!sync.online() || sync.busy() || sync.saving()}
             onClick={sync.refresh} />
         </h3>

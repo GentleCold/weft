@@ -244,7 +244,7 @@ function Grid(props: {
     grid.querySelectorAll("button")[hint].scrollIntoView({ block: "nearest", inline: "nearest" });
   });
   createEffect(() => b().moves.at(-1), last => {
-    if (last === undefined) return;
+    if (last === undefined || grid.querySelector(".boxes-edge:focus-visible")) return;
     grid.querySelectorAll("button")[last].scrollIntoView({ block: "nearest", inline: "nearest" });
   });
   const focus = (event: KeyboardEvent, edge: Edge) => {
