@@ -567,7 +567,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   });
   t.after(() => hooks.deregister());
   const { createRoot } = await import("solid-js");
-  const { createLoom } = await import("../src/state/loom.ts");
+  const { createLoom, interruptedRush } = await import("../src/state/loom.ts");
   let clock = 1000, draw, dispose, frame;
   const storage = new Map();
   const progress = "weft.tide", layout = "weft.loom.layout";
@@ -785,6 +785,16 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert(!storage.has("weft.interruptedRush"));
   dispose();
   const base = storage.get(progress);
+  assert.equal(interruptedRush(base, JSON.stringify({ base, raw: base })), undefined);
+  for (const entry of ["", "broken", JSON.stringify({ base, raw: base, version: 2 })]) {
+    storage.set("weft.interruptedRush", entry);
+    const unknown = open();
+    assert(unknown.badRecovery() && unknown.conflict());
+    unknown.pagehide();
+    dispose();
+    assert.equal(storage.get("weft.interruptedRush"), entry);
+    assert.equal(storage.get(progress), base);
+  }
   storage.set("weft.interruptedRush", JSON.stringify({ base, raw: damaged }));
   const broken = open();
   await new Promise(resolve => setTimeout(resolve, 10));

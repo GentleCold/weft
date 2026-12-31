@@ -34,7 +34,7 @@ export function GameLobby(props: {
     const table = sync.table();
     if (!table) return;
     props.focus();
-    if (sync.seat()) enter();
+    if (sync.seat()) void sync.act({ kind: "list" }, next => { if (sync.seat(next.table)) enter(); });
     else void sync.act({ kind: "join", revision: table.revision }, enter);
   }
   return <Show when={!props.creating} fallback={

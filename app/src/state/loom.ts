@@ -11,16 +11,16 @@ const journal = () => profileKey("weft.interruptedRush");
 
 // A closing document cannot await the profile lock. A checkpoint supersedes
 // only the save it was based on, including when another window is still open.
-export function interruptedRush(base: string | null): string | undefined {
-  const entry = localStorage.getItem(journal());
-  if (!entry) return;
+// Undefined means there is nothing to apply. Null reserves an unreadable record for explicit recovery.
+export function interruptedRush(base: string | null, entry = localStorage.getItem(journal())) {
+  if (entry === null) return;
   try {
     const recovery = JSON.parse(entry);
-    if (recovery?.base === base && typeof recovery.raw === "string") {
-      readShelf(recovery.raw);
-      return recovery.raw;
-    }
-  } catch { /* Keep the verified local shelf intact. */ }
+    if (Object.keys(recovery).length !== 2 || typeof recovery.raw !== "string" ||
+        recovery.base !== null && typeof recovery.base !== "string") return null;
+    readShelf(recovery.raw);
+    if (recovery.base === base && recovery.raw !== base) return recovery.raw as string;
+  } catch { return null; }
 }
 
 export function createLoom(
@@ -29,12 +29,16 @@ export function createLoom(
 ) {
   const key = profileKey("weft.tide");
   let shelf: Shelf;
+  let initialJournal: string | null = null, malformed = false;
   let damaged = false, stored: string | null = null, pending: string | undefined;
   try {
     const raw = localStorage.getItem(key);
     stored = raw;
     shelf = readShelf(raw);
-    pending = interruptedRush(raw);
+    initialJournal = localStorage.getItem(journal());
+    const recovery = interruptedRush(raw, initialJournal);
+    malformed = recovery === null;
+    pending = recovery ?? undefined;
     if (pending) shelf = readShelf(pending);
     if (raw === null && !pending) {
       // Keep preferences across rulesets. Old replays belong to the old simulation.
@@ -71,8 +75,8 @@ export function createLoom(
   }
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
-  const [conflict, setConflict] = createSignal(false);
-  const [badRecovery, setBadRecovery] = createSignal(false);
+  const [conflict, setConflict] = createSignal(malformed);
+  const [badRecovery, setBadRecovery] = createSignal(malformed);
   const [unsaved, setUnsaved] = createSignal(!!pending);
   const [playing, play] = createSignal(false);
   const [restoring, restore] = createSignal(!!shelf.round || !!pending);
@@ -120,7 +124,7 @@ export function createLoom(
       if (!currentProfile() || leavePending()) return reject();
       const latest = localStorage.getItem(key);
       const other = interruptedRush(latest);
-      if (latest !== stored && latest !== raw || other && other !== staged && other !== raw) {
+      if (latest !== stored && latest !== raw || other !== undefined && other !== staged && other !== raw) {
         readShelf(latest);
         if (!disposed) setConflict(true);
         return;
@@ -156,8 +160,12 @@ export function createLoom(
     try {
       if (currentProfile() && !leavePending() && localStorage.getItem(key) === stored) {
         const other = interruptedRush(stored);
-        if (other && other !== staged && other !== pending) {
+        if (other !== undefined && other !== staged && other !== pending) {
           if (!disposed) setConflict(true);
+          return;
+        }
+        if (pending === stored) {
+          if (other === staged && staged) localStorage.removeItem(journal());
           return;
         }
         localStorage.setItem(journal(), JSON.stringify({ base: stored, raw: pending }));
@@ -333,7 +341,7 @@ export function createLoom(
   function reload(reopen: () => void) {
     try {
       if (badRecovery() && currentProfile() && !leavePending() && localStorage.getItem(key) === stored &&
-          interruptedRush(stored) === staged) {
+          localStorage.getItem(journal()) === initialJournal) {
         localStorage.removeItem(journal());
         checkpoint?.();
       }

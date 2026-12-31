@@ -49,7 +49,7 @@ export function createGameSync() {
   const table = createMemo(() => state()?.table, {
     equals: (a, b) => a?.revision === b?.revision,
   });
-  const seat = () => !table() ? 0 : table()?.host === me() ? 1 : table()?.guest === me() ? 2 : 0;
+  const seat = (at = table()) => !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
   const name = (key: string) => state()?.clients.find(c => c.signing_key === key)?.name;
   const saves = createMemo(() => (state()?.saves ?? []).filter(s => s.sender !== me()).sort((a, b) => b.at - a.at));
   let disposed = false, pending = false, locked = false, serial = 0, applied = 0;
@@ -59,7 +59,7 @@ export function createGameSync() {
     const raw = localStorage.getItem(storageKey(slot)), dock = localStorage.getItem(layout());
     if (slot === "boxes") resumeBoard(raw);
     else {
-      const interrupted = !!interruptedRush(raw);
+      const interrupted = interruptedRush(raw) !== undefined;
       setRecovery(interrupted);
       if (interrupted) throw new Error("Pending recovery");
     }
