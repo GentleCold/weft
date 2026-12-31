@@ -26,8 +26,11 @@ function effectiveLayout(dock: string | null) {
 }
 
 async function validated(slot: GameSlot, text: string) {
-  const { raw, dock } = JSON.parse(text);
-  if (typeof raw !== "string" || !validLayout(dock) || dock === null) throw new Error("Invalid save");
+  const data = JSON.parse(text);
+  const { raw, dock } = data;
+  if (Object.keys(data).length !== 2 || typeof raw !== "string" || !validLayout(dock) || dock === null) {
+    throw new Error("Invalid save");
+  }
   if (slot === "boxes") resumeBoard(raw);
   else await validateReplays(readShelf(raw));
   return { raw, dock };

@@ -333,7 +333,10 @@ export function createLoom(
   function reload(reopen: () => void) {
     try {
       if (badRecovery() && currentProfile() && !leavePending() && localStorage.getItem(key) === stored &&
-          interruptedRush(stored) === staged) localStorage.removeItem(journal());
+          interruptedRush(stored) === staged) {
+        localStorage.removeItem(journal());
+        checkpoint?.();
+      }
       reopen();
     } catch { setFailed(true); }
   }
