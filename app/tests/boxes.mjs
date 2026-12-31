@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { board, opponents, play, resumeBoard, sizes, suggest, undo } from "../src/lib/boxes.ts";
+import { board, opponents, play, readSelection, resumeBoard, sizes, suggest, undo } from "../src/lib/boxes.ts";
 
 const small = { size: 3, first: 1, opponent: "local" };
 const double = [0, 1, 3, 5, 7, 8, 4];
@@ -70,8 +70,9 @@ test("resume replays a drawn game and rejects malformed or impossible saves", ()
   assert.equal(b.owners.filter(v => v === 1).length, 8);
   assert.equal(b.owners.filter(v => v === 2).length, 8);
   assert.equal(suggest(b), undefined);
-  assert.deepEqual(resumeBoard(null), { game: board(), selected: false });
-  assert.deepEqual(resumeBoard(JSON.stringify({ rules: b.rules, moves, selected: true })), { game: b, selected: true });
+  assert.deepEqual(resumeBoard(null), board());
+  assert.deepEqual(resumeBoard(JSON.stringify({ rules: b.rules, moves })), b);
+  assert.throws(() => resumeBoard(JSON.stringify({ rules: b.rules, moves, selected: "boxes" })));
   for (const rules of [null, {}, { ...small, size: 50 }, { ...small, opponent: "bad" }, { ...small, first: 0 }]) {
     assert.throws(() => resumeBoard(JSON.stringify({ rules, moves: [] })));
   }
@@ -79,6 +80,13 @@ test("resume replays a drawn game and rejects malformed or impossible saves", ()
     assert.throws(() => resumeBoard(JSON.stringify({ rules: small, moves: bad })));
   }
   assert.throws(() => resumeBoard("{"));
+});
+
+test("the game choice is separate and unknown selections cannot overwrite it", () => {
+  assert.equal(readSelection(null), false);
+  assert.equal(readSelection("rush"), false);
+  assert.equal(readSelection("boxes"), true);
+  for (const raw of ["", "false", "new", "{}"]) assert.throws(() => readSelection(raw));
 });
 
 test("all levels play complete games and conserve scores through capture chains", () => {

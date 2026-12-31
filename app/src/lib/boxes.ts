@@ -61,10 +61,18 @@ export function undo(b: Board): Board {
   return at < 0 ? b : b.moves.slice(0, at).reduce(play, board(b.rules));
 }
 
+export function readSelection(raw: string | null) {
+  if (raw !== null && raw !== "rush" && raw !== "boxes") throw new Error("Invalid game");
+  return raw === "boxes";
+}
+
 export function resumeBoard(raw: string | null) {
-  if (raw === null) return { game: board(), selected: false };
-  const { rules, moves, selected } = JSON.parse(raw);
-  if (!sizes.includes(rules?.size) || !opponents.includes(rules.opponent) ||
+  if (raw === null) return board();
+  if (raw.length > 1024) throw new Error("Invalid board");
+  const data = JSON.parse(raw);
+  const { rules, moves } = data;
+  if (Object.keys(data).length !== 2 || !sizes.includes(rules?.size) || Object.keys(rules).length !== 3 ||
+      !opponents.includes(rules.opponent) ||
       ![1, 2].includes(rules.first) || !Array.isArray(moves)) throw new Error("Invalid board");
   let b = board({ size: rules.size, first: rules.first, opponent: rules.opponent });
   if (moves.length > b.lines.length) throw new Error("Too many moves");
@@ -73,7 +81,7 @@ export function resumeBoard(raw: string | null) {
     if (next === b) throw new Error("Invalid move");
     b = next;
   }
-  return { game: b, selected: selected === true };
+  return b;
 }
 
 // With few edges left, the set of remaining lines determines every future score.
