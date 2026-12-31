@@ -24,7 +24,7 @@ export function interruptedRush(base: string | null): string | undefined {
 
 export function createLoom(
   paint: (r: Rush, mix: number) => void, direction: () => number | undefined, reset: () => void, smooth = () => false,
-  checkpoint?: () => void,
+  checkpoint?: (played?: string) => void,
 ) {
   const key = profileKey("weft.tide");
   let shelf: Shelf;
@@ -108,9 +108,10 @@ export function createLoom(
     }
   }
   function tape(): Tape { return { seed: game.seed, moves, gate: origin, day: daily() }; }
+  let disposed = false;
   function store(raw: string) {
     pending = raw;
-    const reject = () => { if (raw === pending) setFailed(true); };
+    const reject = () => { if (!disposed && raw === pending) setFailed(true); };
     const commit = () => {
       if (raw !== pending) return;
       if (!currentProfile() || leavePending()) return reject();
@@ -118,15 +119,17 @@ export function createLoom(
       const other = interruptedRush(latest);
       if (latest !== stored && latest !== raw || other && other !== staged && other !== raw) {
         readShelf(latest);
-        setConflict(true);
+        if (!disposed) setConflict(true);
         return;
       }
       localStorage.setItem(key, raw);
       stored = raw;
       pending = undefined;
-      setUnsaved(false);
-      setFailed(false);
-      checkpoint?.();
+      if (!disposed) {
+        setUnsaved(false);
+        setFailed(false);
+      }
+      if (checkpoint) queueMicrotask(() => checkpoint(raw));
       if (other && interruptedRush(latest) === other) localStorage.removeItem(journal());
       staged = undefined;
     };
@@ -138,21 +141,30 @@ export function createLoom(
   function persist() {
     const round = playback ? shelf.round : (moves || origin) && !game.done ? tape() : undefined;
     shelf = { ...shelf, round };
-    setUnsaved(true);
-    if (damaged || restoring()) return void setFailed(true);
+    if (!disposed) setUnsaved(true);
+    if (damaged || restoring()) {
+      if (!disposed) setFailed(true);
+      return;
+    }
     store(JSON.stringify(shelf));
   }
-  function pagehide() {
-    pause();
+  function stage() {
     if (!pending || damaged) return;
     try {
       if (currentProfile() && !leavePending() && localStorage.getItem(key) === stored) {
         const other = interruptedRush(stored);
-        if (other && other !== staged && other !== pending) return void setConflict(true);
+        if (other && other !== staged && other !== pending) {
+          if (!disposed) setConflict(true);
+          return;
+        }
         localStorage.setItem(journal(), JSON.stringify({ base: stored, raw: pending }));
         staged = pending;
       }
-    } catch { setFailed(true); }
+    } catch { if (!disposed) setFailed(true); }
+  }
+  function pagehide() {
+    pause();
+    stage();
   }
   function save() {
     persist();
@@ -324,15 +336,18 @@ export function createLoom(
     return { day, seed: daySeed(day), moves: "" };
   }
   if (shelf.round) timer = window.setTimeout(resume, 0);
-  else if (pending) store(pending);
+  else if (pending) queueMicrotask(() => { if (pending) store(pending); });
   onCleanup(() => {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
-    pagehide();
+    disposed = true;
+    if (running && !playback) persist();
+    stage();
     if (audio) void audio.close();
   });
   return {
     saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, start,
+    revision: () => stored,
     automatic, toggle, manual, picked, daily, watch, replay, fast,
     faster() { speed(!fast()); },
     mode(challenge: boolean) { if (!playback) change(challenge ? today() : undefined); },

@@ -1680,7 +1680,7 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
 
 // Receiving a save replaces the local records. Require the active tape to
 // resume and completed tapes to reproduce their scores before committing.
-export async function validateReplays({ round, daily, best }: Shelf) {
+export async function validateReplays({ round, daily, best }: Pick<Shelf, "round" | "daily" | "best">) {
   let start = performance.now();
   for (const tape of [round, daily, best]) {
     if (!tape) continue;

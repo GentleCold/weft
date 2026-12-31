@@ -70,7 +70,27 @@ export function createGameSync() {
     return next;
   }
 
-  let verified: string | undefined;
+  // Trust only the active round just produced by this running game. Never
+  // replay unchanged completed recordings at every automatic upgrade.
+  let played: string | undefined;
+  let verified = new Set<string>();
+  async function checkLocal(raw: string) {
+    const { round, daily, best } = readShelf(raw);
+    const keep = new Set<string>();
+    const changed = <T,>(slot: string, tape: T | undefined) => {
+      if (!tape) return;
+      const key = slot + JSON.stringify(tape);
+      keep.add(key);
+      if (!verified.has(key)) return tape;
+    };
+    const next = changed("active", round);
+    await validateReplays({
+      round: played === raw ? undefined : next,
+      best: changed("record", best), daily: changed("record", daily),
+    });
+    verified = keep;
+  }
+
   async function upload(slot: GameSlot, latest: State) {
     const hubId = scope(), secret = hub.pairing?.privateKey;
     if (!hubId || !secret || !usable()) throw new Error("Offline");
@@ -83,10 +103,7 @@ export function createGameSync() {
     const input = JSON.stringify([text, clients.map(c => c.public_key)]);
     const hash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(input))));
     if (previous && localStorage.getItem(receipt) === previous + hash) return;
-    if (slot === "rush" && raw !== verified) {
-      await validateReplays(readShelf(raw));
-      verified = raw;
-    }
+    if (slot === "rush") await checkLocal(raw);
     const binding = gameScope(hubId, slot, previous);
     const { message } = await prepareShared(binding, secret, clients, text, undefined, GAME_BODY);
     if (hubId !== scope()) throw new Error("Offline");
@@ -121,7 +138,8 @@ export function createGameSync() {
     finally { flushing = false; setSaving(false); }
   }
   let timer = 0;
-  function schedule() {
+  function schedule(localRound?: string) {
+    if (localRound) played = localRound;
     pending = true;
     setSaving(true);
     clearTimeout(timer);
@@ -151,24 +169,27 @@ export function createGameSync() {
     } catch { setFailed(true); }
     finally { locked = false; setBusy(false); }
   }
-  function restore(save: GameSave, current: () => boolean, proceed: () => Promise<boolean>, restored: () => void) {
+  function restore(
+    save: GameSave, current: (raw: string | null) => boolean, proceed: () => Promise<boolean>, restored: () => void,
+  ) {
     const { slot, sender, id, previous } = save;
     const hubId = scope(), secret = hub.pairing?.privateKey;
     if (!hubId || !secret) return;
     let before: ReturnType<typeof snapshot>;
     try { before = snapshot(slot); }
     catch { return void setFailed(true); }
+    if (!current(before.raw)) return;
     return act({ kind: "get", slot, sender, id }, async ({ message }) => {
       if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
       const opened = await openShared(gameScope(hubId, slot, previous), secret, message);
       const data = await validated(slot, opened.text);
-      if (disposed || !current() || opened.file) return;
+      if (disposed || !current(snapshot(slot).raw) || opened.file) return;
       if (!await proceed()) return;
       const key = storageKey(slot);
       const commit = () => {
         const available = state()?.saves.some(s => s.id === id && s.sender === sender && s.slot === slot);
         const now = snapshot(slot);
-        if (disposed || !current() || !usable() || scope() !== hubId || !available ||
+        if (disposed || !current(now.raw) || !usable() || scope() !== hubId || !available ||
             now.raw !== before.raw || now.dock !== before.dock) {
           throw new Error("Game changed");
         }

@@ -190,6 +190,12 @@ function Fork(props: { paths: Route[]; act: number; seed: number; choose: (index
 }
 
 export function Loom(props: { onClose: () => void }) {
+  const opener = document.activeElement;
+  onSettled(() => () => queueMicrotask(() => {
+    if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
+      opener.focus({ preventScroll: true });
+    }
+  }));
   const sync = createGameSync();
   const [version, setVersion] = createSignal(1);
   const [full, setFull] = createSignal(false);
@@ -205,7 +211,6 @@ function GameWindow(props: {
   const sync = props.sync;
   const [page, navigate] = createSignal<GamePage>();
   const showPage = (next?: GamePage) => { navigate(next); focus(); };
-  const opener = document.activeElement;
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
   const match = createBoxes(sync.save);
@@ -362,7 +367,7 @@ function GameWindow(props: {
   createEffect(() => [asking(), zoomed(), nested(), game.conflict()] as const, open => {
     if (open.some(Boolean)) pause();
   });
-  createEffect(still, () => game.draw());
+  createEffect(still, () => untrack(game.draw));
   onSettled(() => {
     focus();
     const resize = new ResizeObserver(([{ contentRect: rect }]) => {
@@ -385,9 +390,6 @@ function GameWindow(props: {
     return () => {
       resize.disconnect();
       listeners.abort();
-      if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
-        opener.focus({ preventScroll: true });
-      }
     };
   });
   const choose = (i: number) => { focus(); game.choose(i); };
@@ -494,6 +496,7 @@ function GameWindow(props: {
         <GameLobby sync={sync} initial={match.game()} creating={page() === "create"} show={showPage}
           localError={!!match.failed() || game.failed() || game.conflict() || match.conflict() || game.layoutFailed()}
           pending={game.unsaved() || match.unsaved()} restored={props.restored}
+          revision={slot => slot === "boxes" ? match.revision() : game.revision()}
           blocked={slot => game.unsaved() || match.unsaved() ||
             (slot === "rush" ? game.restoring() || game.failed() : !!match.failed())} />
       }>

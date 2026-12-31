@@ -68,6 +68,7 @@ export function createBoxes(saved?: () => void) {
   }
   return {
     game, active, failed, unsaved, selectionFailed, conflict, reload,
+    revision: () => stored,
     retry() { if (unsaved()) persist(current); },
     switchTo(boxes: boolean) {
       // Switching games must never write stale moves over a newer board from another window.

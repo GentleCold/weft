@@ -1,4 +1,4 @@
-import { For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 
 import type { Board, Rules } from "../lib/boxes";
 import type { GameSlot } from "../proto";
@@ -14,13 +14,14 @@ export type GamePage = "lobby" | "create" | "table";
 
 export function GameLobby(props: {
   sync: ReturnType<typeof createGameSync>; initial: Board; creating: boolean; blocked: (slot: GameSlot) => boolean;
-  localError: boolean; pending: boolean;
+  localError: boolean; pending: boolean; revision: (slot: GameSlot) => string | null;
   show: (page: GamePage) => void; restored: () => void;
 }) {
   const sync = props.sync;
   const saving = () => sync.saving() || props.pending;
   const status = () => props.localError ? label.unsaved :
     saving() ? label.saving : sync.unsaved() ? label.unsaved : label.synced;
+  const [stale, setStale] = createSignal(false);
   let active = true;
   onCleanup(() => { active = false; });
   const enter = () => { if (active) props.show("table"); };
@@ -63,7 +64,11 @@ export function GameLobby(props: {
           <IconButton label={label.refresh} icon="refresh" disabled={!sync.online() || sync.busy() || sync.saving()}
             onClick={sync.refresh} />
         </h3>
-        <p>{sync.online() ? label.info : label.offline}</p>
+        <Show when={stale()} fallback={<p>{sync.online() ? label.info : label.offline}</p>}>
+          <p role="alert">{label.stale}
+            <button type="button" class="link" disabled={props.pending} onClick={props.restored}>{label.reload}</button>
+          </p>
+        </Show>
         <Show when={sync.online() && !sync.saving() && !sync.saves().length}><p>{label.empty}</p></Show>
         <For each={sync.saves()} keyed={s => s.sender + s.slot}>{save => {
           const game = () => save().slot === "boxes" ? t.boxes.title : t.loom.title;
@@ -74,8 +79,12 @@ export function GameLobby(props: {
             <button type="button" disabled={props.blocked(save().slot) || !sync.online() || sync.busy()}
               onClick={() => {
                 const row = save(), title = game();
-                void sync.restore(row, () => active && !props.creating && !props.blocked(row.slot),
-                  () => confirm(label.restore(title), label.resume), props.restored);
+                void sync.restore(row, raw => {
+                  if (!active || props.creating || props.blocked(row.slot)) return false;
+                  if (props.revision(row.slot) === raw) return true;
+                  setStale(true);
+                  return false;
+                }, () => confirm(label.restore(title), label.resume), props.restored);
               }}>
               {label.resume}
             </button>
