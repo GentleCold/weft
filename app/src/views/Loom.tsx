@@ -393,7 +393,7 @@ export function Loom(props: { onClose: () => void }) {
       else game.dash();
     }
   };
-  return <section ref={root} tabindex={-1} class={{ loom: true, docked: saved().dock }}
+  return <section ref={root} tabindex={-1} class={{ loom: true, docked: game.docked() }}
     aria-label={match.active() ? t.boxes.title : label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
     onPointerMove={move} onPointerUp={lift} onLostPointerCapture={release} onPointerCancel={release}>
     <header class="loom-head">
@@ -421,8 +421,8 @@ export function Loom(props: { onClose: () => void }) {
       </Show>
       <Show when={!narrow()}>
         <span class="loom-layout">
-          <IconButton disabled={game.restoring()} icon={saved().dock ? "expand" : "columns"}
-            label={saved().dock ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
+          <IconButton disabled={game.restoring()} icon={game.docked() ? "expand" : "columns"}
+            label={game.docked() ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
         </span>
       </Show>
       <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
@@ -435,7 +435,9 @@ export function Loom(props: { onClose: () => void }) {
       </button>
     }</Show>
     <Show when={match.selectionFailed()}><small role="alert">{label.selectionFailed}</small></Show>
-    <Show when={match.active() ? match.failed() : game.failed()}><small role="alert">{label.failed}</small></Show>
+    <Show when={game.layoutFailed()}><small role="alert">{label.layoutFailed}</small></Show>
+    <Show when={game.failed()}><small role="alert">{label.failed(label.title)}</small></Show>
+    <Show when={match.failed()}><small role="alert">{label.failed(t.boxes.title)}</small></Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
     <Show when={match.active()}>
       <Boxes match={match} setup={setup()} configure={v => { configure(v); focus(); }} />

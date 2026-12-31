@@ -25,6 +25,27 @@ export function createLoom(
       } catch { /* The album reports unreadable earlier work. */ }
     }
   } catch { damaged = true; shelf = readShelf(null); }
+  // Both games share the window. Changing its layout must not write either game's progress.
+  const layout = profileKey("weft.loom.layout");
+  const readLayout = () => {
+    const raw = localStorage.getItem(layout);
+    if (raw === null) return null;
+    if (raw !== "float" && raw !== "dock") throw new Error("Invalid game layout");
+    return raw === "dock";
+  };
+  let initial = shelf.dock, invalidLayout = false;
+  try { initial = readLayout() ?? shelf.dock; } catch { invalidLayout = true; }
+  const [docked, setDocked] = createSignal(initial);
+  const [layoutFailed, setLayoutFailed] = createSignal(invalidLayout);
+  function dock() {
+    const next = !docked();
+    setDocked(next);
+    try {
+      if (!currentProfile() || leavePending()) return;
+      if (readLayout() !== next) localStorage.setItem(layout, next ? "dock" : "float");
+      setLayoutFailed(false);
+    } catch { setLayoutFailed(true); }
+  }
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
   const [playing, play] = createSignal(false);
@@ -257,6 +278,6 @@ export function createLoom(
     choose(index: number) { choose(SELECT + index); },
     redraw() { choose(REDRAW); },
     sound() { shelf.sound = !shelf.sound; save(); sound(3); },
-    dock() { shelf.dock = !shelf.dock; save(); },
+    docked, dock, layoutFailed,
   };
 }
