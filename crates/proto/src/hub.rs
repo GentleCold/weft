@@ -166,6 +166,9 @@ pub enum GameAction {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
+    WatchGames {
+        active: bool,
+    },
     Game {
         request_id: String,
         action: GameAction,

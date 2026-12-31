@@ -6,7 +6,7 @@ import { readShelf, validateReplays } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSave, GameSlot } from "../proto";
-import { approvals, gameRequest, gameRevision, hub, sharingHub } from "./hub";
+import { approvals, gameRequest, gameRevision, hub, sharingHub, watchGames } from "./hub";
 import { interruptedRush, localShelf, retireJournal, rushJournal } from "./loom";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
@@ -180,6 +180,12 @@ export function createGameSync() {
     pending = true;
     void flush();
   }
+  // A final save can outlive the panel. Its list request must not resubscribe the socket.
+  createEffect(scope, online => {
+    if (!online) return;
+    watchGames(true);
+    return () => watchGames(false);
+  });
   createEffect(() => scope() && [sharingHub(), approvals()?.revision] as const, source => {
     if (source) untrack(refresh);
   });

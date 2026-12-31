@@ -596,10 +596,15 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async client(socket: WebSocket, m: ClientToHub, parked?: WebSocket) {
+    if (m.type === "watch_games") {
+      if (this.access.find(connection(socket))?.role === "client" && typeof m.active === "boolean") {
+        socket.serializeAttachment({ ...socket.deserializeAttachment(), games: m.active });
+      }
+      return;
+    }
     if (m.type === "game") {
       const device = this.access.find(connection(socket));
       if (device?.role !== "client" || typeof m.request_id !== "string" || m.request_id.length > 64) return;
-      if (m.action?.kind === "list") socket.serializeAttachment({ ...socket.deserializeAttachment(), games: true });
       try {
         const reply = await this.games.handle(m, device.signing_key, this.access.sharingClients(), () => {
           for (const peer of this.clients()) {

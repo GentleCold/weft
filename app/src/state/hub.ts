@@ -275,6 +275,9 @@ let link: Link<ClientToHub> | undefined;
 const requests = createRequests<HubToClient>();
 const [sharingHub, setSharingHub] = createSignal<string>();
 export const [gameRevision, updateGames] = createSignal(0);
+export function watchGames(active: boolean) {
+  link?.send({ type: "watch_games", active });
+}
 export const gameRequest = (action: GameAction) =>
   request(request_id => ({ type: "game", request_id, action }), "game_state");
 const [inboxRevision, updateInbox] = createSignal(0);
