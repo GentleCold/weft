@@ -385,7 +385,7 @@ export function createLoom(
     return { day, seed: daySeed(day), moves: "" };
   }
   if (pending) {
-    void validateReplays({ daily: shelf.daily, best: shelf.best }).then(
+    void validateReplays({ daily: shelf.daily, best: shelf.best }, () => !disposed).then(
       () => { if (!disposed) resume(); },
       () => { if (!disposed) invalidRecovery(); },
     );
