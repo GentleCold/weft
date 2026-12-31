@@ -47,6 +47,7 @@ export function Boxes(props: {
   match: ReturnType<typeof createBoxes>; setup: boolean; configure: (v: boolean) => void;
 }) {
   const match = props.match, b = match.game;
+  let playArea!: HTMLDivElement;
   const rules = () => b().rules;
   const local = () => rules().opponent === "local";
   const name = (p: number) => players(local())[p - 1];
@@ -91,7 +92,7 @@ export function Boxes(props: {
     return label.left(left());
   }
   return <Show when={props.setup} fallback={
-    <div class="boxes-play">
+    <div class="boxes-play" ref={playArea}>
       <div class="boxes-score">
         <For each={pair}>{p =>
           <div data-player={p} class={{ current: !done() && b().turn === p }}>
@@ -106,7 +107,11 @@ export function Boxes(props: {
         <small>{advice()}</small>
       </div>
       <footer class="boxes-actions">
-        <button type="button" disabled={!canUndo()} onClick={() => { setTip(undefined); match.undo(); }}>
+        <button type="button" disabled={!canUndo()} onClick={event => {
+          setTip(undefined);
+          match.undo();
+          if (!event.detail) playArea.querySelector<HTMLButtonElement>('.boxes-edge[tabindex="0"]')?.focus();
+        }}>
           <Icon name="undo" />{label.undo}
         </button>
         <Show when={done()} fallback={
@@ -165,7 +170,9 @@ function Grid(props: {
       data-player={b().owners[i]} aria-hidden="true">
       <Show when={b().owners[i]}><i class="boxes-mark" /></Show>
     </div>}</For>
-    <For each={b().edges}>{edge => {
+    <For each={b().edges} keyed={e => e.id}>{item => {
+      // A new board size remounts the grid. Undo only replaces the move history.
+      const edge = untrack(item);
       const owner = () => b().lines[edge.id];
       const disabled = () => props.blocked || !!owner();
       const title = label.edge(edge.x + 1, edge.y + 1, edge.vertical);

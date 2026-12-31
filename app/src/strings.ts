@@ -31,6 +31,7 @@ export const t = {
       "第 " + y + " 行第 " + x + " 列向" + (vertical ? "下" : "右") + "连线",
   },
   loom: {
+    selectionFailed: "无法保存游戏选择，重新打开时可能回到上次的游戏。",
     title: "织潮", games: "选择游戏", open: "打开织潮与点格棋",
     album: "织物册", back: "回到织潮", dock: "与会话并排", float: "切换到小窗",
     names: ["青山落日", "月照群峰", "赤霞山谷", "松林晨雾"], earlier: "往期作品", view: "查看织物",

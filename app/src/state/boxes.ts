@@ -6,7 +6,7 @@ import { currentProfile, leavePending, profileKey } from "./pairing";
 export function createBoxes() {
   const key = profileKey("weft.boxes"), selection = profileKey("weft.game");
   let current: Board, stored: string | null = null;
-  let selected = false, damaged = false, dirty = false;
+  let selected = false, invalidSelection = false, damaged = false, dirty = false;
   function load() {
     const raw = localStorage.getItem(key);
     const next = resumeBoard(raw);
@@ -14,11 +14,12 @@ export function createBoxes() {
     return next;
   }
   try { selected = readSelection(localStorage.getItem(selection)); }
-  catch { damaged = true; }
+  catch { invalidSelection = true; }
   try { current = load(); }
   catch { damaged = true; current = board(); }
   const [game, update] = createSignal(current);
   const [active, select] = createSignal(selected);
+  const [selectionFailed, setSelectionFailed] = createSignal(invalidSelection);
   const [failed, setFailed] = createSignal(damaged);
 
   function change(next: Board) {
@@ -39,6 +40,7 @@ export function createBoxes() {
       localStorage.setItem(key, raw);
       stored = raw;
       dirty = false;
+      setFailed(false);
     };
     try {
       if (navigator.locks) void navigator.locks.request(key, save).catch(() => setFailed(true));
@@ -46,11 +48,15 @@ export function createBoxes() {
     } catch { setFailed(true); }
   }
   return {
-    game, active, failed,
+    game, active, failed, selectionFailed,
     switchTo(boxes: boolean) {
       // Switching games must never write stale moves over a newer board from another window.
       if (boxes && !active() && !dirty) {
-        try { current = load(); update(current); } catch { setFailed(true); }
+        try {
+          current = load();
+          update(current);
+          setFailed(false);
+        } catch { setFailed(true); }
       }
       select(boxes);
       try {
@@ -58,7 +64,8 @@ export function createBoxes() {
         if (readSelection(localStorage.getItem(selection)) !== boxes) {
           localStorage.setItem(selection, boxes ? "boxes" : "rush");
         }
-      } catch { setFailed(true); }
+        setSelectionFailed(false);
+      } catch { setSelectionFailed(true); }
     },
     move(from: Board, id: number) { if (from === current) change(play(current, id)); },
     undo() { change(undo(current)); },

@@ -434,6 +434,7 @@ export function Loom(props: { onClose: () => void }) {
         <bdi>{session().title}</bdi><strong>{label.read}</strong>
       </button>
     }</Show>
+    <Show when={match.selectionFailed()}><small role="alert">{label.selectionFailed}</small></Show>
     <Show when={match.active() ? match.failed() : game.failed()}><small role="alert">{label.failed}</small></Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
     <Show when={match.active()}>
