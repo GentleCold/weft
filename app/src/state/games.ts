@@ -201,10 +201,12 @@ export function createGameSync() {
       const available = (reply?: State) =>
         reply?.saves.some(s => s.id === id && s.sender === sender && s.slot === slot);
       if (!available(await request({ kind: "list" }))) throw new RevisionChanged();
+      const observed = gameRevision();
       const key = storageKey(slot);
       const commit = () => {
         const now = snapshot(slot);
-        if (disposed || !current(now.raw) || !usable() || scope() !== hubId || !available(state()) ||
+        if (disposed || !current(now.raw) || !usable() || scope() !== hubId ||
+            gameRevision() !== observed || !available(state()) ||
             now.raw !== before.raw || now.dock !== before.dock) {
           throw new Error("Game changed");
         }

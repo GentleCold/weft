@@ -508,7 +508,7 @@ function GameWindow(props: {
     <Show when={page()} keyed>{layer => <>
       <Show when={sync.failed()}>
         <small role="alert">{t.gameSync.failed}
-          <button class="link" type="button" onClick={sync.refresh}>{t.gameSync.refresh}</button>
+          <button class="link" type="button" onClick={() => { focus(); sync.refresh(); }}>{t.gameSync.refresh}</button>
         </small>
       </Show>
       <Show when={layer === "table"} fallback={

@@ -3,7 +3,7 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { Board, Rules } from "../lib/boxes";
 import type { GameSlot } from "../proto";
 import type { createGameSync } from "../state/games";
-import { confirm } from "../state/ui";
+import { asking, confirm } from "../state/ui";
 import { t } from "../strings";
 import { Setup } from "./Boxes";
 import { IconButton } from "./ui";
@@ -87,7 +87,7 @@ export function GameLobby(props: {
                   if (props.revision(row.slot) === raw) return true;
                   setStale(true);
                   return false;
-                }, () => confirm(label.restore(title), label.resume), props.restored);
+                }, async () => !asking() && confirm(label.restore(title), label.resume), props.restored);
               }}>
               {label.resume}
             </button>
