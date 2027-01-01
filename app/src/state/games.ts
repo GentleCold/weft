@@ -314,7 +314,9 @@ export function createGameSync() {
     setFailed(false);
     // Keep the table responsive even while both checkpoint queues are busy.
     const latest = request({ kind: "list" });
-    void latest.catch(() => setFailed(true));
+    // Each queue reports its own sync errors. If both are busy they fetch
+    // a fresh list later, leaving this promise without a consumer.
+    void latest.catch(() => {});
     for (const slot of slots) void jobs[slot].flush(latest);
   }
   createEffect(scope, online => {

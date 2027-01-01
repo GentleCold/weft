@@ -254,6 +254,7 @@ function GameWindow(props: {
   const nested = () => book() || album() || !!viewed() || setup() || atTable();
   const enter = () => { configure(false); setTable(true); focus(); };
   const slot = () => match.active() ? "boxes" : "rush";
+  const tableError = () => match.active() && sync.actionFailed();
   const recovery = () => !match.active() && sync.recovery();
   const issue = () => sync.conflicts()[slot()];
   const resolve = async (keep: boolean) => {
@@ -549,10 +550,12 @@ function GameWindow(props: {
     </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
     <Show when={!sync.online()} fallback={
-      <Show when={sync.actionFailed() || sync.saveFailed(slot())}>
+      <Show when={tableError() || sync.saveFailed(slot())}>
         <small class="game-alert" role="alert">
-          {sync.actionFailed() ? t.gameSync.changed : t.gameSync.failed}
-          <button class="link" type="button" onClick={() => { focus(); sync.refresh(); }}>{t.gameSync.retry}</button>
+          {tableError() ? t.gameSync.unconfirmed : t.gameSync.failed}
+          <button class="link" type="button" onClick={() => { focus(); sync.refresh(); }}>
+            {tableError() ? t.gameSync.refresh : t.gameSync.retry}
+          </button>
         </small>
       </Show>
     }>
