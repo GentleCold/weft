@@ -1699,8 +1699,9 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
 }
 
 export function shelfContent(raw: string) {
-  return JSON.stringify(readShelf(raw), (_, value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  return JSON.stringify(readShelf(raw), (field, value) => {
+    // A gate restores weapon attacks in acquisition order.
+    if (field === "build" || !value || typeof value !== "object" || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
   });
 }

@@ -499,6 +499,10 @@ test("the automatic pilot takes ordinary inputs across gates, with bounded, repl
   const save = gate => JSON.stringify({ ...readShelf(null), round: { gate, seed: g.seed, moves } });
   const data = save(gate);
   assert(data.length < 2000);
+  const armed = { ...gate, hp: 1, build: { needle: 1, [arms[0]]: 1, [arms[1]]: 1 } };
+  const reversed = { ...armed, build: { needle: 1, [arms[1]]: 1, [arms[0]]: 1 } };
+  assert.notDeepEqual(new Rush(g.seed, reversed).equipped, new Rush(g.seed, armed).equipped);
+  assert.notEqual(shelfContent(save(armed)), shelfContent(save(reversed)));
   const { round } = readShelf(data);
   const copy = new Rush(round.seed, round.gate);
   for (const letter of round.moves) assert(apply(copy, letter.charCodeAt(0) - 48));
@@ -971,7 +975,7 @@ test("all five field challenges expire and permanent threads stay bounded", () =
   assert.equal(seen.size, 5);
 });
 
-test("shelf comparisons ignore retired layouts and key order but preserve progress and sound", () => {
+test("shelf comparisons ignore retired layouts and metadata order but preserve progress and sound", () => {
   const save = { ...readShelf(null), round: { seed: 4, moves: "00" } };
   const raw = JSON.stringify(save);
   const legacy = JSON.stringify({ sound: false, dock: false, pieces: [], record: 0, round: { moves: "00", seed: 4 } });
