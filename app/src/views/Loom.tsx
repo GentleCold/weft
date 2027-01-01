@@ -258,6 +258,16 @@ function GameWindow(props: {
     ? !match.unsaved() && !match.failed() && !match.conflict() && !setup()
     : !playing() && !game.replay() && !game.restoring() && !game.unsaved() && !game.failed() && !game.conflict() &&
       !album() && !viewed() && !book();
+  let conflictBar!: HTMLDivElement, keepProgress!: HTMLButtonElement;
+  createEffect(() => [
+    !!sync.online() && !nested() && !recovery() && !sync.waiting(slot()) && !!issue() && ready(slot()),
+    !!issue()?.local,
+  ], ([show, keep]) => {
+    const active = document.activeElement;
+    if (!show && conflictBar.contains(active) || !keep && active === keepProgress) focus();
+    conflictBar.hidden = !show;
+    keepProgress.hidden = !keep;
+  });
   sync.connect({
     ready,
     revision: key => key === "boxes" ? match.revision() : game.revision(),
@@ -554,20 +564,16 @@ function GameWindow(props: {
     <Show when={sync.online() && !nested() && !recovery() && sync.waiting(slot())}>
       <small class="game-alert" role="status">{t.gameSync.awaiting}</small>
     </Show>
-    <Show when={sync.online() && !nested() && !recovery() && !sync.waiting(slot()) && issue() && ready(slot())}>
-      <div class="game-conflict" role="alert">
-        <span>{issue()?.invalid ? issue()?.local ? t.gameSync.invalid : t.gameSync.noCopy
-          : t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
-        <Show when={issue()?.local}>
-          <button type="button" onClick={() => resolve(true)}>
-            {issue()?.invalid ? t.gameSync.repair : t.gameSync.keep}
-          </button>
-        </Show>
-        <button type="button" onClick={() => resolve(false)}>
-          {issue()?.invalid ? t.gameSync.retry : t.gameSync.load}
-        </button>
-      </div>
-    </Show>
+    <div class="game-conflict" role="alert" ref={conflictBar} hidden>
+      <span>{issue()?.invalid ? issue()?.local ? t.gameSync.invalid : t.gameSync.noCopy
+        : t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
+      <button type="button" ref={keepProgress} onClick={() => resolve(true)}>
+        {issue()?.invalid ? t.gameSync.repair : t.gameSync.keep}
+      </button>
+      <button type="button" onClick={() => resolve(false)}>
+        {issue()?.invalid ? t.gameSync.retry : t.gameSync.load}
+      </button>
+    </div>
     <Show when={atTable() && !sync.seat()}>
       <div class="boxes-setup">
         <p role="status">{t.gameSync.closed}</p>

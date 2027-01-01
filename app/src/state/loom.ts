@@ -415,8 +415,9 @@ export function createLoom(
       publish(shelf);
       mark(false);
       manual();
-      setDay(shelf.round?.day);
-      game = new Rush(shelf.round?.seed ?? seed(), shelf.round?.gate);
+      const round: Tape | undefined = shelf.round ?? (daily() === undefined ? undefined : today());
+      setDay(round?.day);
+      game = new Rush(round?.seed ?? seed(), round?.gate);
       origin = shelf.round?.gate;
       moves = shelf.round?.moves ?? "";
       cursor = 0;

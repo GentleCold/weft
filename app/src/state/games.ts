@@ -199,14 +199,18 @@ export function createGameSync() {
         await withLock(() => {
           if (!active()) return;
           if (observed !== gameRevision() || view.revision(slot) !== before) throw new RevisionChanged();
-          // Restore the small receipt if quota prevents installing the larger checkpoint.
-          localStorage.setItem(receipt, [id, remote, addressed].join("."));
-          try {
-            if (remote !== local) localStorage.setItem(key, raw);
-          } catch (error) {
-            restoreMark();
-            throw error;
+          if (remote !== local) {
+            // Reserve space before writing the body. A crash leaves a recoverable
+            // marker, never a new receipt pointing at the old checkpoint.
+            localStorage.setItem(receipt, ["install", id, local ?? remote, remote].join(":"));
+            try {
+              localStorage.setItem(key, raw);
+            } catch (error) {
+              restoreMark();
+              throw error;
+            }
           }
+          localStorage.setItem(receipt, [id, remote, addressed].join("."));
           if (slot === "rush") retireJournal(journal);
           if (remote !== local) view.apply(slot, raw);
           if (addressed !== recipients) pending = true;

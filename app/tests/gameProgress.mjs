@@ -64,3 +64,12 @@ test("an interrupted rewrap stays clean when another player advances", () => {
   assert.equal(progressPlan("saved", "other", sending, "more", "id"), "read");
   assert.equal(progressPlan("edited", "other", sending, "more", "id"), "compare");
 });
+
+test("an interrupted installation never uploads the former checkpoint over the incoming one", () => {
+  const marker = "install:target:old:new";
+  assert.equal(progressPlan("old", "target", marker, "peers"), "read");
+  assert.equal(progressPlan("new", "target", marker, "peers"), "read");
+  assert.equal(progressPlan("new", "later", marker, "peers"), "read");
+  assert.equal(progressPlan("offline", "target", marker, "peers"), "compare");
+  assert.equal(compareProgress("offline", "new", marker), "conflict");
+});
