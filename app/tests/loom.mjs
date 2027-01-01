@@ -11,7 +11,7 @@ const imports = registerHooks({
 });
 const {
   apply, bonds, chargeRange, command, core, empowered, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs,
-  daySeed, readShelf, relics, REDRAW, Rush, SELECT, skills, unlocks, validateReplays, weapons,
+  daySeed, readShelf, relics, REDRAW, Rush, SELECT, shelfContent, skills, unlocks, validateReplays, weapons,
 } = await import("../src/lib/loom.ts");
 const { pattern } = await import("../src/lib/knots.ts");
 const { pilot } = await import("../src/lib/pilot.ts");
@@ -499,6 +499,10 @@ test("the automatic pilot takes ordinary inputs across gates, with bounded, repl
   const save = gate => JSON.stringify({ ...readShelf(null), round: { gate, seed: g.seed, moves } });
   const data = save(gate);
   assert(data.length < 2000);
+  const armed = { ...gate, hp: 1, build: { needle: 1, [arms[0]]: 1, [arms[1]]: 1 } };
+  const reversed = { ...armed, build: { needle: 1, [arms[1]]: 1, [arms[0]]: 1 } };
+  assert.notDeepEqual(new Rush(g.seed, reversed).equipped, new Rush(g.seed, armed).equipped);
+  assert.notEqual(shelfContent(save(armed)), shelfContent(save(reversed)));
   const { round } = readShelf(data);
   const copy = new Rush(round.seed, round.gate);
   for (const letter of round.moves) assert(apply(copy, letter.charCodeAt(0) - 48));
@@ -571,7 +575,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   const { createLoom, interruptedRush } = await import("../src/state/loom.ts");
   let clock = 1000, draw, dispose, frame;
   const storage = new Map();
-  const progress = "weft.tide", layout = "weft.loom.layout";
+  const progress = "weft.tide";
   let writes = 0, paints = 0;
   let hold = false, commit;
   t.mock.method(navigator.locks, "request", async (key, action) => {
@@ -645,27 +649,28 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   silent.pause();
   assert.equal(draw, undefined);
   const before = writes;
+  const remote = JSON.stringify({ ...readShelf(null), sound: true });
+  storage.set(progress, remote);
+  silent.replace(remote);
+  await Promise.resolve();
+  assert.equal(silent.revision(), remote);
+  assert.equal(silent.saved().sound, true);
+  assert.equal(silent.playing(), false);
+  assert.equal(frame.tick, 0);
+  assert.equal(writes, before);
   dispose();
   const damaged = JSON.stringify({ ...readShelf(null), round: { seed: 0, moves: "!" } });
   storage.set(progress, damaged);
   const invalid = open();
-  invalid.dock();
-  assert.equal(storage.get(layout), "float");
   assert.equal(storage.get(progress), damaged);
   await new Promise(resolve => setTimeout(resolve, 10));
-  assert(invalid.failed() && !invalid.layoutFailed());
+  assert(invalid.failed());
   assert(await invalid.prepareClose());
   invalid.start();
   draw(clock += 100);
   assert.equal(await invalid.prepareClose(), false);
   assert.equal(storage.get(progress), damaged);
   dispose();
-  const floating = open();
-  assert(!floating.docked());
-  floating.dock();
-  dispose();
-  assert.equal(storage.get(layout), "dock");
-  assert.equal(storage.get(progress), damaged);
   assert.equal(writes, before);
   for (const hz of [60, 90, 120, 144, 240]) {
     storage.clear();
@@ -721,6 +726,15 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   daily.watch();
   await Promise.resolve();
   assert.equal(daily.daily(), undefined);
+  assert.equal(writes, after);
+  const incomingRound = { seed: 42, moves: "0000" };
+  const updated = { ...daily.saved(), round: incomingRound };
+  const validated = await validateReplays(updated);
+  assert.equal(validated.tick, 4);
+  daily.replace(JSON.stringify(updated), validated);
+  await Promise.resolve();
+  assert.equal(daily.snapshot(), validated);
+  assert.equal(validated.tick, 4);
   assert.equal(writes, after);
   dispose();
 
@@ -959,6 +973,15 @@ test("all five field challenges expire and permanent threads stay bounded", () =
     assert(g.trail.length <= 192 && g.trail[0].time < 18 + 10);
   }
   assert.equal(seen.size, 5);
+});
+
+test("shelf comparisons ignore retired layouts and metadata order but preserve progress and sound", () => {
+  const save = { ...readShelf(null), round: { seed: 4, moves: "00" } };
+  const raw = JSON.stringify(save);
+  const legacy = JSON.stringify({ sound: false, dock: false, pieces: [], record: 0, round: { moves: "00", seed: 4 } });
+  assert.equal(shelfContent(raw), shelfContent(legacy));
+  assert.notEqual(shelfContent(raw), shelfContent(JSON.stringify({ ...save, sound: true })));
+  assert.notEqual(shelfContent(raw), shelfContent(JSON.stringify({ ...save, round: { seed: 4, moves: "0" } })));
 });
 
 test("daily and personal tapes are validated separately from the active run", () => {

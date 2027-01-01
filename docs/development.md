@@ -433,13 +433,31 @@ Older clients can still show separate fields. No protocol bump is needed.
 
 ### Game sync
 
-Gate game actions on the games feature. Keep a separate encrypted save
-per client and game outside the catalog. Bind the envelope to the Hub,
-game and previous revision. Check the sender, audience and revision on
-write. Load another client's save only by explicit choice. Keep the
-two-seat table independent of these saves. Serialize moves in the Hub,
-check the seated key and observed revision, and reconstruct turns from
-the edges. Drop inactive tables after a day on the next access.
+The optional `game_progress` feature provides one encrypted checkpoint
+per game outside the catalog. The last accepted entry in the ordered
+index is authoritative across senders. Only an existing recipient can
+advance the revision. The optional `waiting` field of `game_state` lists
+game slots awaiting re-encryption for this client. Keep local edits
+until a recipient shares the checkpoint. Bind the envelope to the Hub,
+game and previous revision. Check the sender and full audience. Replace
+older entries for that game atomically on a successful write.
+
+Keep one last accepted revision ID per paired writer on the current
+checkpoint. Return only the caller's ID in `GameSave.accepted`. This
+resolves a lost reply even if another device has since played several
+moves. Drop departed writers from this list on the next save.
+
+Keep a local receipt of the revision, content digest and audience. Adopt
+a verified remote checkpoint automatically when the local copy is clean.
+Recheck the profile, local data, receipt and revision before applying it.
+Preserve a running game and pending local edits. Ask which copy to keep
+only if both changed. Retain the latest signed revision while there is
+an authorized recipient, even if its author leaves. Rewrap unchanged
+progress when membership changes.
+
+Keep the two-seat table independent. Serialize moves in the Hub, check
+the seated key and observed revision, and reconstruct turns from the
+edges. Drop inactive tables after a day on the next access.
 
 ### Shared inbox
 

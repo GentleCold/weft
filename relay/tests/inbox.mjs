@@ -15,21 +15,25 @@ const { random } = await vite.ssrLoadModule("/src/vault.ts");
 const { gameScope, sharedProof } = await vite.ssrLoadModule("/@fs/" +
   new URL("../../app/src/lib/sharedEnvelope.ts", import.meta.url).pathname);
 
-function fixture() {
+function fixture(read) {
   const hub = random(32), store = new Map();
   const vault = {
-    read: key => structuredClone(store.get(key)),
+    read: key => { read?.(key); return structuredClone(store.get(key)); },
     write: rows => rows.forEach((value, key) => value === undefined ? store.delete(key) : store.set(key, value)),
   };
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const sender = publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
-  const other = random(32), later = random(32);
+  const guest = generateKeyPairSync("ed25519");
+  const other = guest.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
+  const next = generateKeyPairSync("ed25519");
+  const later = next.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
   const peer = signing_key => ({ signing_key, public_key: random(32), name: "Example" });
   const clients = [peer(sender), peer(other)];
-  const create = (parts = 0, binding = hub) => {
-    const header = { id: random(), ephemeral: random(32), sender, parts, body: "AAAA",
+  const create = (parts = 0, binding = hub, as = sender) => {
+    const header = { id: random(), ephemeral: random(32), sender: as, parts, body: "AAAA",
       keys: clients.map(c => [c.public_key, "A".repeat(64)]) };
-    const signature = sign(null, Buffer.from(sharedProof(binding, header)), privateKey).toString("hex");
+    const key = as === sender ? privateKey : as === other ? guest.privateKey : next.privateKey;
+    const signature = sign(null, Buffer.from(sharedProof(binding, header)), key).toString("hex");
     return { ...header, signature };
   };
   let inbox = new Inbox(vault, hub), changes = 0;
@@ -37,8 +41,8 @@ function fixture() {
     inbox.handle({ type, request_id: "r1", ...fields }, as, clients, () => changes++);
   const game = (action, as = sender) =>
     new Games(vault, hub).handle({ type: "game", request_id: "g1", action }, as, clients, () => changes++);
-  const save = (slot, previous = null) => ({
-    kind: "save", slot, previous, message: create(0, gameScope(hub, slot, previous)),
+  const save = (slot, previous = null, as = sender) => ({
+    kind: "save", slot, previous, message: create(0, gameScope(hub, slot, previous), as),
   });
   return { game, save, sender, clients, other, later: peer(later), create, run, store, changes: () => changes,
     restart: () => { inbox = new Inbox(vault, hub); } };
@@ -107,8 +111,122 @@ test("a game checkpoint is bound to its sender, audience, game and previous revi
   assert.equal(store.size, 3);
   clients.shift();
   assert.ok((await game(get)).error);
-  assert.deepEqual((await game({ kind: "list" }, other)).saves, []);
+  assert.equal((await game({ kind: "list" }, other)).saves.length, 2);
+  const replacement = { ...later, public_key: random(32), signing_key: random(32) };
+  clients.splice(0, clients.length, replacement);
+  assert.deepEqual((await game({ kind: "list" }, replacement.signing_key)).saves, []);
   assert.equal(store.size, 1);
+});
+
+test("revoking the last writer preserves the shared base for remaining recipients", async () => {
+  const { game, save, sender, clients, other } = fixture();
+  const last = save("rush");
+  const id = last.message.id;
+  await game(last);
+  clients.shift();
+  assert.ok((await game({ kind: "list" }, sender)).error);
+  assert.ok((await game(save("rush", null, other), other)).error);
+  const get = { kind: "get", slot: "rush", sender, id };
+  assert.deepEqual((await game(get, other)).message, last.message);
+  const next = save("rush", id, other);
+  assert.equal((await game(next, other)).error, null);
+  assert.equal((await game(get, other)).message, null);
+});
+
+test("each game has one revision across devices and racing writers cannot replace it", async () => {
+  const { game, save, sender, clients, other, later, store } = fixture();
+  const first = save("boxes");
+  assert.equal((await game(first)).error, null);
+  const id = first.message.id;
+  const stale = save("boxes", id);
+  assert.ok((await game(save("boxes", null, other), other)).error);
+  const next = save("boxes", id, other);
+  assert.equal((await game(next, other)).error, null);
+  assert.ok((await game(stale)).error);
+  assert.ok((await game({ kind: "get", slot: "boxes", sender, id })).error);
+  assert.equal(store.size, 2);
+  const current = (await game({ kind: "list" })).saves;
+  assert.deepEqual(current.map(s => s.id), [next.message.id]);
+  assert.equal((await game({ ...current[0], kind: "get" })).message.signature, next.message.signature);
+  clients.push(later);
+  const pending = await game({ kind: "list" }, later.signing_key);
+  assert.deepEqual(pending.saves, []);
+  assert.deepEqual(pending.waiting, ["boxes"]);
+  assert.ok((await game(save("boxes", null, later.signing_key), later.signing_key)).error);
+  assert.equal((await game(save("boxes", next.message.id))).error, null);
+  const included = await game({ kind: "list" }, later.signing_key);
+  assert.equal(included.saves.length, 1);
+  assert.deepEqual(included.waiting, []);
+});
+
+test("a writer can recover its own acknowledgement after several later moves", async () => {
+  const { game, save, clients, sender, other, store } = fixture();
+  const first = save("boxes");
+  await game(first);
+  const second = save("boxes", first.message.id, other);
+  await game(second, other);
+  const third = save("boxes", second.message.id, other);
+  await game(third, other);
+  const mine = (await game({ kind: "list" })).saves[0];
+  assert.equal(mine.accepted, first.message.id);
+  assert.equal(mine.id, third.message.id);
+  assert.equal(mine.receipts, undefined);
+  assert.equal((await game({ kind: "list" }, other)).saves[0].accepted, third.message.id);
+  clients.shift();
+  await game(save("boxes", third.message.id, other), other);
+  assert.equal(store.get("games-index").saves[0].receipts[sender], undefined);
+});
+
+test("reading an older multi-device index exposes only the last save and leaves copies untouched", async () => {
+  const { game, save, store, other } = fixture();
+  const old = save("boxes");
+  await game(old);
+  const before = structuredClone(store.get("games-index").saves[0]);
+  const next = save("boxes", before.id, other);
+  await game(next, other);
+  store.set("games-" + before.sender + "-boxes", old.message);
+  store.get("games-index").saves.unshift(before);
+  const snapshot = structuredClone(store);
+  const latest = (await game({ kind: "list" })).saves;
+  assert.deepEqual(latest.map(s => s.id), [next.message.id]);
+  assert.deepEqual(store, snapshot);
+  assert.ok((await game(save("boxes", before.id))).error);
+  assert.deepEqual(store, snapshot);
+  assert.equal((await game(save("boxes", next.message.id))).error, null);
+  assert.equal(store.size, 2);
+});
+
+test("a missing body retains the visible revision for an explicit conditional repair", async () => {
+  const { game, save, store, sender, other } = fixture();
+  const initial = save("boxes");
+  const id = initial.message.id;
+  await game(initial);
+  store.delete("games-" + sender + "-boxes");
+  const missing = await game({ kind: "get", slot: "boxes", sender, id }, other);
+  assert.ok(missing.error);
+  assert.equal(missing.message, null);
+  assert.equal(missing.saves[0].id, id);
+  assert.equal((await game(save("boxes", id, other), other)).error, null);
+  assert.ok((await game(save("boxes", id))).error);
+});
+
+test("only an unreadable body can request repair during a failed vault read", async () => {
+  let fault;
+  const { game, save, sender, other } = fixture(key => {
+    if (fault && key !== "games-index") throw fault;
+  });
+  const initial = save("boxes");
+  await game(initial);
+  const id = initial.message.id;
+  const get = { kind: "get", slot: "boxes", sender, id };
+  for (fault of [new DOMException("Damaged", "OperationError"), new SyntaxError()]) {
+    const reply = await game(get, other);
+    assert.ok(reply.error);
+    assert.equal(reply.message, null);
+    assert.equal(reply.saves[0].id, id);
+  }
+  fault = new Error("Unavailable");
+  await assert.rejects(game(get, other), fault);
 });
 
 test("the persisted table admits two seats and only commits a fresh legal move on the correct turn", async () => {

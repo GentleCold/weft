@@ -6,7 +6,7 @@ import { binary, sameClients } from "./inbox";
 import { random, type Vault } from "./vault";
 
 type Index = {
-  saves: (GameSave & { recipients: string[] })[];
+  saves: (GameSave & { recipients: string[]; receipts?: Record<string, string> })[];
   table: GameTable | null;
   expires: number;
 };
@@ -14,7 +14,7 @@ type Index = {
 const index = "games-index";
 const key = (save: GameSave) => "games-" + save.sender + "-" + save.slot;
 
-// One bounded table, independent of each client's encrypted private games.
+// One bounded table, independent of the two shared encrypted checkpoints.
 // All actions run in the Hub's serialized control queue.
 export class Games {
   constructor(private vault: Vault, private hub: string) {}
@@ -28,8 +28,15 @@ export class Games {
     const state = await this.vault.read<Index>(index) ?? { saves: [], table: null, expires: 0 };
     const writes = new Map<string, unknown>();
     const active = (id: string) => clients.some(c => c.signing_key === id);
+    // The last entry in commit order stays authoritative after its author
+    // leaves. Only original recipients still paired can read or rewrap it.
+    const heads = new Map(state.saves.map(save => [save.slot, save]));
+    const paired = new Set(clients.map(client => client.public_key));
+    for (const [slot, head] of heads) {
+      if (!head.recipients.some(key => paired.has(key))) heads.delete(slot);
+    }
     state.saves = state.saves.filter(save => {
-      if (active(save.sender)) return true;
+      if (heads.has(save.slot) && save.recipients.some(key => paired.has(key))) return true;
       writes.set(key(save), undefined);
       return false;
     });
@@ -38,38 +45,64 @@ export class Games {
       state.table = null;
       writes.set(index, state);
     }
-    const visible = () => state.saves.filter(s => s.recipients.includes(me.public_key));
+    const visible = () => state.saves.filter(s => heads.get(s.slot) === s && s.recipients.includes(me.public_key));
     const finish = async (ok: boolean, message: SharedMessage | null = null): Promise<HubToClient> => {
       if (writes.size) {
         writes.set(index, state);
         await this.vault.write(writes);
         changed();
       }
-      const saves = visible().map(({ slot, sender, id, previous, at }) => ({ slot, sender, id, previous, at }));
+      const saves = visible().map(({ slot, sender, id, previous, at, receipts }) => ({
+        slot, sender, id, previous, at, accepted: receipts?.[signer],
+      }));
+      const waiting = [...heads.values()].filter(s => !s.recipients.includes(me.public_key)).map(s => s.slot);
       return {
-        type: "game_state", request_id, clients, saves, table: state.table, message, error: ok ? null : "changed",
+        type: "game_state", request_id, clients, saves, waiting, table: state.table, message,
+        error: ok ? null : "changed",
       };
     };
     if (action.kind === "list") return finish(true);
     if (action.kind === "get") {
       const save = visible().find(s => s.id === action.id && s.sender === action.sender && s.slot === action.slot);
-      const message = save && await this.vault.read<SharedMessage>(key(save));
+      if (!save) return finish(false);
+      let message: SharedMessage | undefined;
+      try {
+        message = await this.vault.read<SharedMessage>(key(save));
+      } catch (error) {
+        // Expose the still-authoritative manifest for a damaged body only.
+        // Storage outages and index errors must never prompt replacement.
+        if (!(error instanceof SyntaxError || error instanceof DOMException && error.name === "OperationError")) {
+          throw error;
+        }
+      }
       return finish(!!message, message);
     }
     if (action.kind === "save") {
       const { slot, previous } = action;
       if ((slot !== "boxes" && slot !== "rush") || !action.message) return finish(false);
-      const old = state.saves.find(s => s.slot === slot && s.sender === signer);
+      const old = heads.get(slot);
       const { id, sender, ephemeral, keys, body, parts, signature } = action.message;
       const message = { id, sender, ephemeral, keys, body, parts, signature };
-      if (previous !== (old?.id ?? null) || typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
+      if (old && !old.recipients.includes(me.public_key) ||
+          previous !== (old?.id ?? null) || typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
           id === previous || sender !== signer || typeof ephemeral !== "string" || !/^[a-f0-9]{64}$/.test(ephemeral) ||
           parts !== 0 || !sameClients(message, clients) || !binary(body, GAME_BODY + 16) ||
           !await verifySignature(sender, signature, sharedProof(gameScope(this.hub, slot, previous), message))) {
         return finish(false);
       }
-      const save = { id, slot, previous, sender, at: Date.now(), recipients: keys.map(([recipient]) => recipient) };
-      state.saves = [...state.saves.filter(s => s !== old), save];
+      // One acknowledgement per current writer, regardless of the number of later moves.
+      const receipts: Record<string, string> = {};
+      for (const { signing_key } of clients) {
+        const last = old?.receipts?.[signing_key];
+        if (last) receipts[signing_key] = last;
+      }
+      receipts[signer] = id;
+      const save = { id, slot, previous, sender, at: Date.now(), receipts,
+        recipients: keys.map(([recipient]) => recipient) };
+      // Reading a pre-upgrade index must not delete independent client saves.
+      for (const prior of state.saves) if (prior.slot === slot) writes.set(key(prior), undefined);
+      heads.set(slot, save);
+      state.saves = [...state.saves.filter(s => s.slot !== slot), save];
       writes.set(key(save), message);
       return finish(true);
     }

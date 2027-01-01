@@ -7,10 +7,10 @@ import {
 import { pilot } from "../lib/pilot";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
-const journal = () => profileKey("weft.interruptedRush");
-export const rushJournal = () => localStorage.getItem(journal());
+export const journalKey = () => profileKey("weft.interruptedRush");
+export const rushJournal = () => localStorage.getItem(journalKey());
 export function retireJournal(entry: string | null) {
-  if (entry !== null && rushJournal() === entry) localStorage.removeItem(journal());
+  if (entry !== null && rushJournal() === entry) localStorage.removeItem(journalKey());
 }
 
 // A closing document cannot await the profile lock. A checkpoint supersedes
@@ -34,7 +34,6 @@ export function localShelf(raw: string | null) {
     try {
       const previous = readShelf(localStorage.getItem(profileKey("weft.expedition")) ??
         localStorage.getItem(profileKey("weft.rush")), true);
-      shelf.dock = previous.dock;
       shelf.sound = previous.sound;
     } catch { /* The album reports unreadable earlier work. */ }
   }
@@ -65,31 +64,10 @@ export function createLoom(
     if (recovering && latest !== raw && other !== staged) return true;
     return other !== undefined && other !== staged && other !== raw;
   }
-  // Both games share the window. Changing its layout must not write either game's progress.
-  const layout = profileKey("weft.loom.layout");
-  const readLayout = () => {
-    const raw = localStorage.getItem(layout);
-    if (raw === null) return null;
-    if (raw !== "float" && raw !== "dock") throw new Error("Invalid game layout");
-    return raw === "dock";
-  };
-  let initial = shelf.dock, invalidLayout = false;
-  try { initial = readLayout() ?? shelf.dock; } catch { invalidLayout = true; }
-  const [docked, setDocked] = createSignal(initial);
-  const [layoutFailed, setLayoutFailed] = createSignal(invalidLayout);
-  function dock() {
-    const next = !docked();
-    setDocked(next);
-    try {
-      if (!currentProfile() || leavePending()) return void setLayoutFailed(true);
-      if (readLayout() !== next) localStorage.setItem(layout, next ? "dock" : "float");
-      setLayoutFailed(false);
-      checkpoint?.();
-    } catch { setLayoutFailed(true); }
-  }
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
   const [conflict, setConflict] = createSignal(malformed);
+  const [alternative, setAlternative] = createSignal<{ latest: string | null }>();
   const [badRecovery, setBadRecovery] = createSignal(malformed);
   const [unsaved, setUnsaved] = createSignal(!!pending);
   const [playing, play] = createSignal(false);
@@ -130,7 +108,7 @@ export function createLoom(
   function tape(): Tape { return { seed: game.seed, moves, gate: origin, day: daily() }; }
   let disposed = false;
   let writing: Promise<void> | undefined;
-  function store(raw: string) {
+  function store(raw: string, base = stored) {
     pending = raw;
     const reject = () => { if (!disposed && raw === pending) setFailed(true); };
     const commit = () => {
@@ -138,9 +116,13 @@ export function createLoom(
       if (!currentProfile() || leavePending()) return reject();
       const latest = localStorage.getItem(key);
       const entry = rushJournal(), other = interruptedRush(latest, entry);
-      if (latest !== stored && latest !== raw || journalConflict(other, raw, latest)) {
+      const interrupted = journalConflict(other, raw, latest);
+      if (latest !== base && latest !== raw || interrupted) {
         readShelf(latest);
-        if (!disposed) setConflict(true);
+        if (!disposed) {
+          setAlternative(interrupted ? undefined : { latest });
+          setConflict(true);
+        }
         return;
       }
       localStorage.setItem(key, raw);
@@ -148,6 +130,8 @@ export function createLoom(
       pending = undefined;
       recovering = false;
       if (!disposed) {
+        setAlternative(undefined);
+        setConflict(false);
         setUnsaved(false);
         setFailed(false);
       }
@@ -180,10 +164,10 @@ export function createLoom(
           return;
         }
         if (pending === stored) {
-          if (other === staged && staged) localStorage.removeItem(journal());
+          if (other === staged && staged) localStorage.removeItem(journalKey());
           return;
         }
-        localStorage.setItem(journal(), JSON.stringify({ base: stored, raw: pending }));
+        localStorage.setItem(journalKey(), JSON.stringify({ base: stored, raw: pending }));
         staged = pending;
       }
     } catch { if (!disposed) setFailed(true); }
@@ -409,7 +393,12 @@ export function createLoom(
     saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, prepareClose, start,
     revision: () => stored,
     settled: () => writing,
-    badRecovery, reload,
+    badRecovery, reload, alternative,
+    keep() {
+      const other = alternative();
+      // The other window may have received another revision while the choice was visible.
+      if (other && pending && !disposed) store(pending, other.latest);
+    },
     discard() { pending = undefined; },
     automatic, toggle, manual, picked, daily, watch, replay, fast,
     faster() { speed(!fast()); },
@@ -418,6 +407,21 @@ export function createLoom(
     choose(index: number) { choose(SELECT + index); },
     redraw() { choose(REDRAW); },
     sound() { shelf.sound = !shelf.sound; save(); sound(3); },
-    docked, dock, layoutFailed,
+    replace(raw: string, resumed?: Rush) {
+      // The sync layer has validated every tape and waits for the current run to stop.
+      stored = raw;
+      shelf = readShelf(raw);
+      publish(shelf);
+      mark(false);
+      manual();
+      const round: Tape | undefined = shelf.round ?? (daily() === undefined ? undefined : today());
+      setDay(round?.day);
+      game = resumed ?? new Rush(round?.seed ?? seed(), round?.gate);
+      origin = shelf.round?.gate;
+      moves = shelf.round?.moves ?? "";
+      cursor = resumed ? moves.length : 0;
+      restore(true);
+      resume();
+    },
   };
 }

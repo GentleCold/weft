@@ -1644,7 +1644,7 @@ function fields(value: object, allowed: string[]) {
 }
 
 export function readShelf(raw: string | null, earlier = false): Shelf {
-  if (raw === null) return { sound: false, dock: true, pieces: [], record: 0 };
+  if (raw === null) return { pieces: [], record: 0, sound: false, dock: true };
   if (raw.length > 240000) throw new Error("Invalid album");
   const data: Shelf = JSON.parse(raw);
   const { pieces, record, sound, dock } = data;
@@ -1694,7 +1694,16 @@ export function readShelf(raw: string | null, earlier = false): Shelf {
       throw new Error("Invalid gate");
     }
   }
-  return { pieces, record, sound, dock, round, best, daily };
+  // Keep the existing save format, but layout now follows the device's available space.
+  return { pieces, record, sound, dock: true, round, best, daily };
+}
+
+export function shelfContent(raw: string) {
+  return JSON.stringify(readShelf(raw), (field, value) => {
+    // A gate restores weapon attacks in acquisition order.
+    if (field === "build" || !value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
 }
 
 // Receiving a save replaces the local records. Require the active tape to
@@ -1704,6 +1713,7 @@ export async function validateReplays(
 ) {
   // A daily high score can occupy both record slots.
   if (best && daily && JSON.stringify(best) === JSON.stringify(daily)) daily = undefined;
+  let resumed: Rush | undefined;
   let start = performance.now();
   for (const tape of [round, daily, best]) {
     if (!tape) continue;
@@ -1719,5 +1729,7 @@ export async function validateReplays(
     if (tape === round ? game.done : !game.done || !("points" in tape) || game.points !== tape.points) {
       throw new Error("Inconsistent replay result");
     }
+    if (tape === round) resumed = game;
   }
+  return resumed;
 }

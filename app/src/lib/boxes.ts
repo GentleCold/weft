@@ -74,6 +74,11 @@ export function readSelection(raw: string | null) {
   return raw === "boxes";
 }
 
+export function serializeBoard({ cols, rows, rules: { first, opponent }, moves }: Board) {
+  const size = cols === rows ? cols : [cols, rows];
+  return JSON.stringify({ rules: { size, first, opponent }, moves });
+}
+
 export function resumeBoard(raw: string | null) {
   if (raw === null) return board();
   if (raw.length > 2048) throw new Error("Invalid board");
@@ -152,10 +157,17 @@ export function suggest(b: Board, level = b.rules.opponent) {
   const gain = (e: Edge) => e.cells.filter(c => b.sides[c] === 3).length;
   const safe = (e: Edge) => e.cells.every(c => b.sides[c] < 2);
   const exact = level === "expert" && free.length <= 13;
-  const pick = (edges: Edge[]) => edges[Math.floor(Math.random() * edges.length)];
+  // Two clients can resume the same position while the computer is thinking.
+  // Break ties from the move history so both produce the same reply chain.
+  let seed = b.moves.reduce((n, id) => Math.imul(n ^ (id + 1), 16777619), b.rows * 31 + b.cols);
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  }
+  const pick = (edges: Edge[]) => edges[Math.floor(random() * edges.length)];
   function choose() {
     if (exact) return endgame(free, b.owners.length);
-    if (level === "easy" && Math.random() < .45) return pick(free);
+    if (level === "easy" && random() < .45) return pick(free);
     const captures = free.filter(gain);
     if (captures.length) return captures.find(e => gain(e) === 2) ?? pick(captures);
     const quiet = free.filter(safe);
@@ -166,4 +178,20 @@ export function suggest(b: Board, level = b.rules.opponent) {
   const edge = choose();
   const reason = gain(edge) ? "capture" : safe(edge) ? "safe" : exact ? "endgame" : "chain";
   return { id: edge.id, reason } as const;
+}
+
+// Two copies can be at different points in a chain of computer captures.
+// A human move, undo, or changed rule still requires an explicit choice.
+export function compareReplies(local: Board, remote: Board) {
+  const ahead = local.moves.length > remote.moves.length;
+  const longer = ahead ? local : remote;
+  let b = ahead ? remote : local;
+  if (b.cols !== longer.cols || b.rows !== longer.rows || b.rules.first !== longer.rules.first ||
+      b.rules.opponent === "local" || b.rules.opponent !== longer.rules.opponent ||
+      b.moves.some((id, i) => id !== longer.moves[i])) return "conflict";
+  for (const id of longer.moves.slice(b.moves.length)) {
+    if (b.turn !== 2 || suggest(b)?.id !== id) return "conflict";
+    b = play(b, id);
+  }
+  return ahead ? "write" : "read";
 }

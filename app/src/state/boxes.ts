@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 
-import { board, play, readSelection, resumeBoard, undo, type Board, type Rules } from "../lib/boxes";
+import { board, play, readSelection, resumeBoard, serializeBoard, undo, type Board, type Rules } from "../lib/boxes";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
 export function createBoxes(saved?: () => void) {
@@ -47,8 +47,7 @@ export function createBoxes(saved?: () => void) {
       // Only the latest pending move matters. Compare and write under the same profile lock.
       if (next !== current) return;
       if (!currentProfile() || leavePending()) return void setFailed("save");
-      const { rules, moves } = next;
-      const raw = JSON.stringify({ rules, moves });
+      const raw = serializeBoard(next);
       const latest = localStorage.getItem(key);
       if (latest !== stored && latest !== raw) {
         // Only offer to replace the local position if the other save is readable.

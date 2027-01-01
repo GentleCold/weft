@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { board, opponents, play, readSelection, resumeBoard, limit, suggest, undo } from "../src/lib/boxes.ts";
+import {
+  board, compareReplies, opponents, play, readSelection, resumeBoard, serializeBoard, limit, suggest, undo,
+} from "../src/lib/boxes.ts";
 
 const sizes = [1, 2, 3, 4, 5, 12, [1, 12], [12, 1], [4, 7], [11, 6]];
 const small = { size: 3, first: 1, opponent: "local" };
@@ -132,4 +134,39 @@ test("expert can decline a capture to win a longer chain, matching exhaustive pl
   assert.equal(play(start, 16).gain, 1);
   assert.equal(margin(start), 2);
   assert.equal(values.size, 127);
+});
+
+test("a default game and its resumed copy save the same computer reply", () => {
+  const a = play(board(), 0);
+  const b = resumeBoard(JSON.stringify({ moves: a.moves, rules: { ...a.rules, size: [4, 4] } }));
+  const reply = game => serializeBoard(play(game, suggest(game).id));
+  assert.equal(reply(a), reply(b));
+});
+
+test("only deterministic continuations of the same computer turn converge without a choice", () => {
+  const moves = [0, 3, 4];
+  const start = moves.reduce(play, board({ ...small, opponent: "normal" }));
+  const capture = play(start, suggest(start).id);
+  const next = play(capture, suggest(capture).id);
+  assert.equal(capture.turn, 2);
+  assert.equal(next.turn, 1);
+  assert.equal(compareReplies(start, next), "read");
+  assert.equal(compareReplies(next, capture), "write");
+  assert.equal(compareReplies(start, play(start, 1)), "conflict");
+  assert.equal(compareReplies(next, undo(next)), "conflict");
+  assert.equal(compareReplies(start, play(next, suggest(next).id)), "conflict");
+  assert.equal(compareReplies(moves.reduce(play, board(small)), next), "conflict");
+  assert.equal(compareReplies(moves.reduce(play, board({ ...small, opponent: "easy" })), next), "conflict");
+});
+
+test("simultaneously resumed computer turns agree across clients at every difficulty", () => {
+  for (const opponent of ["easy", "normal", "expert"]) {
+    let a = board({ ...small, opponent, first: 2 });
+    while (a.moves.length < a.lines.length) {
+      const b = resumeBoard(JSON.stringify({ rules: a.rules, moves: a.moves }));
+      const move = suggest(a);
+      assert.deepEqual(suggest(b), move);
+      a = play(a, move.id);
+    }
+  }
 });

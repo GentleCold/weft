@@ -15,10 +15,9 @@ import { sessionOf, threadNotice } from "../state/hub";
 import { createLoom } from "../state/loom";
 import { asking, beforeGameClose, confirm, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
-import { Boxes } from "./Boxes";
-import { GameLobby, type GamePage } from "./GameLobby";
+import { Boxes, TableInvite } from "./Boxes";
 import { painter, sprite } from "./glow";
-import { Icon, IconButton, Segmented } from "./ui";
+import { Icon, IconButton, Menu, Segmented, type MenuItem } from "./ui";
 import { Album, FabricView, Textile, woven, type Artwork } from "./Weaving";
 import "../styles/loom.css";
 
@@ -211,12 +210,11 @@ function GameWindow(props: {
   sync: ReturnType<typeof createGameSync>; onClose: () => void; restored: () => void; full: boolean; toggle: () => void;
 }) {
   const sync = props.sync;
-  const [page, navigate] = createSignal<GamePage>();
-  const visitedTable = createMemo<boolean>((visited = false) => !!sync.seat() && (visited || page() === "table"));
-  const showPage = (next?: GamePage) => { navigate(next); focus(); };
+  const [atTable, setTable] = createSignal(false);
+  const visitedTable = createMemo<boolean>((visited = false) => !!sync.seat() && (visited || atTable()));
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
-  const match = createBoxes(sync.save);
+  const match = createBoxes(sync.saveBoard);
   const visitedBoard = createMemo<boolean>((visited = false) => visited || match.active());
   const [setup, configure] = createSignal(false);
   const [album, setAlbum] = createSignal(false);
@@ -235,15 +233,64 @@ function GameWindow(props: {
   };
   const reset = () => { drag = aim = undefined; keys.clear(); };
   const game = createLoom(
-    (r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still(), sync.save, sync.trackResume,
+    (r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still(), sync.saveRush, sync.trackResume,
   );
   const { saved, snapshot: run, playing, pause } = game;
   const done = () => run().done;
   const choices = () => !game.replay() && !game.restoring() && run().choosing;
   const start = () => { focus(); game.start(); };
   const focus = () => root.focus({ preventScroll: true });
+  const actions: MenuItem[] = [
+    { label: label.book, icon: "fieldGuide", onSelect: () => { setBook(true); focus(); } },
+    { label: label.album, icon: "tiles", onSelect: () => { setAlbum(true); focus(); } },
+    {
+      get label() { return saved().sound ? label.mute : label.sound; },
+      get icon() { return saved().sound ? "sound" : "muted"; },
+      get disabled() { return game.restoring(); },
+      onSelect: () => { game.sound(); focus(); },
+    },
+  ];
   const show = (art?: Artwork) => { view(art); focus(); };
-  const nested = () => book() || album() || !!viewed() || setup() || !!page();
+  const nested = () => book() || album() || !!viewed() || setup() || atTable();
+  const enter = () => { configure(false); setTable(true); focus(); };
+  const slot = () => match.active() ? "boxes" : "rush";
+  const tableError = () => match.active() && sync.actionFailed();
+  const recovery = () => !match.active() && sync.recovery();
+  const issue = () => sync.conflicts()[slot()];
+  const resolve = async (keep: boolean) => {
+    const key = slot(), current = issue();
+    if (!current) return;
+    if (keep && current.invalid && !await confirm(t.gameSync.replace, t.gameSync.repair)) return;
+    if (!root.isConnected || key !== slot() || current !== issue()) return;
+    focus();
+    sync.resolve(key, keep);
+  };
+  const ready = (key: ReturnType<typeof slot>) => key === "boxes"
+    ? !match.unsaved() && !match.failed() && !match.conflict() && !setup()
+    : !playing() && !game.replay() && !game.restoring() && !game.unsaved() && !game.failed() && !game.conflict() &&
+      !album() && !viewed() && !book();
+  let conflictBar!: HTMLDivElement, keepProgress!: HTMLButtonElement;
+  createEffect(() => [
+    !!sync.online() && !nested() && !recovery() && !sync.waiting(slot()) && !!issue() && ready(slot()),
+    !!issue()?.local,
+  ], ([show, keep]) => {
+    const active = document.activeElement;
+    if (!show && conflictBar.contains(active) || !keep && active === keepProgress) focus();
+    conflictBar.hidden = !show;
+    keepProgress.hidden = !keep;
+  });
+  sync.connect({
+    ready,
+    revision: key => key === "boxes" ? match.revision() : game.revision(),
+    apply(key, raw, resumed) {
+      const inside = root.contains(document.activeElement);
+      if (key === "rush") game.replace(raw, resumed);
+      else match.reload();
+      if (inside) requestAnimationFrame(() => {
+        if (root.isConnected && document.activeElement === document.body) focus();
+      });
+    },
+  });
   let depth = 0, fullDepth = 0;
   const toggleFull = () => {
     fullDepth = depth;
@@ -339,7 +386,7 @@ function GameWindow(props: {
     release(event);
     // Only the primary touch gets a browser click. Keep the other hand
     // free to tap controls while the steering pointer is captured.
-    if (match.active() || page() || event.pointerType !== "touch" || event.isPrimary ||
+    if (match.active() || nested() || event.pointerType !== "touch" || event.isPrimary ||
         !(event.target instanceof Element)) return;
     const button = event.target.closest("button");
     if (button?.contains(document.elementFromPoint(event.clientX, event.clientY))) button.click();
@@ -365,7 +412,7 @@ function GameWindow(props: {
     } finally { closing = false; }
   }));
   function back() {
-    if (page()) navigate(page() === "lobby" ? undefined : "lobby");
+    if (atTable()) setTable(false);
     else if (setup()) configure(false);
     else if (viewed()) view(undefined);
     else if (album()) setAlbum(false);
@@ -374,11 +421,10 @@ function GameWindow(props: {
     else return props.onClose();
     focus();
   }
-  createEffect(() => [album(), viewed(), book(), setup(), props.full, page()] as const,
+  createEffect(() => [album(), viewed(), book(), setup(), props.full, atTable()] as const,
     ([open, art, guide, settings, full, layer]) => {
       const trail = [];
-      if (layer) trail.push(() => showPage());
-      if (layer && layer !== "lobby") trail.push(back);
+      if (layer) trail.push(back);
       if (open) trail.push(() => { setAlbum(false); focus(); });
       if (art) trail.push(() => show());
       if (guide) trail.push(() => { setBook(false); focus(); });
@@ -390,7 +436,7 @@ function GameWindow(props: {
       dialogTrail(trail);
       return () => { dialogTrail([]); };
   });
-  createEffect(() => page() === "table" ? !sync.seat() :
+  createEffect(() => atTable() ? !sync.seat() :
     !nested() && (match.active() ? match.conflict() : game.conflict()), replaced => {
     if (!replaced) return;
     // Removing the board also removes its focused edge. Keep Escape in the game.
@@ -457,8 +503,8 @@ function GameWindow(props: {
     }
   };
   return <section ref={root} tabindex={-1}
-    class={{ loom: true, docked: game.docked(), immersive: props.full }}
-    aria-label={page() ? t.gameSync.title : match.active() ? t.boxes.title : label.title}
+    class={{ loom: true, immersive: props.full }}
+    aria-label={atTable() ? t.gameSync.table : match.active() ? t.boxes.title : label.title}
     onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
     onPointerMove={move} onPointerUp={lift} onLostPointerCapture={release} onPointerCancel={release}>
     <header class="loom-head">
@@ -467,10 +513,9 @@ function GameWindow(props: {
           options={[{ value: "rush", label: label.title }, { value: "boxes", label: t.boxes.title }]}
           onChange={v => { if (v === "boxes") pause(); match.switchTo(v === "boxes"); }} />
       }>
-        <IconButton icon="back" label={page() ? page() === "lobby" ? t.gameSync.back : t.gameSync.title :
-          setup() ? t.boxes.back : viewed() && album() ? label.album : label.back}
-          onClick={back} />
-        <h2>{page() ? page() === "lobby" ? t.gameSync.title : t.gameSync.table :
+        <IconButton icon="back" label={setup() || atTable() ? t.boxes.back :
+          viewed() && album() ? label.album : label.back} onClick={back} />
+        <h2>{atTable() ? t.gameSync.table :
           viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
       </Show>
       <span class="grow" />
@@ -478,22 +523,7 @@ function GameWindow(props: {
         <Show when={playing()}>
           <IconButton icon="pause" label={label.pause} onClick={() => { pause(); focus(); }} />
         </Show>
-        <button type="button" class="rush-help" onClick={() => { setBook(true); focus(); }}>{label.book}</button>
-        <IconButton disabled={game.restoring()} icon={saved().sound ? "sound" : "muted"}
-          label={saved().sound ? label.mute : label.sound} onClick={() => { game.sound(); focus(); }} />
-        <IconButton icon="tiles" label={label.album} onClick={() => { setAlbum(true); focus(); }} />
-      </Show>
-      <Show when={match.active() && !nested()}>
-        <small class="boxes-mode">{t.boxes[match.game().rules.opponent]}</small>
-      </Show>
-      <Show when={!nested() && !playing()}>
-        <IconButton icon="network" label={t.gameSync.title} onClick={() => showPage("lobby")} />
-      </Show>
-      <Show when={!narrow() && !props.full}>
-        <span class="loom-layout">
-          <IconButton disabled={game.restoring()} icon={game.docked() ? "gameWindow" : "columns"}
-            label={game.docked() ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
-        </span>
+        <Menu label={label.more} items={actions} />
       </Show>
       <Show when={!narrow() || props.full}>
         <IconButton icon={props.full ? "shrink" : "expand"} label={props.full ? label.restore : label.fullscreen}
@@ -509,7 +539,6 @@ function GameWindow(props: {
       </button>
     }</Show>
     <Show when={match.selectionFailed()}><small role="alert">{label.selectionFailed}</small></Show>
-    <Show when={game.layoutFailed()}><small role="alert">{label.layoutFailed}</small></Show>
     <Show when={game.failed()}><small role="alert">{label.failed(label.title)}</small></Show>
     <Show when={match.failed() || match.conflict() && !match.active()}>
       <small role="alert">
@@ -520,54 +549,74 @@ function GameWindow(props: {
       </small>
     </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
-    <Show when={page()} keyed>{layer => <>
-      <Show when={sync.failed()}>
-        <small role="alert">{t.gameSync.failed}
-          <button class="link" type="button" onClick={() => { focus(); sync.refresh(); }}>{t.gameSync.refresh}</button>
+    <Show when={!sync.online()} fallback={
+      <Show when={tableError() || sync.saveFailed(slot())}>
+        <small class="game-alert" role="alert">
+          {tableError() ? t.gameSync.unconfirmed : t.gameSync.failed}
+          <button class="link" type="button" onClick={() => { focus(); sync.refresh(); }}>
+            {tableError() ? t.gameSync.refresh : t.gameSync.retry}
+          </button>
         </small>
       </Show>
-      <Show when={layer === "table"} fallback={
-        <GameLobby sync={sync} initial={match.game()} creating={layer === "create"} show={showPage} focus={focus}
-          reload={() => {
-            if (sync.recovery()) match.switchTo(false);
-            sync.refresh();
-            props.restored();
-          }}
-          localError={!!match.failed() || game.failed() || game.conflict() || match.conflict() || game.layoutFailed()}
-          pending={game.unsaved() || match.unsaved()} restored={props.restored}
-          revision={slot => slot === "boxes" ? match.revision() : game.revision()}
-          blocked={slot => game.unsaved() || match.unsaved() ||
-            (slot === "rush" ? game.restoring() || game.failed() : !!match.failed())} />
-      }>
-        <Show when={!sync.seat()}>
-          <div class="boxes-setup">
-            <p role="status">{t.gameSync.closed}</p>
-            <button type="button" class="loom-main" onClick={back}>{t.gameSync.title}</button>
-          </div>
-        </Show>
-      </Show>
-    </>}</Show>
+    }>
+      <small class="game-alert" role="status">{sync.upgrade() ? t.gameSync.upgrade : t.gameSync.offline}</small>
+    </Show>
+    <Show when={!nested() && recovery() && ready("rush")}>
+      <small class="game-alert" role="alert">
+        {t.gameSync.recovery}
+        <button class="link" type="button" disabled={match.unsaved()} onClick={() => {
+          if (ready("rush") && !match.unsaved()) game.reload(props.restored);
+        }}>{t.gameSync.restore}</button>
+      </small>
+    </Show>
+    <Show when={sync.online() && !nested() && !recovery() && sync.waiting(slot())}>
+      <small class="game-alert" role="status">{t.gameSync.awaiting}</small>
+    </Show>
+    <div class="game-conflict" role="alert" ref={conflictBar} hidden>
+      <span>{issue()?.invalid ? issue()?.local ? t.gameSync.invalid : t.gameSync.noCopy
+        : t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
+      <button type="button" ref={keepProgress} disabled={sync.resolving(slot())} onClick={() => resolve(true)}>
+        {issue()?.invalid ? t.gameSync.repair : t.gameSync.keep}
+      </button>
+      <button type="button" disabled={sync.resolving(slot())} onClick={() => resolve(false)}>
+        {issue()?.invalid ? t.gameSync.retry : t.gameSync.load}
+      </button>
+    </div>
+    <Show when={atTable() && !sync.seat()}>
+      <div class="boxes-setup">
+        <p role="status">{t.gameSync.closed}</p>
+        <button type="button" class="loom-main" onClick={back}>{t.boxes.back}</button>
+      </div>
+    </Show>
     <Show when={visitedTable()}>
-      <Boxes live={sync} match={match} setup={false} away={page() !== "table"}
-        configure={() => { if (page() === "table") showPage(); }} />
+      <Boxes live sync={sync} match={match} setup={false} away={!atTable()} enter={enter} focus={focus}
+        configure={() => { if (atTable()) back(); }} />
     </Show>
     <Show when={visitedBoard()}>
+      <TableInvite sync={sync} focus={focus} enter={enter}
+        away={!match.active() || atTable() || setup() && !match.conflict()} />
       <Show when={!match.conflict()} fallback={
-        <div class="boxes-setup" hidden={!match.active() || !!page()}>
+        <div class="boxes-setup" hidden={!match.active() || atTable()}>
           <p role="alert">{t.boxes.conflict}</p>
           <button type="button" class="loom-main" onClick={() => { match.reload(); configure(false); focus(); }}>
             {t.boxes.reload}
           </button>
         </div>
       }>
-        <Boxes match={match} setup={setup()} away={!match.active() || !!page()}
+        <Boxes sync={sync} enter={enter} focus={focus} match={match} setup={setup()} away={!match.active() || atTable()}
           configure={v => { configure(v); focus(); }} />
       </Show>
     </Show>
     <Show when={game.conflict() && !match.active() && !nested()}>
       <div class="boxes-setup">
-        <p role="alert">{game.badRecovery() ? label.badRecovery : label.conflict}</p>
-        <button type="button" class="loom-main" disabled={match.unsaved()} onClick={() => game.reload(props.restored)}>
+        <p role="alert">
+          {game.badRecovery() ? label.badRecovery : game.alternative() ? label.chooseWindow : label.conflict}
+        </p>
+        <Show when={game.alternative()}>
+          <button type="button" class="loom-main" onClick={() => { focus(); game.keep(); }}>{label.keepWindow}</button>
+        </Show>
+        <button type="button" class={game.alternative() ? "link" : "loom-main"} disabled={match.unsaved()}
+          onClick={() => game.reload(props.restored)}>
           {label.reload}
         </button>
       </div>
@@ -622,7 +671,7 @@ function GameWindow(props: {
             <Show when={playing()} fallback={<>
               <Show when={reward()} fallback={
                 <div class="rush-guide">
-                  <strong>{run().tick ? label.paused : label.intro}</strong>
+                  <Show when={run().tick}><strong>{label.paused}</strong></Show>
                   <p>{run().tick ? hint() : label.rule}</p>
                   <small>{touch ? label.touch : label.key}</small>
                 </div>
@@ -697,9 +746,11 @@ function GameWindow(props: {
               <strong>{rare(run().choices[0]) ? label.chooseRelic : label.choose}</strong>
               <span>{label.weaponsHeld(run().held)} · {level()}</span>
             </div>
-            <For each={run().choices} keyed={skill => skill}>{(skill, i) =>
-              <Card skill={skill()} index={i()} build={run().build} choose={() => choose(i())} />
-            }</For>
+            <Show when={run().build} keyed>{build =>
+              <For each={run().choices} keyed={skill => skill}>{(skill, i) =>
+                <Card skill={skill()} index={i()} build={build} choose={() => choose(i())} />
+              }</For>
+            }</Show>
             <footer class="rush-actions">
               <Show when={!rare(run().choices[0])}>
                 <button type="button" class="rush-redraw" disabled={!run().rerolls}

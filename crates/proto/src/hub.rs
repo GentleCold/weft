@@ -117,6 +117,9 @@ pub struct GameSave {
     pub sender: String,
     pub id: String,
     pub previous: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub accepted: Option<String>,
     #[ts(type = "number")]
     pub at: u64,
 }
@@ -413,6 +416,10 @@ pub enum HubToClient {
         request_id: String,
         clients: Vec<SharingClient>,
         saves: Vec<GameSave>,
+        /// Slots awaiting re-encryption for a newly paired client.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        waiting: Option<Vec<GameSlot>>,
         table: Option<GameTable>,
         message: Option<SharedMessage>,
         error: Option<String>,
