@@ -37,13 +37,14 @@ function Setup(props: {
   const [width, setWidth] = createSignal(String(cols));
   const [height, setHeight] = createSignal(String(rows));
   const [live, setLive] = createSignal(false);
+  const [creating, setCreating] = createSignal(false);
   let active = true;
   onCleanup(() => { active = false; });
   const sync = props.sync;
   const x = () => Number(width()), y = () => Number(height());
   const valid = () => validCount(x()) && validCount(y());
   let submit!: HTMLButtonElement;
-  const unavailable = () => !valid() || sync.busy() || live() && (!sync.online() || !!sync.table());
+  const unavailable = () => !valid() || live() && (sync.busy() || !sync.online() || !!sync.table());
   createEffect(unavailable, disabled => {
     if (disabled && document.activeElement === submit) props.focus();
     submit.disabled = disabled;
@@ -52,10 +53,13 @@ function Setup(props: {
     if (unavailable()) return;
     if (live()) {
       props.focus();
-      void sync.act({ kind: "create", cols: x(), rows: y(), first: 1 }, () => { if (active) props.enter(); });
+      setCreating(true);
+      void sync.act({ kind: "create", cols: x(), rows: y(), first: 1 }, () => {
+        if (active) props.enter();
+      }).finally(() => { if (active) setCreating(false); });
     } else props.start({ size: x() === y() ? x() : [x(), y()], first: 1, opponent: level() }, !event.detail);
   }
-  return <div class="boxes-setup" inert={live() && sync.busy()}>
+  return <div class="boxes-setup" inert={creating()}>
     <Segmented label={label.mode} value={live() ? "live" : "solo"}
       options={[{ value: "solo", label: label.solo }, { value: "live", label: online.live }]}
       onChange={v => { setLive(v === "live"); if (v === "live") sync.refresh(); }} />
@@ -83,9 +87,11 @@ export function TableInvite(props: {
 }) {
   const sync = props.sync;
   let invitation!: HTMLButtonElement;
+  let enterOnReply = false;
   createEffect(() => [props.away || !sync.table() || !!sync.table()?.guest && !sync.seat(),
     !sync.online() || sync.busy()],
     ([hidden, disabled]) => {
+      if (hidden) enterOnReply = false;
       // A remote cancellation or another player's join can remove the focused action.
       if ((hidden || disabled) && document.activeElement === invitation) props.focus();
       invitation.hidden = hidden;
@@ -95,9 +101,10 @@ export function TableInvite(props: {
     const current = sync.table();
     if (!current) return;
     props.focus();
+    enterOnReply = true;
     const action = sync.seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
     void sync.act(action, next => {
-      if (!props.away && sync.seat(next.table)) props.enter();
+      if (enterOnReply && !props.away && sync.seat(next.table)) props.enter();
     });
   }
   return <button type="button" class="boxes-invite" hidden ref={invitation} onClick={join}>

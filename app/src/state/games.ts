@@ -297,6 +297,7 @@ export function createGameSync() {
     }
     function schedule() {
       pending = true;
+      if (running) return;
       clearTimeout(timer);
       timer = window.setTimeout(() => void flush(), 150);
     }
