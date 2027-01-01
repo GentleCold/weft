@@ -53,8 +53,10 @@ export class Games {
         changed();
       }
       const saves = visible().map(({ slot, sender, id, previous, at }) => ({ slot, sender, id, previous, at }));
+      const waiting = [...heads.values()].filter(s => !s.recipients.includes(me.public_key)).map(s => s.slot);
       return {
-        type: "game_state", request_id, clients, saves, table: state.table, message, error: ok ? null : "changed",
+        type: "game_state", request_id, clients, saves, waiting, table: state.table, message,
+        error: ok ? null : "changed",
       };
     };
     if (action.kind === "list") return finish(true);

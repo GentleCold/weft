@@ -35,6 +35,7 @@ export function createGameSync() {
   const [actionFailed, setFailed] = createSignal(false);
   const [saveFailed, setSaveFailed] = createSignal(false);
   const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
+  const waiting = (slot: GameSlot) => state()?.waiting?.includes(slot);
   const choices = new Map<GameSlot, Conflict & { keep: boolean }>();
   let view: View;
   const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
@@ -149,6 +150,7 @@ export function createGameSync() {
       await withLock(() => { if (refreshView()) view.apply(slot, before); });
     }
     if (!current()) return;
+    if (latest.waiting?.includes(slot)) return conflict();
     if (plan === "idle") {
       if (head && mark?.endsWith("." + head.id)) {
         await withLock(() => {
@@ -315,6 +317,6 @@ export function createGameSync() {
     refresh();
   }
   const waitForBoard = () => !!scope() && (catchingUp() || !!conflicts().boxes);
-  return { table, seat, online: scope, waitForBoard, busy, actionFailed, saveFailed, conflicts, resolve, refresh,
-    connect, save: schedule, trackResume, act };
+  return { table, seat, online: scope, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
+    resolve, refresh, connect, save: schedule, trackResume, act };
 }

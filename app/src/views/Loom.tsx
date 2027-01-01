@@ -542,7 +542,10 @@ function GameWindow(props: {
     }>
       <small class="game-alert" role="status">{t.gameSync.offline}</small>
     </Show>
-    <Show when={sync.online() && !nested() && issue() && ready(slot())}>
+    <Show when={sync.online() && !nested() && sync.waiting(slot())}>
+      <small class="game-alert" role="status">{t.gameSync.awaiting}</small>
+    </Show>
+    <Show when={sync.online() && !nested() && !sync.waiting(slot()) && issue() && ready(slot())}>
       <div class="game-conflict" role="alert">
         <span>{issue()?.invalid ? issue()?.local ? t.gameSync.invalid : t.gameSync.noCopy
           : t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
@@ -581,8 +584,14 @@ function GameWindow(props: {
     </Show>
     <Show when={game.conflict() && !match.active() && !nested()}>
       <div class="boxes-setup">
-        <p role="alert">{game.badRecovery() ? label.badRecovery : label.conflict}</p>
-        <button type="button" class="loom-main" disabled={match.unsaved()} onClick={() => game.reload(props.restored)}>
+        <p role="alert">
+          {game.badRecovery() ? label.badRecovery : game.alternative() ? label.chooseWindow : label.conflict}
+        </p>
+        <Show when={game.alternative()}>
+          <button type="button" class="loom-main" onClick={() => { focus(); game.keep(); }}>{label.keepWindow}</button>
+        </Show>
+        <button type="button" class={game.alternative() ? "link" : "loom-main"} disabled={match.unsaved()}
+          onClick={() => game.reload(props.restored)}>
           {label.reload}
         </button>
       </div>

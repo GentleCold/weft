@@ -435,8 +435,10 @@ Older clients can still show separate fields. No protocol bump is needed.
 
 The optional `game_progress` feature provides one encrypted checkpoint
 per game outside the catalog. The last accepted entry in the ordered
-index is authoritative across senders. A write must cite that revision
-even if the writer cannot decrypt it. Bind the envelope to the Hub,
+index is authoritative across senders. Only an existing recipient can
+advance the revision. The optional `waiting` field of `game_state` lists
+game slots awaiting re-encryption for this client. Keep local edits
+until a recipient shares the checkpoint. Bind the envelope to the Hub,
 game and previous revision. Check the sender and full audience. Replace
 older entries for that game atomically on a successful write.
 

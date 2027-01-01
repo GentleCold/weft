@@ -25,13 +25,14 @@ function fixture() {
   const sender = publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
   const guest = generateKeyPairSync("ed25519");
   const other = guest.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
-  const later = random(32);
+  const next = generateKeyPairSync("ed25519");
+  const later = next.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
   const peer = signing_key => ({ signing_key, public_key: random(32), name: "Example" });
   const clients = [peer(sender), peer(other)];
   const create = (parts = 0, binding = hub, as = sender) => {
     const header = { id: random(), ephemeral: random(32), sender: as, parts, body: "AAAA",
       keys: clients.map(c => [c.public_key, "A".repeat(64)]) };
-    const key = as === sender ? privateKey : guest.privateKey;
+    const key = as === sender ? privateKey : as === other ? guest.privateKey : next.privateKey;
     const signature = sign(null, Buffer.from(sharedProof(binding, header)), key).toString("hex");
     return { ...header, signature };
   };
@@ -148,9 +149,14 @@ test("each game has one revision across devices and racing writers cannot replac
   assert.deepEqual(current.map(s => s.id), [next.message.id]);
   assert.equal((await game({ ...current[0], kind: "get" })).message.signature, next.message.signature);
   clients.push(later);
-  assert.deepEqual((await game({ kind: "list" }, later.signing_key)).saves, []);
+  const pending = await game({ kind: "list" }, later.signing_key);
+  assert.deepEqual(pending.saves, []);
+  assert.deepEqual(pending.waiting, ["boxes"]);
+  assert.ok((await game(save("boxes", null, later.signing_key), later.signing_key)).error);
   assert.equal((await game(save("boxes", next.message.id))).error, null);
-  assert.equal((await game({ kind: "list" }, later.signing_key)).saves.length, 1);
+  const included = await game({ kind: "list" }, later.signing_key);
+  assert.equal(included.saves.length, 1);
+  assert.deepEqual(included.waiting, []);
 });
 
 test("reading an older multi-device index exposes only the last save and leaves copies untouched", async () => {

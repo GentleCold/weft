@@ -68,6 +68,7 @@ export function createLoom(
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
   const [conflict, setConflict] = createSignal(malformed);
+  const [alternative, setAlternative] = createSignal<{ latest: string | null }>();
   const [badRecovery, setBadRecovery] = createSignal(malformed);
   const [unsaved, setUnsaved] = createSignal(!!pending);
   const [playing, play] = createSignal(false);
@@ -108,7 +109,7 @@ export function createLoom(
   function tape(): Tape { return { seed: game.seed, moves, gate: origin, day: daily() }; }
   let disposed = false;
   let writing: Promise<void> | undefined;
-  function store(raw: string) {
+  function store(raw: string, base = stored) {
     pending = raw;
     const reject = () => { if (!disposed && raw === pending) setFailed(true); };
     const commit = () => {
@@ -116,9 +117,13 @@ export function createLoom(
       if (!currentProfile() || leavePending()) return reject();
       const latest = localStorage.getItem(key);
       const entry = rushJournal(), other = interruptedRush(latest, entry);
-      if (latest !== stored && latest !== raw || journalConflict(other, raw, latest)) {
+      const interrupted = journalConflict(other, raw, latest);
+      if (latest !== base && latest !== raw || interrupted) {
         readShelf(latest);
-        if (!disposed) setConflict(true);
+        if (!disposed) {
+          setAlternative(interrupted ? undefined : { latest });
+          setConflict(true);
+        }
         return;
       }
       localStorage.setItem(key, raw);
@@ -126,6 +131,8 @@ export function createLoom(
       pending = undefined;
       recovering = false;
       if (!disposed) {
+        setAlternative(undefined);
+        setConflict(false);
         setUnsaved(false);
         setFailed(false);
       }
@@ -387,7 +394,12 @@ export function createLoom(
     saved, failed, conflict, unsaved, playing, restoring, record, snapshot, draw, pause, pagehide, prepareClose, start,
     revision: () => stored,
     settled: () => writing,
-    badRecovery, reload,
+    badRecovery, reload, alternative,
+    keep() {
+      const other = alternative();
+      // The other window may have received another revision while the choice was visible.
+      if (other && pending && !disposed) store(pending, other.latest);
+    },
     discard() { pending = undefined; },
     automatic, toggle, manual, picked, daily, watch, replay, fast,
     faster() { speed(!fast()); },

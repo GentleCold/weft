@@ -413,6 +413,10 @@ pub enum HubToClient {
         request_id: String,
         clients: Vec<SharingClient>,
         saves: Vec<GameSave>,
+        /// Slots awaiting re-encryption for a newly paired client.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        waiting: Option<Vec<GameSlot>>,
         table: Option<GameTable>,
         message: Option<SharedMessage>,
         error: Option<String>,

@@ -94,6 +94,8 @@ settings. A client verifies the signature and replays the save before
 adopting it. The sender encrypts it for the current clients. The Hub sees
 the game, device keys, revision, time and ciphertext size. A client with
 access must sync again after enrollment to include the new device.
+Until then, the new client learns which games are waiting for a save.
+It receives no metadata about the writer, revision or contents.
 Removing a signer blocks that device immediately. Remaining recipients
 can still read the last checkpoint signed before removal. They encrypt
 it for the current group on the next sync. Revocation cannot recall
