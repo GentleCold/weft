@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack } from "soli
 import { compareReplies, resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
 import { acknowledged, compareProgress, pendingReceipt, progressPlan } from "../lib/gameProgress";
-import { readShelf, validateReplays, type Rush } from "../lib/loom";
+import { readShelf, shelfContent, validateReplays, type Rush } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSlot, SharedMessage } from "../proto";
@@ -19,6 +19,7 @@ const receiptKey = (slot: GameSlot) => profileKey("weft.synced." + slot);
 const usable = () => currentProfile() && !leavePending();
 const scope = () => hub.features.includes("game_progress") && hub.status === "online" && sharingHub();
 const digest = async (text: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(text))));
+const content = (slot: GameSlot, raw: string) => digest(slot === "rush" ? shelfContent(raw) : raw);
 const audience = (keys: string[]) => digest(keys.sort().join(","));
 const slots = ["boxes", "rush"] as const;
 type Conflict = { id: string; local: string | null; invalid?: boolean };
@@ -144,7 +145,7 @@ export function createGameSync() {
     const head = latest.saves.find(s => s.slot === slot);
     const board = slot === "boxes" && before !== null ? resumeBoard(before) : undefined;
     const rawLocal = board ? serializeBoard(board) : before;
-    const local = rawLocal === null ? null : await digest(rawLocal);
+    const local = rawLocal === null ? null : await content(slot, rawLocal);
     const plan = progressPlan(local, head?.id, mark, recipients, head?.previous, head?.accepted);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
     const sameSave = () => usable() && scope() === hubId && localStorage.getItem(key) === before &&
@@ -192,7 +193,7 @@ export function createGameSync() {
         if (!canCheck() || error instanceof DOMException && error.name === "AbortError") return;
         return conflict({ id, local, invalid: true });
       }
-      const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
+      const remote = await content(slot, raw), addressed = await audience(message.keys.map(([key]) => key));
       if (!canCheck()) return;
       let decision = plan === "write" ? "write" : plan !== "read" && local
         ? compareProgress(local, remote, mark, previous, head.accepted) : "read";

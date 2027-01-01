@@ -11,7 +11,7 @@ const imports = registerHooks({
 });
 const {
   apply, bonds, chargeRange, command, core, empowered, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs,
-  daySeed, readShelf, relics, REDRAW, Rush, SELECT, skills, unlocks, validateReplays, weapons,
+  daySeed, readShelf, relics, REDRAW, Rush, SELECT, shelfContent, skills, unlocks, validateReplays, weapons,
 } = await import("../src/lib/loom.ts");
 const { pattern } = await import("../src/lib/knots.ts");
 const { pilot } = await import("../src/lib/pilot.ts");
@@ -969,6 +969,15 @@ test("all five field challenges expire and permanent threads stay bounded", () =
     assert(g.trail.length <= 192 && g.trail[0].time < 18 + 10);
   }
   assert.equal(seen.size, 5);
+});
+
+test("shelf comparisons ignore retired layouts and key order but preserve progress and sound", () => {
+  const save = { ...readShelf(null), round: { seed: 4, moves: "00" } };
+  const raw = JSON.stringify(save);
+  const legacy = JSON.stringify({ sound: false, dock: false, pieces: [], record: 0, round: { moves: "00", seed: 4 } });
+  assert.equal(shelfContent(raw), shelfContent(legacy));
+  assert.notEqual(shelfContent(raw), shelfContent(JSON.stringify({ ...save, sound: true })));
+  assert.notEqual(shelfContent(raw), shelfContent(JSON.stringify({ ...save, round: { seed: 4, moves: "0" } })));
 });
 
 test("daily and personal tapes are validated separately from the active run", () => {

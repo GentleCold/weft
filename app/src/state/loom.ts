@@ -34,7 +34,6 @@ export function localShelf(raw: string | null) {
     try {
       const previous = readShelf(localStorage.getItem(profileKey("weft.expedition")) ??
         localStorage.getItem(profileKey("weft.rush")), true);
-      shelf.dock = previous.dock;
       shelf.sound = previous.sound;
     } catch { /* The album reports unreadable earlier work. */ }
   }
