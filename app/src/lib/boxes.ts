@@ -179,3 +179,19 @@ export function suggest(b: Board, level = b.rules.opponent) {
   const reason = gain(edge) ? "capture" : safe(edge) ? "safe" : exact ? "endgame" : "chain";
   return { id: edge.id, reason } as const;
 }
+
+// Two copies can be at different points in a chain of computer captures.
+// A human move, undo, or changed rule still requires an explicit choice.
+export function compareReplies(local: Board, remote: Board) {
+  const ahead = local.moves.length > remote.moves.length;
+  const longer = ahead ? local : remote;
+  let b = ahead ? remote : local;
+  if (b.cols !== longer.cols || b.rows !== longer.rows || b.rules.first !== longer.rules.first ||
+      b.rules.opponent === "local" || b.rules.opponent !== longer.rules.opponent ||
+      b.moves.some((id, i) => id !== longer.moves[i])) return "conflict";
+  for (const id of longer.moves.slice(b.moves.length)) {
+    if (b.turn !== 2 || suggest(b)?.id !== id) return "conflict";
+    b = play(b, id);
+  }
+  return ahead ? "write" : "read";
+}

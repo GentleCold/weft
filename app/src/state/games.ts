@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 
-import { resumeBoard, serializeBoard } from "../lib/boxes";
+import { compareReplies, resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
 import { compareProgress, progressPlan } from "../lib/gameProgress";
 import { readShelf, validateReplays } from "../lib/loom";
@@ -128,22 +128,27 @@ export function createGameSync() {
     const journal = slot === "rush" ? rushJournal() : null;
     if (slot === "rush" && interruptedRush(before, journal) !== undefined) throw new Error("Pending recovery");
     const head = latest.saves.find(s => s.slot === slot);
-    const rawLocal = slot === "boxes" && before !== null ? serializeBoard(resumeBoard(before)) : before;
+    const board = slot === "boxes" && before !== null ? resumeBoard(before) : undefined;
+    const rawLocal = board ? serializeBoard(board) : before;
     const local = rawLocal === null ? null : await digest(rawLocal);
     const plan = progressPlan(local, head?.id, mark, recipients, head?.previous);
     const choice = choices.get(slot);
     choices.delete(slot);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
-    const current = () => usable() && scope() === hubId && localStorage.getItem(key) === before &&
-      localStorage.getItem(receipt) === mark && (slot !== "rush" || rushJournal() === journal);
+    const sameSave = () => usable() && scope() === hubId && localStorage.getItem(key) === before &&
+      (slot !== "rush" || rushJournal() === journal);
+    const current = () => sameSave() && localStorage.getItem(receipt) === mark;
     const withLock = (work: () => void) => navigator.locks ? navigator.locks.request(key, work) : work();
-    const active = () => !disposed && view.ready(slot) && current();
-    // Another window may have installed this exact checkpoint while we
-    // were fetching it. Refresh the view even when there is no network work.
-    if (before && active() && view.revision(slot) !== before) {
-      if (slot === "rush") await validateReplays(readShelf(before), active);
-      await withLock(() => { if (active() && view.revision(slot) !== before) view.apply(slot, before); });
+    const visible = () => !disposed && view.ready(slot);
+    const active = () => visible() && current();
+    // Another window may finish its upload while this one is replaying its
+    // local save. Only the save itself needs to stay current for display.
+    const refreshView = () => visible() && sameSave() && view.revision(slot) !== before;
+    if (before && refreshView()) {
+      if (slot === "rush") await validateReplays(readShelf(before), refreshView);
+      await withLock(() => { if (refreshView()) view.apply(slot, before); });
     }
+    if (!current()) return;
     if (plan === "idle") {
       if (head && mark?.endsWith("." + head.id)) {
         await withLock(() => {
@@ -156,7 +161,7 @@ export function createGameSync() {
     // Repair applies only to the unreadable revision and the exact local copy the user chose.
     const repair = choice?.invalid && choice.keep && choice.id === head?.id && choice.local === local;
     if (head && plan !== "write" && !repair) {
-      if (disposed || !view.ready(slot)) return;
+      if (!visible()) return;
       const { id, sender, previous } = head;
       // Live moves notify both games. Do not fetch and replay the same
       // unresolved run for every edge played at the table.
@@ -173,7 +178,8 @@ export function createGameSync() {
       }
       const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
       if (!active()) return;
-      const decision = plan === "compare" && local ? compareProgress(local, remote, mark) : "read";
+      let decision = plan === "compare" && local ? compareProgress(local, remote, mark) : "read";
+      if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
       if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
         return conflict({ id, local });
       }
@@ -241,15 +247,19 @@ export function createGameSync() {
         pending = false;
         const latest = await request({ kind: "list" });
         const recipients = await audience(latest.clients.map(c => c.public_key));
-        const results = await Promise.allSettled(slots.map(slot => reconcile(slot, latest, recipients)));
+        const results = await Promise.allSettled([
+          reconcile("boxes", latest, recipients).finally(() => { setCatchingUp(false); }),
+          reconcile("rush", latest, recipients),
+        ]);
         const errors = results.filter(r => r.status === "rejected").map(r => r.reason);
         if (errors.some(e => e instanceof RevisionChanged) && retries++ < 2) pending = true;
         setSaveFailed(errors.some(e => !(e instanceof DOMException && e.name === "AbortError")));
       }
     } catch {
+      setCatchingUp(false);
       setSaveFailed(true);
       if (pending && scope()) schedule();
-    } finally { flushing = false; setCatchingUp(false); }
+    } finally { flushing = false; }
   }
   function schedule(localRound?: string) {
     if (localRound) played = localRound;
