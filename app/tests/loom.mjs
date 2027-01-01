@@ -723,6 +723,15 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   await Promise.resolve();
   assert.equal(daily.daily(), undefined);
   assert.equal(writes, after);
+  const incomingRound = { seed: 42, moves: "0000" };
+  const updated = { ...daily.saved(), round: incomingRound };
+  const validated = await validateReplays(updated);
+  assert.equal(validated.tick, 4);
+  daily.replace(JSON.stringify(updated), validated);
+  await Promise.resolve();
+  assert.equal(daily.snapshot(), validated);
+  assert.equal(validated.tick, 4);
+  assert.equal(writes, after);
   dispose();
 
   // Another window can adopt a checkpoint before a pending write obtains the lock.

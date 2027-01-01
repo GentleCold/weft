@@ -408,7 +408,7 @@ export function createLoom(
     choose(index: number) { choose(SELECT + index); },
     redraw() { choose(REDRAW); },
     sound() { shelf.sound = !shelf.sound; save(); sound(3); },
-    replace(raw: string) {
+    replace(raw: string, resumed?: Rush) {
       // The sync layer has validated every tape and waits for the current run to stop.
       stored = raw;
       shelf = readShelf(raw);
@@ -417,10 +417,10 @@ export function createLoom(
       manual();
       const round: Tape | undefined = shelf.round ?? (daily() === undefined ? undefined : today());
       setDay(round?.day);
-      game = new Rush(round?.seed ?? seed(), round?.gate);
+      game = resumed ?? new Rush(round?.seed ?? seed(), round?.gate);
       origin = shelf.round?.gate;
       moves = shelf.round?.moves ?? "";
-      cursor = 0;
+      cursor = resumed ? moves.length : 0;
       restore(true);
       resume();
     },

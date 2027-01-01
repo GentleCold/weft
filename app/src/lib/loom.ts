@@ -1704,6 +1704,7 @@ export async function validateReplays(
 ) {
   // A daily high score can occupy both record slots.
   if (best && daily && JSON.stringify(best) === JSON.stringify(daily)) daily = undefined;
+  let resumed: Rush | undefined;
   let start = performance.now();
   for (const tape of [round, daily, best]) {
     if (!tape) continue;
@@ -1719,5 +1720,7 @@ export async function validateReplays(
     if (tape === round ? game.done : !game.done || !("points" in tape) || game.points !== tape.points) {
       throw new Error("Inconsistent replay result");
     }
+    if (tape === round) resumed = game;
   }
+  return resumed;
 }

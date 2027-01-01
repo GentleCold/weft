@@ -281,9 +281,9 @@ function GameWindow(props: {
   sync.connect({
     ready,
     revision: key => key === "boxes" ? match.revision() : game.revision(),
-    apply(key, raw) {
+    apply(key, raw, resumed) {
       const inside = root.contains(document.activeElement);
-      if (key === "rush") game.replace(raw);
+      if (key === "rush") game.replace(raw, resumed);
       else match.reload();
       if (inside) requestAnimationFrame(() => {
         if (root.isConnected && document.activeElement === document.body) focus();

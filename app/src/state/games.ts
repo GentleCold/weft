@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack } from "soli
 import { compareReplies, resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
 import { acknowledged, compareProgress, pendingReceipt, progressPlan } from "../lib/gameProgress";
-import { readShelf, validateReplays } from "../lib/loom";
+import { readShelf, validateReplays, type Rush } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSlot, SharedMessage } from "../proto";
@@ -26,7 +26,7 @@ type Choice = Conflict & { keep: boolean };
 type View = {
   ready: (slot: GameSlot) => boolean;
   revision: (slot: GameSlot) => string | null;
-  apply: (slot: GameSlot, raw: string) => void;
+  apply: (slot: GameSlot, raw: string, resumed?: Rush) => void;
 };
 
 export function createGameSync() {
@@ -105,11 +105,12 @@ export function createGameSync() {
     };
     const next = changed("active", round);
     const resumed = played === raw || loading?.raw === raw && await loading.ready;
-    await validateReplays({
+    const restored = await validateReplays({
       round: resumed ? undefined : next,
       best: changed("record", best), daily: changed("record", daily),
     }, active);
     verified = keep;
+    return restored;
   }
 
   async function decode(
@@ -121,9 +122,8 @@ export function createGameSync() {
     if (opened.file || Object.keys(payload).length !== 2 || typeof raw !== "string" ||
         dock !== "dock" && dock !== "float") throw new Error("Invalid save");
     if (!active()) throw new DOMException("Cancelled", "AbortError");
-    if (slot === "boxes") return serializeBoard(resumeBoard(raw));
-    await checkShelf(raw, active);
-    return raw;
+    if (slot === "boxes") return { raw: serializeBoard(resumeBoard(raw)) };
+    return { raw, resumed: await checkShelf(raw, active) };
   }
 
   async function reconcile(slot: GameSlot, latest: State, recipients: string, choice?: Choice) {
@@ -157,8 +157,8 @@ export function createGameSync() {
     // local save. Only the save itself needs to stay current for display.
     const refreshView = () => visible() && sameSave() && view.revision(slot) !== before;
     if (before && refreshView()) {
-      if (slot === "rush") await checkShelf(before, refreshView);
-      await withLock(() => { if (refreshView()) view.apply(slot, before); });
+      const resumed = slot === "rush" ? await checkShelf(before, refreshView) : undefined;
+      await withLock(() => { if (refreshView()) view.apply(slot, before, resumed); });
     }
     if (!current()) return;
     if (latest.waiting?.includes(slot)) return conflict();
@@ -184,10 +184,10 @@ export function createGameSync() {
       // unresolved run for every edge played at the table.
       if (!choice && known?.id === id && known.local === local) return;
       const { message } = await request({ kind: "get", slot, sender, id });
-      let raw: string;
+      let raw: string, resumed: Rush | undefined;
       try {
         if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
-        raw = await decode(slot, gameScope(hubId, slot, previous), secret, message, canCheck);
+        ({ raw, resumed } = await decode(slot, gameScope(hubId, slot, previous), secret, message, canCheck));
       } catch (error) {
         if (!canCheck() || error instanceof DOMException && error.name === "AbortError") return;
         return conflict({ id, local, invalid: true });
@@ -223,7 +223,7 @@ export function createGameSync() {
           localStorage.setItem(receipt, [id, remote, addressed].join("."));
           checked.set(slot, id);
           if (slot === "rush") retireJournal(journal);
-          if (remote !== local) view.apply(slot, raw);
+          if (remote !== local) view.apply(slot, raw, resumed);
           if (addressed !== recipients) jobs[slot].schedule();
           conflict();
         });
@@ -348,8 +348,9 @@ export function createGameSync() {
   }
 
   function connect(current: View) {
+    const replacing = !!view;
     view = current;
-    if (untrack(recovery)) jobs.rush.schedule();
+    if (replacing) untrack(refresh);
     for (const slot of slots) createEffect(() => current.ready(slot), (ready, before) => {
       if (ready && before === false) jobs[slot].schedule();
     });
