@@ -133,3 +133,15 @@ test("expert can decline a capture to win a longer chain, matching exhaustive pl
   assert.equal(margin(start), 2);
   assert.equal(values.size, 127);
 });
+
+test("simultaneously resumed computer turns agree across clients at every difficulty", () => {
+  for (const opponent of ["easy", "normal", "expert"]) {
+    let a = board({ ...small, opponent, first: 2 });
+    while (a.moves.length < a.lines.length) {
+      const b = resumeBoard(JSON.stringify({ rules: a.rules, moves: a.moves }));
+      const move = suggest(a);
+      assert.deepEqual(suggest(b), move);
+      a = play(a, move.id);
+    }
+  }
+});

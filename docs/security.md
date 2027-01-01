@@ -89,11 +89,13 @@ account identifiers, raw output or quota history into the Hub.
 
 ## Games on paired clients
 
-Opening games syncs the latest local progress and settings for each game
-to paired clients. The sender encrypts each save for the current clients.
-The Hub sees the game, device keys, revision, time and ciphertext size.
-New clients need the source client to sync again. Revocation cannot
-recall downloaded copies. Game saves stay out of machine backups.
+Paired clients automatically share one checkpoint per game, including
+settings. A client verifies the signature and replays the save before
+adopting it. The sender encrypts it for the current clients. The Hub sees
+the game, device keys, revision, time and ciphertext size. A client with
+access must sync again after enrollment to include the new device.
+Revocation cannot recall downloaded copies. Game saves stay out of
+machine backups.
 
 For live Dots and Boxes, the Hub can read the seats, board dimensions
 and moves to enforce turns. It seals the table at rest. Only paired

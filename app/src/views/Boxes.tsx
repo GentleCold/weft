@@ -1,7 +1,7 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 
 import {
-  board, limit, opponents, play, suggest, validCount, type Board, type Edge, type Player, type Rules,
+  board, limit, opponents, play, suggest, validCount, type Board, type Edge, type Rules,
 } from "../lib/boxes";
 import type { createBoxes } from "../state/boxes";
 import type { createGameSync } from "../state/games";
@@ -28,74 +28,55 @@ function Count(props: { label: string; value: string; change: (value: string) =>
   </div>;
 }
 
-const presets = [3, 4, 5];
-export function Setup(props: {
-  initial: Board; replacing?: boolean; live?: boolean; disabled?: boolean;
-  start: (rules: Rules, keyboard: boolean) => void;
+function Setup(props: {
+  initial: Board; replacing: boolean; sync: ReturnType<typeof createGameSync>;
+  start: (rules: Rules, keyboard: boolean) => void; enter: () => void;
 }) {
-  const { cols, rows, rules: initial } = untrack(() => props.initial);
-  const [local, setLocal] = createSignal(props.live || initial.opponent === "local");
-  const [level, setLevel] = createSignal(initial.opponent === "local" ? "normal" : initial.opponent);
-  const [size, setSize] = createSignal(cols === rows && presets.includes(cols) ? String(cols) : "custom");
+  const { cols, rows, rules } = untrack(() => props.initial);
+  const [level, setLevel] = createSignal(rules.opponent === "local" ? "normal" : rules.opponent);
   const [width, setWidth] = createSignal(String(cols));
   const [height, setHeight] = createSignal(String(rows));
-  const [first, setFirst] = createSignal(initial.first);
-  const custom = () => size() === "custom";
-  const x = () => Number(custom() ? width() : size());
-  const y = () => Number(custom() ? height() : size());
+  const [live, setLive] = createSignal(false);
+  let active = true;
+  onCleanup(() => { active = false; });
+  const sync = props.sync;
+  const x = () => Number(width()), y = () => Number(height());
   const valid = () => validCount(x()) && validCount(y());
   function start(event: MouseEvent) {
-    if (!valid()) return;
-    props.start({
-      size: x() === y() ? x() : [x(), y()], first: first(), opponent: local() ? "local" : level(),
-    }, !event.detail);
+    if (!valid() || sync.busy() || live() && !!sync.table()) return;
+    if (live()) {
+      void sync.act({ kind: "create", cols: x(), rows: y(), first: 1 }, () => { if (active) props.enter(); });
+    } else props.start({ size: x() === y() ? x() : [x(), y()], first: 1, opponent: level() }, !event.detail);
   }
   return <div class="boxes-setup">
-    <section class="boxes-intro">
-      <strong>{valid() ? label.summary(x(), y()) : label.range(limit)}</strong>
-      <p>{label.rule}</p>
-    </section>
-    <Show when={!props.live}>
-      <div><span>{label.mode}</span>
-        <Segmented label={label.mode} value={local() ? "local" : "solo"}
-          options={["solo", "local"].map(value => ({ value, label: value === "local" ? label.local : label.solo }))}
-          onChange={v => setLocal(v === "local")} />
-      </div>
+    <Show when={!sync.table() || live()}>
+      <Segmented label={label.mode} value={live() ? "live" : "solo"}
+        options={[{ value: "solo", label: label.solo }, { value: "live", label: online.live }]}
+        onChange={v => setLive(v === "live")} />
     </Show>
-    <Show when={!local()}>
-      <div><span>{label.level}</span>
-        <Segmented label={label.level} value={level()} onChange={setLevel}
-          options={opponents.filter(v => v !== "local").map(value => ({ value, label: label[value] }))} />
-      </div>
-    </Show>
-    <div><span>{label.size}</span>
-      <Segmented label={label.size} value={size()} onChange={setSize}
-        options={[...presets.map(n => ({ value: String(n), label: n + "×" + n })),
-          { value: "custom", label: label.custom }]} />
+    <div class="boxes-preview">
+      <Show when={valid()}><div class="boxes-sample" aria-hidden="true" style={{ "--x": x(), "--y": y() }} /></Show>
     </div>
-    <Show when={custom()}>
-      <div class="boxes-counts">
-        <Count label={label.cols} value={width()} change={setWidth} />
-        <Count label={label.rows} value={height()} change={setHeight} />
-      </div>
-      <small role="status">{label.range(limit)}</small>
-    </Show>
-    <div><span>{label.first}</span>
-      <Segmented label={label.first} value={String(first())} onChange={v => setFirst(Number(v) as Player)}
-        options={pair.map(p => ({ value: String(p),
-          label: props.live ? p === 1 ? online.you : online.other : players(local())[p - 1] }))} />
+    <div class="boxes-counts">
+      <Count label={label.cols} value={width()} change={setWidth} />
+      <Count label={label.rows} value={height()} change={setHeight} />
     </div>
-    <button type="button" class="loom-main" disabled={!valid() || props.disabled} onClick={start}>
-      {props.live ? online.create : props.replacing ? label.restart : label.play}
+    <Show when={!live()} fallback={<p>{sync.table() ? online.occupied : online.invite}</p>}>
+      <Segmented label={label.level} value={level()} onChange={setLevel}
+        options={opponents.filter(v => v !== "local").map(value => ({ value, label: label[value] }))} />
+    </Show>
+    <button type="button" class="loom-main" onClick={start}
+      disabled={!valid() || sync.busy() || live() && (!sync.online() || !!sync.table())}>
+      {!valid() ? label.range(limit) : live() ? online.create : props.replacing ? label.restart : label.play}
     </button>
   </div>;
 }
 
 export function Boxes(props: {
   match: ReturnType<typeof createBoxes>; setup: boolean; configure: (v: boolean) => void;
-  live?: ReturnType<typeof createGameSync>; away?: boolean;
+  sync: ReturnType<typeof createGameSync>; live?: boolean; away?: boolean; enter: () => void;
 }) {
-  const match = props.match, live = props.live;
+  const match = props.match, sync = props.sync, live = props.live ? sync : undefined;
   const table = () => live?.table();
   const cols = createMemo(() => table()?.cols ?? 1), rows = createMemo(() => table()?.rows ?? 1);
   const first = createMemo(() => table()?.first === 2 ? 2 : 1);
@@ -104,6 +85,14 @@ export function Boxes(props: {
   }));
   const b = createMemo(() => live ? (table()?.moves ?? []).reduce(play, empty()!) : match.game());
   const blocked = () => live && (!live.online() || !table()?.guest || live.busy() || live.seat() !== b().turn);
+  function join() {
+    const current = sync.table();
+    if (!current) return;
+    const action = sync.seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
+    void sync.act(action, next => {
+      if (!props.away && !props.setup && sync.seat(next.table)) props.enter();
+    });
+  }
   const leave = async () => {
     const last = table();
     if (!live || !last || last.guest && !done() && !await confirm(online.closing, online.leave)) return;
@@ -182,18 +171,26 @@ export function Boxes(props: {
     const hint = tip();
     if (hint) return label[hint.reason];
     if (!b().moves.length) return label.intro;
-    if (done()) return label.final(scores()[0], scores()[1]);
+    if (done()) return;
     if (b().gain) return label.point(b().gain) + " · " + label.again;
     return label.left(left());
   }
   return <>
     <div class="boxes-play" ref={playArea}>
-      <div class="boxes-score">
-        <For each={pair}>{p =>
-          <div data-player={p} class={{ current: !done() && b().turn === p }}>
-            <i class="boxes-mark" />{name(p)}<strong>{scores()[p - 1]}</strong>
-          </div>
-        }</For>
+      <div class="boxes-top">
+        <Show when={!live && sync.table() && (sync.seat() || !sync.table()?.guest)}>
+          <button type="button" class="boxes-invite" disabled={!sync.online() || sync.busy()} onClick={join}>
+            <Icon name="network" />{sync.seat() ? online.enter : online.join}
+            <small aria-hidden="true">{sync.table()?.cols} × {sync.table()?.rows}</small>
+          </button>
+        </Show>
+        <div class="boxes-score">
+          <For each={pair}>{p =>
+            <div data-player={p} class={{ current: !done() && b().turn === p }}>
+              <Icon name={p === 1 ? "warp" : "weft"} />{name(p)}<strong>{scores()[p - 1]}</strong>
+            </div>
+          }</For>
+        </div>
       </div>
       <Grid board={b()} blocked={cpu() || done() || !!blocked()} hint={tip()?.id} name={name}
         move={id => {
@@ -206,11 +203,10 @@ export function Boxes(props: {
         }} />
       <div class="boxes-status" role="status" aria-atomic="true">
         <strong>{status()}</strong>
-        <small>{advice()}</small>
+        <Show when={advice()}>{text => <small>{text()}</small>}</Show>
       </div>
       <Show when={!live} fallback={
         <footer class="boxes-actions">
-          <button type="button" onClick={() => props.configure(false)}>{online.back}</button>
           <button type="button" disabled={!live?.online() || live.busy()} onClick={leave}>
             {table()?.guest ? online.leave : online.cancel}
           </button>
@@ -234,12 +230,12 @@ export function Boxes(props: {
               {label.swap}
             </button>
           </Show>
-          <button type="button" onClick={() => props.configure(true)}><Icon name="refresh" />{label.setup}</button>
+          <button type="button" onClick={() => props.configure(true)}><Icon name="plus" />{label.setup}</button>
         </footer>
       </Show>
     </div>
     <Show when={props.setup}>
-      <Setup initial={b()} replacing={!done() && canUndo()} start={start} />
+      <Setup initial={b()} replacing={!done() && canUndo()} start={start} sync={sync} enter={props.enter} />
     </Show>
   </>;
 }
@@ -290,7 +286,7 @@ function Grid(props: {
       style={{ "--cols": cols(), "--rows": rows() }}>
       <For each={cells()}>{i => <div class="boxes-cell" style={position(i % cols(), Math.floor(i / cols()))}
         data-player={b().owners[i]} aria-hidden="true">
-        <Show when={b().owners[i]}><i class="boxes-mark" /></Show>
+        <Show when={b().owners[i]}><Icon name={b().owners[i] === 1 ? "warp" : "weft"} /></Show>
       </div>}</For>
       <For each={b().edges}>{edge => {
         const owner = () => b().lines[edge.id];

@@ -571,7 +571,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   const { createLoom, interruptedRush } = await import("../src/state/loom.ts");
   let clock = 1000, draw, dispose, frame;
   const storage = new Map();
-  const progress = "weft.tide", layout = "weft.loom.layout";
+  const progress = "weft.tide";
   let writes = 0, paints = 0;
   let hold = false, commit;
   t.mock.method(navigator.locks, "request", async (key, action) => {
@@ -645,27 +645,28 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   silent.pause();
   assert.equal(draw, undefined);
   const before = writes;
+  const remote = JSON.stringify({ ...readShelf(null), sound: true });
+  storage.set(progress, remote);
+  silent.replace(remote);
+  await Promise.resolve();
+  assert.equal(silent.revision(), remote);
+  assert.equal(silent.saved().sound, true);
+  assert.equal(silent.playing(), false);
+  assert.equal(frame.tick, 0);
+  assert.equal(writes, before);
   dispose();
   const damaged = JSON.stringify({ ...readShelf(null), round: { seed: 0, moves: "!" } });
   storage.set(progress, damaged);
   const invalid = open();
-  invalid.dock();
-  assert.equal(storage.get(layout), "float");
   assert.equal(storage.get(progress), damaged);
   await new Promise(resolve => setTimeout(resolve, 10));
-  assert(invalid.failed() && !invalid.layoutFailed());
+  assert(invalid.failed());
   assert(await invalid.prepareClose());
   invalid.start();
   draw(clock += 100);
   assert.equal(await invalid.prepareClose(), false);
   assert.equal(storage.get(progress), damaged);
   dispose();
-  const floating = open();
-  assert(!floating.docked());
-  floating.dock();
-  dispose();
-  assert.equal(storage.get(layout), "dock");
-  assert.equal(storage.get(progress), damaged);
   assert.equal(writes, before);
   for (const hz of [60, 90, 120, 144, 240]) {
     storage.clear();

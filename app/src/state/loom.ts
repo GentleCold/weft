@@ -65,28 +65,6 @@ export function createLoom(
     if (recovering && latest !== raw && other !== staged) return true;
     return other !== undefined && other !== staged && other !== raw;
   }
-  // Both games share the window. Changing its layout must not write either game's progress.
-  const layout = profileKey("weft.loom.layout");
-  const readLayout = () => {
-    const raw = localStorage.getItem(layout);
-    if (raw === null) return null;
-    if (raw !== "float" && raw !== "dock") throw new Error("Invalid game layout");
-    return raw === "dock";
-  };
-  let initial = shelf.dock, invalidLayout = false;
-  try { initial = readLayout() ?? shelf.dock; } catch { invalidLayout = true; }
-  const [docked, setDocked] = createSignal(initial);
-  const [layoutFailed, setLayoutFailed] = createSignal(invalidLayout);
-  function dock() {
-    const next = !docked();
-    setDocked(next);
-    try {
-      if (!currentProfile() || leavePending()) return void setLayoutFailed(true);
-      if (readLayout() !== next) localStorage.setItem(layout, next ? "dock" : "float");
-      setLayoutFailed(false);
-      checkpoint?.();
-    } catch { setLayoutFailed(true); }
-  }
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
   const [conflict, setConflict] = createSignal(malformed);
@@ -418,6 +396,20 @@ export function createLoom(
     choose(index: number) { choose(SELECT + index); },
     redraw() { choose(REDRAW); },
     sound() { shelf.sound = !shelf.sound; save(); sound(3); },
-    docked, dock, layoutFailed,
+    replace(raw: string) {
+      // The sync layer has validated every tape and waits for the current run to stop.
+      stored = raw;
+      shelf = readShelf(raw);
+      publish(shelf);
+      mark(false);
+      manual();
+      setDay(shelf.round?.day);
+      game = new Rush(shelf.round?.seed ?? seed(), shelf.round?.gate);
+      origin = shelf.round?.gate;
+      moves = shelf.round?.moves ?? "";
+      cursor = 0;
+      restore(true);
+      resume();
+    },
   };
 }

@@ -152,10 +152,17 @@ export function suggest(b: Board, level = b.rules.opponent) {
   const gain = (e: Edge) => e.cells.filter(c => b.sides[c] === 3).length;
   const safe = (e: Edge) => e.cells.every(c => b.sides[c] < 2);
   const exact = level === "expert" && free.length <= 13;
-  const pick = (edges: Edge[]) => edges[Math.floor(Math.random() * edges.length)];
+  // Two clients can resume the same position while the computer is thinking.
+  // Break ties from the move history so both produce the same reply chain.
+  let seed = b.moves.reduce((n, id) => Math.imul(n ^ (id + 1), 16777619), b.rows * 31 + b.cols);
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  }
+  const pick = (edges: Edge[]) => edges[Math.floor(random() * edges.length)];
   function choose() {
     if (exact) return endgame(free, b.owners.length);
-    if (level === "easy" && Math.random() < .45) return pick(free);
+    if (level === "easy" && random() < .45) return pick(free);
     const captures = free.filter(gain);
     if (captures.length) return captures.find(e => gain(e) === 2) ?? pick(captures);
     const quiet = free.filter(safe);

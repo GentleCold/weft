@@ -433,13 +433,22 @@ Older clients can still show separate fields. No protocol bump is needed.
 
 ### Game sync
 
-Gate game actions on the games feature. Keep a separate encrypted save
-per client and game outside the catalog. Bind the envelope to the Hub,
-game and previous revision. Check the sender, audience and revision on
-write. Load another client's save only by explicit choice. Keep the
-two-seat table independent of these saves. Serialize moves in the Hub,
-check the seated key and observed revision, and reconstruct turns from
-the edges. Drop inactive tables after a day on the next access.
+The optional `game_progress` feature provides one encrypted checkpoint
+per game outside the catalog. The last accepted entry in the ordered
+index is authoritative across senders. A write must cite that revision
+even if the writer cannot decrypt it. Bind the envelope to the Hub,
+game and previous revision. Check the sender and full audience. Replace
+older entries for that game atomically on a successful write.
+
+Keep a local receipt of the revision, content digest and audience. Adopt
+a verified remote checkpoint automatically when the local copy is clean.
+Recheck the profile, local data, receipt and revision before applying it.
+Preserve a running game and pending local edits. Ask which copy to keep
+only if both changed. Rewrap unchanged progress for newly paired clients.
+
+Keep the two-seat table independent. Serialize moves in the Hub, check
+the seated key and observed revision, and reconstruct turns from the
+edges. Drop inactive tables after a day on the next access.
 
 ### Shared inbox
 

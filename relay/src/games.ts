@@ -14,7 +14,7 @@ type Index = {
 const index = "games-index";
 const key = (save: GameSave) => "games-" + save.sender + "-" + save.slot;
 
-// One bounded table, independent of each client's encrypted private games.
+// One bounded table, independent of the two shared encrypted checkpoints.
 // All actions run in the Hub's serialized control queue.
 export class Games {
   constructor(private vault: Vault, private hub: string) {}
@@ -28,8 +28,11 @@ export class Games {
     const state = await this.vault.read<Index>(index) ?? { saves: [], table: null, expires: 0 };
     const writes = new Map<string, unknown>();
     const active = (id: string) => clients.some(c => c.signing_key === id);
+    // Entries are appended in commit order. Never revive a superseded
+    // device's checkpoint when the latest signer leaves the Hub.
+    const heads = new Map(state.saves.map(save => [save.slot, save]));
     state.saves = state.saves.filter(save => {
-      if (active(save.sender)) return true;
+      if (active(save.sender) && heads.get(save.slot) === save) return true;
       writes.set(key(save), undefined);
       return false;
     });
@@ -59,17 +62,19 @@ export class Games {
     if (action.kind === "save") {
       const { slot, previous } = action;
       if ((slot !== "boxes" && slot !== "rush") || !action.message) return finish(false);
-      const old = state.saves.find(s => s.slot === slot && s.sender === signer);
+      const old = state.saves.find(s => s.slot === slot);
       const { id, sender, ephemeral, keys, body, parts, signature } = action.message;
       const message = { id, sender, ephemeral, keys, body, parts, signature };
-      if (previous !== (old?.id ?? null) || typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
+      if (old && !old.recipients.includes(me.public_key) ||
+          previous !== (old?.id ?? null) || typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
           id === previous || sender !== signer || typeof ephemeral !== "string" || !/^[a-f0-9]{64}$/.test(ephemeral) ||
           parts !== 0 || !sameClients(message, clients) || !binary(body, GAME_BODY + 16) ||
           !await verifySignature(sender, signature, sharedProof(gameScope(this.hub, slot, previous), message))) {
         return finish(false);
       }
       const save = { id, slot, previous, sender, at: Date.now(), recipients: keys.map(([recipient]) => recipient) };
-      state.saves = [...state.saves.filter(s => s !== old), save];
+      if (old) writes.set(key(old), undefined);
+      state.saves = [...state.saves.filter(s => s.slot !== slot), save];
       writes.set(key(save), message);
       return finish(true);
     }

@@ -23,13 +23,16 @@ function fixture() {
   };
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const sender = publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
-  const other = random(32), later = random(32);
+  const guest = generateKeyPairSync("ed25519");
+  const other = guest.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
+  const later = random(32);
   const peer = signing_key => ({ signing_key, public_key: random(32), name: "Example" });
   const clients = [peer(sender), peer(other)];
-  const create = (parts = 0, binding = hub) => {
-    const header = { id: random(), ephemeral: random(32), sender, parts, body: "AAAA",
+  const create = (parts = 0, binding = hub, as = sender) => {
+    const header = { id: random(), ephemeral: random(32), sender: as, parts, body: "AAAA",
       keys: clients.map(c => [c.public_key, "A".repeat(64)]) };
-    const signature = sign(null, Buffer.from(sharedProof(binding, header)), privateKey).toString("hex");
+    const key = as === sender ? privateKey : guest.privateKey;
+    const signature = sign(null, Buffer.from(sharedProof(binding, header)), key).toString("hex");
     return { ...header, signature };
   };
   let inbox = new Inbox(vault, hub), changes = 0;
@@ -37,8 +40,8 @@ function fixture() {
     inbox.handle({ type, request_id: "r1", ...fields }, as, clients, () => changes++);
   const game = (action, as = sender) =>
     new Games(vault, hub).handle({ type: "game", request_id: "g1", action }, as, clients, () => changes++);
-  const save = (slot, previous = null) => ({
-    kind: "save", slot, previous, message: create(0, gameScope(hub, slot, previous)),
+  const save = (slot, previous = null, as = sender) => ({
+    kind: "save", slot, previous, message: create(0, gameScope(hub, slot, previous), as),
   });
   return { game, save, sender, clients, other, later: peer(later), create, run, store, changes: () => changes,
     restart: () => { inbox = new Inbox(vault, hub); } };
@@ -109,6 +112,27 @@ test("a game checkpoint is bound to its sender, audience, game and previous revi
   assert.ok((await game(get)).error);
   assert.deepEqual((await game({ kind: "list" }, other)).saves, []);
   assert.equal(store.size, 1);
+});
+
+test("each game has one revision across devices and racing writers cannot replace it", async () => {
+  const { game, save, sender, clients, other, later, store } = fixture();
+  const first = save("boxes");
+  assert.equal((await game(first)).error, null);
+  const id = first.message.id;
+  const stale = save("boxes", id);
+  assert.ok((await game(save("boxes", null, other), other)).error);
+  const next = save("boxes", id, other);
+  assert.equal((await game(next, other)).error, null);
+  assert.ok((await game(stale)).error);
+  assert.ok((await game({ kind: "get", slot: "boxes", sender, id })).error);
+  assert.equal(store.size, 2);
+  const current = (await game({ kind: "list" })).saves;
+  assert.deepEqual(current.map(s => s.id), [next.message.id]);
+  assert.equal((await game({ ...current[0], kind: "get" })).message.signature, next.message.signature);
+  clients.push(later);
+  assert.deepEqual((await game({ kind: "list" }, later.signing_key)).saves, []);
+  assert.equal((await game(save("boxes", next.message.id))).error, null);
+  assert.equal((await game({ kind: "list" }, later.signing_key)).saves.length, 1);
 });
 
 test("the persisted table admits two seats and only commits a fresh legal move on the correct turn", async () => {

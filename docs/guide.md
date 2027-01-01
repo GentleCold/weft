@@ -244,20 +244,18 @@ Open **Weft** at the top of the sidebar. On desktop, **游戏全屏** hides
 the conversation for either game. Exit with the same button or Escape.
 Narrow screens use the full window automatically.
 
-Pick **多端同步与联机** in the game toolbar. Pause Weave Rush first.
-Each paired client syncs its own latest save per game. Pause a run to
-save it before changing devices. Choose **接续** under the source device
-and confirm to replace this device's progress and settings for that game,
-including the current Rush album and records when resuming Rush. The
-window layout follows the save. Offline changes sync when the game
-reconnects or reopens. Open the game again on the source device after
-pairing a new client. A running machine is unnecessary.
+Open the same game on any paired client to continue. Each game shares
+its latest progress and settings automatically. Pause Weave Rush before
+switching devices to save your run, album and records. Offline changes
+sync on reconnect or the next open. If two clients both changed the same
+save, choose which progress to keep. Open games on a client that already
+has access after pairing a new one. No machine needs to be online.
 
-For live Dots and Boxes, choose **创建棋桌**, set the board and who
-starts, then tap **加入棋桌** on another paired client. The two seats
-share one table. Close the panel and use **回到棋桌** to rejoin. Either
-seat can end the table for both players. A day of inactivity frees it.
-Your separate local match stays intact.
+For a live match, select **点格棋 → 新一局 → 双人联机**, set the dimensions
+and press **发起对局**. Open Dots and Boxes on another paired client and
+press **加入对局**. The host starts. Use **回到对局** to rejoin. Either seat
+can end the match. A day of inactivity frees the table. Your game
+against the computer stays intact.
 
 ### Dots and Boxes
 
@@ -268,14 +266,11 @@ Complete a square to score one point and play again. A shared edge can
 score twice. When all squares are taken, the higher score wins. Equal
 scores are a draw.
 
-**新一局** lets you play the computer at three difficulty levels or
-take turns on one device. Choose who starts. Pick a preset or choose
-**自定义** to set 1–12 columns and 1–12 rows independently. Pan larger
-boards to reach the outer edges. **提示** highlights a move and explains
-it. **悔棋** takes
-back one line in two-player mode or your last move and the computer's
-replies in solo mode. **换先再战** swaps the starting player after a game.
-The current board and game selection are saved locally for this profile.
+Choose **新一局** to set 1–12 columns and rows independently. Against
+the computer, choose one of three difficulty levels. Pan large boards to
+reach the edges. **提示** suggests a move. **悔棋** takes back your last
+move and the computer's replies. **换先再战** swaps the starting player
+after a game.
 
 ### Weave Rush
 

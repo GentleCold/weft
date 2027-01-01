@@ -7,10 +7,10 @@
   right: 16px;
   width: min(420px, 100% - 32px);
   height: min(660px, 100% - 32px);
-  border: var(--frame);
-  border-radius: 20px;
+  border: var(--line);
+  border-radius: var(--card);
   box-shadow: var(--popup);
-  background: #fcfaf5;
+  background: var(--bar);
   display: flex;
   flex-direction: column;
   overflow: clip;
@@ -20,11 +20,9 @@
 }
 .loom:focus { outline: none; }
 .loom [hidden] { display: none; }
-.loom-layout { display: none; }
 @media (width >= 1080px) and (height > 540px) {
-  .workbench:has(> .loom.docked) { padding-right: calc(var(--loom-width) + env(safe-area-inset-right)); }
-  .loom-layout { display: flex; }
-  .loom.docked {
+  .workbench:has(> .loom:not(.immersive)) { padding-right: calc(var(--loom-width) + env(safe-area-inset-right)); }
+  .loom:not(.immersive) {
     right: calc(8px + env(safe-area-inset-right));
     bottom: calc(8px + env(safe-area-inset-bottom));
     width: calc(var(--loom-width) - 8px);
@@ -40,19 +38,33 @@
   gap: 8px;
 }
 .loom-head {
-  padding: 4px 8px 4px 16px;
+  padding-inline: 10px 6px;
   border-bottom: 1px solid var(--soft);
-  background: var(--bar);
-  gap: 3px;
+  gap: 0;
+  min-height: 49px;
+  color: var(--ink);
 }
-.loom-head .segmented { flex: none; width: 116px; }
-@container (width < 390px) {
-  .loom-head { gap: 0; padding-inline: 6px; }
-  .loom-head .segmented { width: 106px; }
-}
-.loom-head h2 { font-size: 16px; color: var(--indigo); }
+.loom-head h2 { font-size: 15px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .loom-head .icon-btn { width: 40px; height: 42px; }
-.loom-head .icon { width: 18px; height: 18px; }
+.loom-head .icon { width: 17px; height: 17px; }
+.loom-head .menu-list button { min-height: 40px; }
+.loom .loom-head .segmented { flex: none; background: none; gap: 4px; padding: 0; }
+.loom .loom-head .segmented button {
+  position: relative;
+  flex: none;
+  min-height: 48px;
+  padding: 0 12px;
+  color: var(--muted);
+  font-size: 14px;
+  border-radius: 0;
+}
+.loom .loom-head .segmented button.on { background: none; box-shadow: none; color: var(--ink); }
+.loom-head .segmented .on::after {
+  content: "";
+  position: absolute;
+  inset: auto 12px -1px;
+  border-bottom: 2px solid var(--thread);
+}
 .loom-notice {
   background: var(--green-soft);
   color: var(--green-t);
@@ -64,7 +76,6 @@
 }
 .loom-notice bdi { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink); }
 .loom > small { color: var(--red-t); padding: 4px 12px; }
-.rush-help { border: 0; background: none; color: var(--indigo); font-size: 13px; padding: 0 8px; height: 42px; }
 .loom-game, .rush-book {
   flex: 1;
   min-height: 0;
@@ -151,7 +162,7 @@
   font-size: 14px;
   font-weight: 600;
   border: var(--line);
-  border-radius: 13px;
+  border-radius: 10px;
   touch-action: manipulation;
 }
 .rush-auto .icon { width: 17px; height: 17px; }
@@ -190,10 +201,10 @@
 .rush-card small .rush-symbol { vertical-align: middle; margin-right: 4px; }
 .loom-main {
   border: 0;
-  border-radius: 14px;
+  border-radius: 10px;
   color: white;
   background: var(--indigo);
-  height: 52px;
+  height: 46px;
   font-weight: 600;
 }
 .loom-main:disabled { background: #e5e4e7; color: #525473; opacity: 1; }
@@ -394,7 +405,7 @@
 }
 @media (hover: hover) {
   .rush-card:hover, .rush-route:hover { border-color: var(--yarn, var(--indigo)); }
-  .rush-help:hover, .rush-redraw:hover:enabled { background: var(--paper); }
+  .rush-redraw:hover:enabled { background: var(--paper); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .loom, .loom-result, .loom-album { animation: arrive 160ms ease-out; }
@@ -424,31 +435,23 @@
   align-self: safe center;
 }
 .loom.immersive .rush-stage { max-width: 120cqh; }
-.loom:has(.boxes-play:not([hidden]), .game-lobby, .boxes-setup:not([hidden])) { background: var(--bar); }
-.loom-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@container (width < 430px) {
-  .loom-head { gap: 0; padding-inline: 6px; }
-  .loom-head .icon-btn, .loom-head .rush-help { width: 36px; padding-inline: 1px; }
+.loom > .game-alert, .game-conflict {
+  padding: 7px 14px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  background: var(--tint);
 }
-.game-lobby {
-  flex: 1;
-  padding-block: 22px;
-  min-height: 0;
-  overflow: auto;
-  color: var(--indigo);
-  font-size: 14px;
+.game-alert .link { margin-left: 8px; }
+.game-conflict span { display: block; }
+.game-conflict button {
+  min-height: 38px;
+  background: none;
+  border: none;
+  color: var(--link);
+  padding-inline: 12px;
 }
-.game-lobby section + section { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--soft); }
-.game-lobby h3, .game-save { display: flex; align-items: center; gap: 12px; }
-.game-lobby h3 { font-size: 16px; margin: 0; }
-.game-lobby h3 small { margin-left: auto; text-align: right; flex: 1; }
-.game-lobby p, .game-lobby small { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.6; }
-.game-lobby p { margin-block: 8px 14px; }
-.game-lobby .loom-main { width: 100%; height: 44px; }
-.game-save { padding-block: 12px; border-top: 1px solid var(--soft); }
-.game-save > div { min-width: 0; flex: 1; display: grid; gap: 4px; }
-.game-save strong { color: var(--ink); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.game-save button { height: 42px; padding-inline: 16px; background: var(--paper); border: var(--line); }
-@media (hover: hover) {
-  .game-save button:enabled:hover { background: var(--tint); }
+@container (width < 360px) {
+  .loom-head { padding-inline: 4px; }
+  .loom .loom-head .segmented button { padding-inline: 9px; }
 }

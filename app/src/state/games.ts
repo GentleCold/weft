@@ -1,72 +1,47 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 
-import { readSelection, resumeBoard } from "../lib/boxes";
+import { resumeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
+import { progressPlan } from "../lib/gameProgress";
 import { readShelf, validateReplays } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
-import type { GameAction, GameSave, GameSlot } from "../proto";
+import type { GameAction, GameSlot } from "../proto";
 import { approvals, gameRequest, gameRevision, hub, sharingHub, watchGames } from "./hub";
-import { interruptedRush, localShelf, retireJournal, rushJournal } from "./loom";
+import { interruptedRush, retireJournal, rushJournal } from "./loom";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
 class RevisionChanged extends Error {}
 
 type State = Awaited<ReturnType<typeof gameRequest>>;
 const storageKey = (slot: GameSlot) => profileKey(slot === "boxes" ? "weft.boxes" : "weft.tide");
-const layout = () => profileKey("weft.loom.layout");
 const usable = () => currentProfile() && !leavePending();
-const scope = () => hub.features.includes("games") && hub.status === "online" && sharingHub();
-const validLayout = (v: unknown) => v === null || v === "dock" || v === "float";
-
-function effectiveLayout(dock: string | null) {
-  if (dock !== null) return dock;
-  try { return localShelf(localStorage.getItem(storageKey("rush"))).dock ? "dock" : "float"; }
-  catch { return "dock"; }
-}
-
-async function validated(slot: GameSlot, text: string, active: () => boolean) {
-  const data = JSON.parse(text);
-  const { raw, dock } = data;
-  if (Object.keys(data).length !== 2 || typeof raw !== "string" || !validLayout(dock) || dock === null) {
-    throw new Error("Invalid save");
-  }
-  if (slot === "boxes") resumeBoard(raw);
-  else await validateReplays(readShelf(raw), active);
-  return { raw, dock };
-}
+const scope = () => hub.features.includes("game_progress") && hub.status === "online" && sharingHub();
+const digest = async (text: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(text))));
+const audience = (keys: string[]) => digest(keys.sort().join(","));
+const slots = ["boxes", "rush"] as const;
+type Conflict = { id: string; local: string };
+type View = {
+  ready: (slot: GameSlot) => boolean;
+  revision: (slot: GameSlot) => string | null;
+  apply: (slot: GameSlot, raw: string) => void;
+};
 
 export function createGameSync() {
   const [state, setState] = createSignal<State>();
   const [busy, setBusy] = createSignal(false);
   const [actionFailed, setFailed] = createSignal(false);
-  const [listFailed, setListFailed] = createSignal(false);
-  const failed = () => actionFailed() || listFailed();
-  const [saving, setSaving] = createSignal(false);
-  const [unsaved, setUnsaved] = createSignal(false);
-  const [recovery, setRecovery] = createSignal(false);
+  const [saveFailed, setSaveFailed] = createSignal(false);
+  const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
+  const choices = new Map<GameSlot, Conflict & { keep: boolean }>();
+  let view: View;
   const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
   const table = createMemo(() => state()?.table, {
     equals: (a, b) => a?.revision === b?.revision,
   });
   const seat = (at = table()) => !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
-  const name = (key: string) => state()?.clients.find(c => c.signing_key === key)?.name;
-  const saves = createMemo(() => (state()?.saves ?? []).filter(s => s.sender !== me()).sort((a, b) => b.at - a.at));
   let disposed = false, pending = false, locked = false, serial = 0, applied = 0;
   onCleanup(() => { disposed = true; });
-
-  function snapshot(slot: GameSlot) {
-    const raw = localStorage.getItem(storageKey(slot)), dock = localStorage.getItem(layout());
-    const journal = slot === "rush" ? rushJournal() : null;
-    if (slot === "boxes") resumeBoard(raw);
-    else {
-      const interrupted = interruptedRush(raw, journal) !== undefined;
-      setRecovery(interrupted);
-      if (interrupted) throw new Error("Pending recovery");
-    }
-    if (!validLayout(dock)) throw new Error("Invalid layout");
-    return { raw, dock, journal };
-  }
 
   async function request(action: GameAction) {
     const id = ++serial, hubId = scope();
@@ -76,7 +51,6 @@ export function createGameSync() {
     if (id > applied) {
       applied = id;
       setState({ ...next, message: null });
-      setListFailed(false);
     }
     if (next.error) throw new RevisionChanged("Game changed");
     return next;
@@ -116,82 +90,140 @@ export function createGameSync() {
     verified = keep;
   }
 
-  async function upload(slot: GameSlot, latest: State) {
+  async function reconcile(slot: GameSlot, latest: State, recipients: string) {
     const hubId = scope(), secret = hub.pairing?.privateKey;
     if (!hubId || !secret || !usable()) throw new Error("Offline");
-    const { raw, dock } = snapshot(slot);
-    if (raw === null) return;
-    const text = JSON.stringify({ raw, dock: effectiveLayout(dock) });
-    const { clients } = latest;
-    const previous = latest.saves.find(s => s.slot === slot && s.sender === me())?.id ?? null;
-    const receipt = profileKey("weft.synced." + slot);
-    const input = JSON.stringify([text, clients.map(c => c.public_key)]);
-    const hash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(input))));
-    if (previous && localStorage.getItem(receipt) === previous + hash) return;
-    if (slot === "rush") await checkLocal(raw);
-    const binding = gameScope(hubId, slot, previous);
-    const { message } = await prepareShared(binding, secret, clients, text, undefined, GAME_BODY);
-    if (hubId !== scope()) throw new Error("Offline");
-    const current = snapshot(slot);
-    if (raw !== current.raw || dock !== current.dock) {
-      pending = true;
-      return;
+    const key = storageKey(slot), receipt = profileKey("weft.synced." + slot);
+    const before = localStorage.getItem(key), mark = localStorage.getItem(receipt);
+    const journal = slot === "rush" ? rushJournal() : null;
+    if (slot === "rush" && interruptedRush(before, journal) !== undefined) throw new Error("Pending recovery");
+    if (slot === "boxes") resumeBoard(before);
+    const head = latest.saves.find(s => s.slot === slot);
+    const local = before === null ? null : await digest(before);
+    let plan = progressPlan(local, head?.id, mark, recipients);
+    // A clean checkpoint from the per-device format included the window layout.
+    if (plan === "compare" && before && mark?.length === 96) {
+      const dock = localStorage.getItem(profileKey("weft.loom.layout")) ?? "dock";
+      const text = JSON.stringify({ raw: before, dock });
+      const old = await digest(JSON.stringify([text, latest.clients.map(c => c.public_key)]));
+      if (old === mark.slice(32)) plan = "read";
     }
+    const choice = choices.get(slot);
+    choices.delete(slot);
+    const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
+    const current = () => usable() && scope() === hubId && localStorage.getItem(key) === before &&
+      localStorage.getItem(receipt) === mark && (slot !== "rush" || rushJournal() === journal);
+    const withLock = (work: () => void) => navigator.locks ? navigator.locks.request(key, work) : work();
+    if (plan === "idle") return conflict();
+
+    if (head && plan !== "write") {
+      if (disposed || !view.ready(slot)) return;
+      const { id, sender, previous } = head;
+      const { message } = await request({ kind: "get", slot, sender, id });
+      if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
+      const opened = await openShared(gameScope(hubId, slot, previous), secret, message);
+      const payload = JSON.parse(opened.text);
+      if (Object.keys(payload).length !== 2) throw new Error("Invalid save");
+      const { raw, dock } = payload;
+      if (opened.file || typeof raw !== "string" || dock !== "dock" && dock !== "float") {
+        throw new Error("Invalid save");
+      }
+      const active = () => !disposed && view.ready(slot) && current();
+      if (!active()) return;
+      if (slot === "boxes") resumeBoard(raw);
+      else if (raw !== before) await validateReplays(readShelf(raw), active);
+      else await checkLocal(raw);
+      const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
+      if (!active()) return;
+      const diverged = plan === "compare" && local && before !== raw;
+      if (diverged && (choice?.id !== id || choice.local !== local)) return conflict({ id, local });
+      if (!diverged || !choice?.keep) {
+        // A replay can take many frames. Recheck the head before replacing local data.
+        const fresh = await request({ kind: "list" });
+        if (!fresh.saves.some(s => s.slot === slot && s.id === id)) throw new RevisionChanged();
+        const observed = gameRevision();
+        await withLock(() => {
+          if (!active()) return;
+          if (observed !== gameRevision() || view.revision(slot) !== before) throw new RevisionChanged();
+          // Restore the small receipt if quota prevents installing the larger checkpoint.
+          localStorage.setItem(receipt, [id, remote, addressed].join("."));
+          try {
+            if (raw !== before) localStorage.setItem(key, raw);
+          } catch (error) {
+            if (mark === null) localStorage.removeItem(receipt);
+            else localStorage.setItem(receipt, mark);
+            throw error;
+          }
+          if (slot === "rush") retireJournal(journal);
+          if (raw !== before) view.apply(slot, raw);
+          if (addressed !== recipients) pending = true;
+          conflict();
+        });
+        return;
+      }
+    }
+    if (!before || !local || !current()) return;
+    if (slot === "rush") await checkLocal(before);
+    const previous = head?.id ?? null;
+    const text = JSON.stringify({ raw: before, dock: "dock" });
+    const { message } = await prepareShared(gameScope(hubId, slot, previous), secret, latest.clients,
+      text, undefined, GAME_BODY);
+    if (!current()) return;
     await request({ kind: "save", slot, previous, message });
-    localStorage.setItem(receipt, message.id + hash);
+    await withLock(() => {
+      // A newer move may already be on disk. Acknowledge only what we actually sent.
+      if (usable() && scope() === hubId && localStorage.getItem(receipt) === mark) {
+        localStorage.setItem(receipt, [message.id, local, recipients].join("."));
+        conflict();
+      }
+    });
   }
 
-  // Drain saves after the panel closes as well. Offline progress stays in the
-  // profile and is compared again on open, reconnect and membership changes.
-  let flushing = false;
+  // Drain committed edits after closing, but never apply downloads to a closed view.
+  let flushing = false, timer = 0;
   async function flush() {
     if (flushing || !scope()) return;
-    let retries = 0;
     flushing = true;
-    setSaving(true);
+    let retries = 0;
     try {
       while (pending && scope()) {
         pending = false;
         const latest = await request({ kind: "list" });
-        const results = await Promise.allSettled([upload("boxes", latest), upload("rush", latest)]);
-        if (results.some(r => r.status === "rejected" && r.reason instanceof RevisionChanged) && retries++ < 2) {
-          pending = true;
-        }
-        setUnsaved(results.some(r => r.status === "rejected"));
+        const recipients = await audience(latest.clients.map(c => c.public_key));
+        const results = await Promise.allSettled(slots.map(slot => reconcile(slot, latest, recipients)));
+        const errors = results.filter(r => r.status === "rejected").map(r => r.reason);
+        if (errors.some(e => e instanceof RevisionChanged) && retries++ < 2) pending = true;
+        setSaveFailed(errors.some(e => !(e instanceof DOMException && e.name === "AbortError")));
       }
     } catch {
-      setUnsaved(true);
-      setListFailed(true);
-      // A checkpoint may have arrived and its debounce expired during the failed request.
+      setSaveFailed(true);
       if (pending && scope()) schedule();
-    }
-    finally { flushing = false; setSaving(false); }
+    } finally { flushing = false; }
   }
-  let timer = 0;
   function schedule(localRound?: string) {
     if (localRound) played = localRound;
     pending = true;
-    setSaving(true);
     clearTimeout(timer);
-    timer = window.setTimeout(() => void flush(), 180);
+    timer = window.setTimeout(() => void flush(), 150);
   }
   function refresh() {
     setFailed(false);
     pending = true;
     void flush();
   }
-  // A final save can outlive the panel. Its list request must not resubscribe the socket.
   createEffect(scope, online => {
     if (!online) return;
     watchGames(true);
     return () => watchGames(false);
   });
+  createEffect(gameRevision, (now, before) => {
+    // Keep live moves responsive during long, time-sliced Rush verification.
+    if (before === undefined || now === before || !untrack(scope)) return;
+    if (flushing) void request({ kind: "list" }).catch(() => setFailed(true));
+    untrack(refresh);
+  });
   createEffect(() => scope() && [sharingHub(), approvals()?.revision] as const, source => {
     if (source) untrack(refresh);
-  });
-  createEffect(gameRevision, (revision, previous) => {
-    if (revision === previous || previous === undefined || !untrack(scope)) return;
-    void untrack(() => request({ kind: "list" })).catch(() => setListFailed(true));
   });
 
   async function act(action: GameAction, accept?: (next: State) => void | Promise<void>) {
@@ -207,70 +239,19 @@ export function createGameSync() {
     }
     finally { locked = false; setBusy(false); }
   }
-  function restore(
-    save: GameSave, current: (raw: string | null) => boolean, proceed: () => Promise<boolean>, restored: () => void,
-  ) {
-    const { slot, sender, id, previous } = save;
-    const hubId = scope(), secret = hub.pairing?.privateKey;
-    if (!hubId || !secret) return;
-    let before: ReturnType<typeof snapshot>;
-    try { before = snapshot(slot); }
-    catch { return void setFailed(true); }
-    if (!current(before.raw)) return;
-    return act({ kind: "get", slot, sender, id }, async ({ message }) => {
-      if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
-      const opened = await openShared(gameScope(hubId, slot, previous), secret, message);
-      const active = () => !disposed && current(before.raw);
-      if (!active() || opened.file) return;
-      const data = await validated(slot, opened.text, active);
-      if (disposed || !current(snapshot(slot).raw)) return;
-      if (!await proceed() || disposed || !current(before.raw)) return;
-      // A confirmation can outlive a notification or reconnect. Re-read the
-      // manifest before taking the local lock and reject superseded choices.
-      const available = (reply?: State) =>
-        reply?.saves.some(s => s.id === id && s.sender === sender && s.slot === slot);
-      const key = storageKey(slot);
-      const commit = (observed: number) => {
-        if (gameRevision() !== observed) return false;
-        const now = snapshot(slot);
-        if (disposed || !current(now.raw) || !usable() || scope() !== hubId ||
-            !available(state()) || now.raw !== before.raw || now.dock !== before.dock) {
-          throw new Error("Game changed");
-        }
-        const selection = profileKey("weft.game"), selected = localStorage.getItem(selection);
-        readSelection(selected);
-        const undo: (() => void)[] = [];
-        const write = (name: string, value: string, old: string | null) => {
-          if (value === old) return;
-          localStorage.setItem(name, value);
-          undo.push(() => old === null ? localStorage.removeItem(name) : localStorage.setItem(name, old));
-        };
-        try {
-          write(key, data.raw, now.raw);
-          write(layout(), data.dock, now.dock);
-          write(selection, slot, selected);
-          // An old journal must not be revived by restoring its original base.
-          retireJournal(now.journal);
-        } catch (error) {
-          // Free newly allocated preferences before restoring a larger save under quota pressure.
-          for (const revert of undo.reverse()) revert();
-          throw error;
-        }
-        schedule();
-        restored();
-        return true;
-      };
-      // A notification can concern another game. Recheck outside the lock before giving up.
-      for (let attempt = 0; attempt < 3 && !disposed; attempt++) {
-        if (!available(await request({ kind: "list" }))) throw new RevisionChanged();
-        const observed = gameRevision();
-        if (navigator.locks ? await navigator.locks.request(key, () => commit(observed)) : commit(observed)) return;
-      }
-      throw new RevisionChanged();
+
+  function connect(current: View) {
+    view = current;
+    createEffect(() => slots.map(slot => view.ready(slot)), (ready, before) => {
+      if (before && ready.some((v, i) => v && !before[i])) schedule();
     });
   }
-  return {
-    table, seat, name, saves, online: scope, busy, failed, saving, unsaved, recovery, refresh, save: schedule,
-    trackResume, act, restore,
-  };
+  function resolve(slot: GameSlot, keep: boolean) {
+    const conflict = conflicts()[slot];
+    if (!conflict) return;
+    choices.set(slot, { ...conflict, keep });
+    refresh();
+  }
+  return { table, seat, online: scope, busy, actionFailed, saveFailed, conflicts, resolve, refresh,
+    connect, save: schedule, trackResume, act };
 }
