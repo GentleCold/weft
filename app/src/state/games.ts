@@ -41,6 +41,7 @@ export function createGameSync() {
   const waiting = (slot: GameSlot) => state()?.waiting?.includes(slot);
   const [choices, setChoices] = createSignal<Partial<Record<GameSlot, Choice>>>({});
   const resolving = (slot: GameSlot) => !!choices()[slot];
+  const checked = new Map<GameSlot, string>();
   let view: View;
   const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
   const table = createMemo(() => state()?.table, {
@@ -160,24 +161,23 @@ export function createGameSync() {
     }
     if (!current()) return;
     if (latest.waiting?.includes(slot)) return conflict();
-    if (plan === "idle") {
-      if (head && mark?.split(".")[3] === head.id) {
-        await withLock(() => {
-          if (current()) localStorage.setItem(receipt, [head.id, local, recipients].join("."));
-        });
-      }
-      return conflict();
-    }
+    // Verify an acknowledged body once per connection. Its index entry can
+    // survive storage damage, even on a device with a matching local copy.
+    if (plan === "idle" && (!head || checked.get(slot) === head.id)) return conflict();
 
     // Repair applies only to the unreadable revision and the exact local copy the user chose.
     const repair = choice?.invalid && choice.keep && choice.id === head?.id && choice.local === local;
+    const known = conflicts()[slot];
+    if (known?.invalid && known.id === head?.id && !choice) {
+      if (known.local !== local) conflict({ ...known, local });
+      return;
+    }
     let base: string | undefined;
-    if (head && plan !== "write" && !repair) {
+    if (head && (plan !== "write" || known?.invalid && known.id === head.id) && !repair) {
       if (!visible()) return;
       const { id, sender, previous } = head;
       // Live moves notify both games. Do not fetch and replay the same
       // unresolved run for every edge played at the table.
-      const known = conflicts()[slot];
       if (!choice && known?.id === id && known.local === local) return;
       const { message } = await request({ kind: "get", slot, sender, id });
       let raw: string;
@@ -190,7 +190,7 @@ export function createGameSync() {
       }
       const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
       if (!active()) return;
-      let decision = plan === "compare" && local
+      let decision = plan !== "read" && local
         ? compareProgress(local, remote, mark, previous, head.accepted) : "read";
       if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
       if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
@@ -216,6 +216,7 @@ export function createGameSync() {
             }
           }
           localStorage.setItem(receipt, [id, remote, addressed].join("."));
+          checked.set(slot, id);
           if (slot === "rush") retireJournal(journal);
           if (remote !== local) view.apply(slot, raw);
           if (addressed !== recipients) pending = true;
@@ -249,6 +250,7 @@ export function createGameSync() {
     await withLock(() => {
       if (usable() && scope() === hubId && localStorage.getItem(receipt) === sending) {
         localStorage.setItem(receipt, [message.id, local, recipients].join("."));
+        checked.set(slot, message.id);
         conflict();
       }
     });
@@ -298,6 +300,7 @@ export function createGameSync() {
   }
   createEffect(scope, online => {
     if (!online) return;
+    checked.clear();
     setCatchingUp(true);
     watchGames(true);
     // Give a resumed board a short head start. An unresponsive Hub must not suspend play.
@@ -341,7 +344,10 @@ export function createGameSync() {
     setChoices(old => ({ ...old, [slot]: { ...conflict, keep } }));
     refresh();
   }
-  const waitForBoard = () => !!scope() && (catchingUp() || !!conflicts().boxes);
+  const waitForBoard = () => {
+    const conflict = conflicts().boxes;
+    return !!scope() && (catchingUp() || !!conflict && !conflict.invalid);
+  };
   return { table, seat, online: scope, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
     recovery, upgrade, resolve, resolving, refresh, connect, save: schedule, trackResume, act };
 }
