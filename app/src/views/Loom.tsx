@@ -17,7 +17,7 @@ import { asking, beforeGameClose, confirm, narrow, revealSession, zoomed } from 
 import { t } from "../strings";
 import { Boxes } from "./Boxes";
 import { painter, sprite } from "./glow";
-import { Icon, IconButton, Menu, Segmented } from "./ui";
+import { Icon, IconButton, Menu, Segmented, type MenuItem } from "./ui";
 import { Album, FabricView, Textile, woven, type Artwork } from "./Weaving";
 import "../styles/loom.css";
 
@@ -240,6 +240,16 @@ function GameWindow(props: {
   const choices = () => !game.replay() && !game.restoring() && run().choosing;
   const start = () => { focus(); game.start(); };
   const focus = () => root.focus({ preventScroll: true });
+  const actions: MenuItem[] = [
+    { label: label.book, icon: "fieldGuide", onSelect: () => { setBook(true); focus(); } },
+    { label: label.album, icon: "tiles", onSelect: () => { setAlbum(true); focus(); } },
+    {
+      get label() { return saved().sound ? label.mute : label.sound; },
+      get icon() { return saved().sound ? "sound" : "muted"; },
+      get disabled() { return game.restoring(); },
+      onSelect: () => { game.sound(); focus(); },
+    },
+  ];
   const show = (art?: Artwork) => { view(art); focus(); };
   const nested = () => book() || album() || !!viewed() || setup() || atTable();
   const enter = () => { configure(false); setTable(true); focus(); };
@@ -512,12 +522,7 @@ function GameWindow(props: {
         <Show when={playing()}>
           <IconButton icon="pause" label={label.pause} onClick={() => { pause(); focus(); }} />
         </Show>
-        <Menu label={label.more} items={[
-          { label: label.book, icon: "fieldGuide", onSelect: () => { setBook(true); focus(); } },
-          { label: label.album, icon: "tiles", onSelect: () => { setAlbum(true); focus(); } },
-          { label: saved().sound ? label.mute : label.sound, icon: saved().sound ? "sound" : "muted",
-            disabled: game.restoring(), onSelect: () => { game.sound(); focus(); } },
-        ]} />
+        <Menu label={label.more} items={actions} />
       </Show>
       <Show when={!narrow() || props.full}>
         <IconButton icon={props.full ? "shrink" : "expand"} label={props.full ? label.restore : label.fullscreen}

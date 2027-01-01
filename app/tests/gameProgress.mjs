@@ -65,6 +65,16 @@ test("an interrupted rewrap stays clean when another player advances", () => {
   assert.equal(progressPlan("edited", "other", sending, "more", "id"), "compare");
 });
 
+test("a second window cannot turn an in-flight undo into a clean rewrap", () => {
+  const move = pendingReceipt("id", "edit", "peers", "proposal", receipt);
+  const undo = pendingReceipt("id", "saved", "peers", "undo", move);
+  const retry = pendingReceipt("id", "saved", "peers", "retry", undo);
+  for (const mark of [undo, retry]) {
+    assert.equal(progressPlan("saved", "proposal", mark, "peers", "id"), "compare");
+    assert.equal(compareProgress("saved", "edit", mark, "id"), "conflict");
+  }
+});
+
 test("an interrupted installation never uploads the former checkpoint over the incoming one", () => {
   const marker = "install:target:old:new";
   assert.equal(progressPlan("old", "target", marker, "peers"), "read");

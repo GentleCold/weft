@@ -4,8 +4,12 @@ export function pendingReceipt(
   head: string | null, local: string, audience: string, proposed: string, receipt: string | null, observed?: string,
 ) {
   const [id, digest, , sending, base] = receipt?.split(".") ?? [];
-  const known = head === sending ? digest : head === id ? sending ? base : digest : undefined;
-  return [head, local, audience, proposed, observed ?? known].join(".");
+  let known = observed;
+  if (!known && (head === sending || head === id && !sending)) known = digest;
+  // Another window may still commit the preceding proposal. Retrying an undo
+  // against its old head is a real edit, even when it restores the base digest.
+  if (!known && head === id && sending && (local !== base || digest === base)) known = base;
+  return [head, local, audience, proposed, known].join(".");
 }
 
 export function progressPlan(
