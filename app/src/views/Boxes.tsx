@@ -49,7 +49,7 @@ function Setup(props: {
       void sync.act({ kind: "create", cols: x(), rows: y(), first: 1 }, () => { if (active) props.enter(); });
     } else props.start({ size: x() === y() ? x() : [x(), y()], first: 1, opponent: level() }, !event.detail);
   }
-  return <div class="boxes-setup">
+  return <div class="boxes-setup" inert={live() && sync.busy()}>
     <Segmented label={label.mode} value={live() ? "live" : "solo"}
       options={[{ value: "solo", label: label.solo }, { value: "live", label: online.live }]}
       onChange={v => { setLive(v === "live"); if (v === "live") sync.refresh(); }} />
@@ -73,6 +73,34 @@ function Setup(props: {
   </div>;
 }
 
+export function TableInvite(props: {
+  sync: ReturnType<typeof createGameSync>; away: boolean; focus: () => void; enter: () => void;
+}) {
+  const sync = props.sync;
+  let invitation!: HTMLButtonElement;
+  createEffect(() => [props.away || !sync.table() || !!sync.table()?.guest && !sync.seat(),
+    !sync.online() || sync.busy()],
+    ([hidden, disabled]) => {
+      // A remote cancellation or another player's join can remove the focused action.
+      if ((hidden || disabled) && document.activeElement === invitation) props.focus();
+      invitation.hidden = hidden;
+      invitation.disabled = disabled;
+    });
+  function join() {
+    const current = sync.table();
+    if (!current) return;
+    props.focus();
+    const action = sync.seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
+    void sync.act(action, next => {
+      if (!props.away && sync.seat(next.table)) props.enter();
+    });
+  }
+  return <button type="button" class="boxes-invite" hidden ref={invitation} onClick={join}>
+    <Icon name="network" />{sync.seat() ? online.enter : online.join}
+    <small aria-hidden="true">{sync.table()?.cols} × {sync.table()?.rows}</small>
+  </button>;
+}
+
 export function Boxes(props: {
   match: ReturnType<typeof createBoxes>; setup: boolean; configure: (v: boolean) => void;
   sync: ReturnType<typeof createGameSync>; live?: boolean; away?: boolean; enter: () => void; focus: () => void;
@@ -86,24 +114,6 @@ export function Boxes(props: {
   }));
   const b = createMemo(() => live ? (table()?.moves ?? []).reduce(play, empty()!) : match.game());
   const blocked = () => live && (!live.online() || !table()?.guest || live.busy() || live.seat() !== b().turn);
-  let invitation: HTMLButtonElement | undefined;
-  createEffect(() => [!sync.table() || !!sync.table()?.guest && !sync.seat(), !sync.online() || sync.busy()],
-    ([hidden, disabled]) => {
-      if (!invitation) return;
-      // A remote cancellation or another player's join can remove the focused action.
-      if ((hidden || disabled) && document.activeElement === invitation) props.focus();
-      invitation.hidden = hidden;
-      invitation.disabled = disabled;
-    });
-  function join() {
-    const current = sync.table();
-    if (!current) return;
-    props.focus();
-    const action = sync.seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
-    void sync.act(action, next => {
-      if (!props.away && !props.setup && sync.seat(next.table)) props.enter();
-    });
-  }
   const leave = async () => {
     const last = table();
     if (!live || !last || last.guest && !done() && !await confirm(online.closing, online.leave)) return;
@@ -193,12 +203,6 @@ export function Boxes(props: {
   return <>
     <div class="boxes-play" ref={playArea}>
       <div class="boxes-top">
-        <Show when={!live}>
-          <button type="button" class="boxes-invite" hidden ref={invitation} onClick={join}>
-            <Icon name="network" />{sync.seat() ? online.enter : online.join}
-            <small aria-hidden="true">{sync.table()?.cols} × {sync.table()?.rows}</small>
-          </button>
-        </Show>
         <div class="boxes-score">
           <For each={pair}>{p =>
             <div data-player={p} class={{ current: !done() && b().turn === p }}>

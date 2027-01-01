@@ -15,7 +15,7 @@ import { sessionOf, threadNotice } from "../state/hub";
 import { createLoom } from "../state/loom";
 import { asking, beforeGameClose, confirm, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
-import { Boxes } from "./Boxes";
+import { Boxes, TableInvite } from "./Boxes";
 import { painter, sprite } from "./glow";
 import { Icon, IconButton, Menu, Segmented, type MenuItem } from "./ui";
 import { Album, FabricView, Textile, woven, type Artwork } from "./Weaving";
@@ -590,6 +590,8 @@ function GameWindow(props: {
         configure={() => { if (atTable()) back(); }} />
     </Show>
     <Show when={visitedBoard()}>
+      <TableInvite sync={sync} focus={focus} enter={enter}
+        away={!match.active() || atTable() || setup() && !match.conflict()} />
       <Show when={!match.conflict()} fallback={
         <div class="boxes-setup" hidden={!match.active() || atTable()}>
           <p role="alert">{t.boxes.conflict}</p>
