@@ -196,6 +196,20 @@ test("reading an older multi-device index exposes only the last save and leaves 
   assert.equal(store.size, 2);
 });
 
+test("a missing body retains the visible revision for an explicit conditional repair", async () => {
+  const { game, save, store, sender, other } = fixture();
+  const initial = save("boxes");
+  const id = initial.message.id;
+  await game(initial);
+  store.delete("games-" + sender + "-boxes");
+  const missing = await game({ kind: "get", slot: "boxes", sender, id }, other);
+  assert.ok(missing.error);
+  assert.equal(missing.message, null);
+  assert.equal(missing.saves[0].id, id);
+  assert.equal((await game(save("boxes", id, other), other)).error, null);
+  assert.ok((await game(save("boxes", id))).error);
+});
+
 test("the persisted table admits two seats and only commits a fresh legal move on the correct turn", async () => {
   const { game, clients, sender, other, later } = fixture();
   clients.push(later);

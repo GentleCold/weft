@@ -30,6 +30,7 @@ export const t = {
     recovery: "另一窗口留下了未保存的织潮进度。", restore: "检查并恢复",
     keep: "这台设备", load: "另一台设备", retry: "重试",
     offline: "离线中，重连后自动同步", failed: "进度暂未同步", changed: "对局已变化，请重试",
+    upgrade: "请更新 Hub 以同步进度和联机。",
   },
   boxes: {
     conflict: "另一窗口已更新棋局。重新载入会放弃本窗口未保存的落子。",

@@ -556,7 +556,7 @@ function GameWindow(props: {
         </small>
       </Show>
     }>
-      <small class="game-alert" role="status">{t.gameSync.offline}</small>
+      <small class="game-alert" role="status">{sync.upgrade() ? t.gameSync.upgrade : t.gameSync.offline}</small>
     </Show>
     <Show when={!nested() && recovery() && ready("rush")}>
       <small class="game-alert" role="alert">

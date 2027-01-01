@@ -21,7 +21,7 @@
 .loom:focus { outline: none; }
 .loom [hidden] { display: none; }
 @media (width >= 1080px) and (height > 540px) {
-  .workbench:has(> .loom:not(.immersive)) { padding-right: calc(var(--loom-width) + env(safe-area-inset-right)); }
+  .workbench:has(> .loom) { padding-right: calc(var(--loom-width) + env(safe-area-inset-right)); }
   .loom:not(.immersive) {
     right: calc(8px + env(safe-area-inset-right));
     bottom: calc(8px + env(safe-area-inset-bottom));

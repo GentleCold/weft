@@ -37,6 +37,7 @@ export function createGameSync() {
   const [saveFailed, setSaveFailed] = createSignal(false);
   const [recovery, setRecovery] = createSignal(false);
   const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
+  const upgrade = () => hub.status === "online" && !hub.features.includes("game_progress");
   const waiting = (slot: GameSlot) => state()?.waiting?.includes(slot);
   const [choices, setChoices] = createSignal<Partial<Record<GameSlot, Choice>>>({});
   const resolving = (slot: GameSlot) => !!choices()[slot];
@@ -67,7 +68,10 @@ export function createGameSync() {
       applied = id;
       setState({ ...next, message: null });
     }
-    if (next.error) throw new RevisionChanged("Game changed");
+    // A failed get returns the current manifest. If this exact version is
+    // still visible its body is missing, so let the recipient repair it.
+    if (next.error && !(action.kind === "get" && next.saves.some(s =>
+      s.slot === action.slot && s.id === action.id && s.sender === action.sender))) throw new RevisionChanged();
     return next;
   }
 
@@ -176,9 +180,9 @@ export function createGameSync() {
       const known = conflicts()[slot];
       if (!choice && known?.id === id && known.local === local) return;
       const { message } = await request({ kind: "get", slot, sender, id });
-      if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
       let raw: string;
       try {
+        if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
         raw = await decode(slot, gameScope(hubId, slot, previous), secret, message, before, active);
       } catch (error) {
         if (!active() || error instanceof DOMException && error.name === "AbortError") return;
@@ -339,5 +343,5 @@ export function createGameSync() {
   }
   const waitForBoard = () => !!scope() && (catchingUp() || !!conflicts().boxes);
   return { table, seat, online: scope, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
-    recovery, resolve, resolving, refresh, connect, save: schedule, trackResume, act };
+    recovery, upgrade, resolve, resolving, refresh, connect, save: schedule, trackResume, act };
 }
