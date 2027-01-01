@@ -15,10 +15,10 @@ const { random } = await vite.ssrLoadModule("/src/vault.ts");
 const { gameScope, sharedProof } = await vite.ssrLoadModule("/@fs/" +
   new URL("../../app/src/lib/sharedEnvelope.ts", import.meta.url).pathname);
 
-function fixture() {
+function fixture(read) {
   const hub = random(32), store = new Map();
   const vault = {
-    read: key => structuredClone(store.get(key)),
+    read: key => { read?.(key); return structuredClone(store.get(key)); },
     write: rows => rows.forEach((value, key) => value === undefined ? store.delete(key) : store.set(key, value)),
   };
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -208,6 +208,25 @@ test("a missing body retains the visible revision for an explicit conditional re
   assert.equal(missing.saves[0].id, id);
   assert.equal((await game(save("boxes", id, other), other)).error, null);
   assert.ok((await game(save("boxes", id))).error);
+});
+
+test("only an unreadable body can request repair during a failed vault read", async () => {
+  let fault;
+  const { game, save, sender, other } = fixture(key => {
+    if (fault && key !== "games-index") throw fault;
+  });
+  const initial = save("boxes");
+  await game(initial);
+  const id = initial.message.id;
+  const get = { kind: "get", slot: "boxes", sender, id };
+  for (fault of [new DOMException("Damaged", "OperationError"), new SyntaxError()]) {
+    const reply = await game(get, other);
+    assert.ok(reply.error);
+    assert.equal(reply.message, null);
+    assert.equal(reply.saves[0].id, id);
+  }
+  fault = new Error("Unavailable");
+  await assert.rejects(game(get, other), fault);
 });
 
 test("the persisted table admits two seats and only commits a fresh legal move on the correct turn", async () => {

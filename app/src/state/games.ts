@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack } from "soli
 
 import { compareReplies, resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
-import { compareProgress, pendingReceipt, progressPlan } from "../lib/gameProgress";
+import { acknowledged, compareProgress, pendingReceipt, progressPlan } from "../lib/gameProgress";
 import { readShelf, validateReplays } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
@@ -49,10 +49,9 @@ export function createGameSync() {
   });
   const seat = (at = table()) => !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
   let disposed = false, pending = false, locked = false, serial = 0, applied = 0;
-  const storage = ({ key }: StorageEvent) => {
-    // A receipt is bookkeeping, not an edit. In particular a failed upload
-    // must not cause another window to start the same upload.
-    if (key === journalKey() || slots.some(slot => key === storageKey(slot))) schedule();
+  const storage = ({ key, oldValue, newValue }: StorageEvent) => {
+    if (key === journalKey() || slots.some(slot =>
+      key === storageKey(slot) || key === receiptKey(slot) && acknowledged(oldValue, newValue))) schedule();
   };
   window.addEventListener("storage", storage);
   onCleanup(() => {

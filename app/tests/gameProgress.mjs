@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { compareProgress, pendingReceipt, progressPlan } from "../src/lib/gameProgress.ts";
+import { acknowledged, compareProgress, pendingReceipt, progressPlan } from "../src/lib/gameProgress.ts";
 
 const receipt = "id.saved.peers";
+
+test("only a confirmed upload wakes sibling windows to clear a resolved conflict", () => {
+  const pending = pendingReceipt("id", "edit", "peers", "next", receipt);
+  assert.equal(acknowledged(receipt, pending), false);
+  assert.equal(acknowledged(pending, receipt), false);
+  assert.equal(acknowledged(pending, "next.edit.peers"), true);
+  assert.equal(acknowledged(pending, "next.other.peers"), false);
+});
 
 test("a shared checkpoint follows the latest accepted move without an upload echo", () => {
   assert.equal(progressPlan(null, undefined, null, "peers"), "idle");

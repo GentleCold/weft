@@ -12,6 +12,13 @@ export function pendingReceipt(
   return [head, local, audience, proposed, known].join(".");
 }
 
+// Only a confirmed proposal should wake sibling windows. Staging and rolling
+// back a rejected upload must not trigger another attempt in the other window.
+export function acknowledged(before: string | null, after: string | null) {
+  const [, digest, recipients, proposed] = before?.split(".") ?? [];
+  return !!proposed && after === [proposed, digest, recipients].join(".");
+}
+
 export function progressPlan(
   local: string | null, head: string | undefined, receipt: string | null, audience: string,
   previous?: string | null, accepted?: string,

@@ -64,7 +64,17 @@ export class Games {
     if (action.kind === "list") return finish(true);
     if (action.kind === "get") {
       const save = visible().find(s => s.id === action.id && s.sender === action.sender && s.slot === action.slot);
-      const message = save && await this.vault.read<SharedMessage>(key(save));
+      if (!save) return finish(false);
+      let message: SharedMessage | undefined;
+      try {
+        message = await this.vault.read<SharedMessage>(key(save));
+      } catch (error) {
+        // Expose the still-authoritative manifest for a damaged body only.
+        // Storage outages and index errors must never prompt replacement.
+        if (!(error instanceof SyntaxError || error instanceof DOMException && error.name === "OperationError")) {
+          throw error;
+        }
+      }
       return finish(!!message, message);
     }
     if (action.kind === "save") {
