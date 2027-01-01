@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.42 - 2027-01-01
+
+### Features
+
+- **games**: Resume shared progress directly on paired devices
+
 ## 0.1.41 - 2026-12-31
 
 ### Features
