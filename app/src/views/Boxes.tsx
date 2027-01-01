@@ -103,12 +103,14 @@ export function Boxes(props: {
   createEffect(() => props.away || props.setup, away => {
     if (!away) return;
     const area = playArea, field = area.querySelector<HTMLElement>(".boxes-field")!;
-    const { scrollTop, scrollLeft } = field, top = area.scrollTop, edges = untrack(b).edges;
+    const { scrollTop, scrollLeft } = field, top = area.scrollTop;
+    const { cols, rows } = untrack(b);
     area.hidden = true;
     return () => {
       area.hidden = false;
       // Moves reuse the same grid, including an opponent's move while the table is hidden.
-      if (edges === untrack(b).edges) {
+      const next = untrack(b);
+      if (cols === next.cols && rows === next.rows) {
         area.scrollTop = top;
         field.scrollTo(scrollLeft, scrollTop);
       } else {

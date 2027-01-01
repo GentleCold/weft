@@ -44,7 +44,9 @@ export function createGameSync() {
   const seat = (at = table()) => !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
   let disposed = false, pending = false, locked = false, serial = 0, applied = 0;
   const storage = ({ key }: StorageEvent) => {
-    if (slots.some(slot => key === storageKey(slot) || key === receiptKey(slot))) schedule();
+    // A receipt is bookkeeping, not an edit. In particular a failed upload
+    // must not cause another window to start the same upload.
+    if (slots.some(slot => key === storageKey(slot))) schedule();
   };
   window.addEventListener("storage", storage);
   onCleanup(() => {
@@ -104,6 +106,10 @@ export function createGameSync() {
     if (!hubId || !secret || !usable()) throw new Error("Offline");
     const key = storageKey(slot), receipt = receiptKey(slot);
     const before = localStorage.getItem(key), mark = localStorage.getItem(receipt);
+    const restoreMark = () => {
+      if (mark === null) localStorage.removeItem(receipt);
+      else localStorage.setItem(receipt, mark);
+    };
     const journal = slot === "rush" ? rushJournal() : null;
     if (slot === "rush" && interruptedRush(before, journal) !== undefined) throw new Error("Pending recovery");
     if (slot === "boxes") resumeBoard(before);
@@ -171,8 +177,7 @@ export function createGameSync() {
           try {
             if (raw !== before) localStorage.setItem(key, raw);
           } catch (error) {
-            if (mark === null) localStorage.removeItem(receipt);
-            else localStorage.setItem(receipt, mark);
+            restoreMark();
             throw error;
           }
           if (slot === "rush") retireJournal(journal);
@@ -194,7 +199,16 @@ export function createGameSync() {
     const sending = [previous, local, recipients, message.id].join(".");
     await withLock(() => { if (current()) localStorage.setItem(receipt, sending); });
     if (!usable() || scope() !== hubId || localStorage.getItem(receipt) !== sending) return;
-    await request({ kind: "save", slot, previous, message });
+    try {
+      await request({ kind: "save", slot, previous, message });
+    } catch (error) {
+      // A rejection leaves the old base intact. A disconnect is ambiguous,
+      // so keep the proposed revision until a subsequent list resolves it.
+      if (error instanceof RevisionChanged) await withLock(() => {
+        if (usable() && localStorage.getItem(receipt) === sending) restoreMark();
+      });
+      throw error;
+    }
     await withLock(() => {
       if (usable() && scope() === hubId && localStorage.getItem(receipt) === sending) {
         localStorage.setItem(receipt, [message.id, local, recipients].join("."));
