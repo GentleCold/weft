@@ -8,7 +8,7 @@ export function pendingReceipt(
   if (!known && (head === sending || head === id && !sending)) known = digest;
   // Another window may still commit the preceding proposal. Retrying an undo
   // against its old head is a real edit, even when it restores the base digest.
-  if (!known && head === id && sending && (local !== base || digest === base)) known = base;
+  if (head === id && sending) known = local !== base || digest === base ? base : undefined;
   return [head, local, audience, proposed, known].join(".");
 }
 

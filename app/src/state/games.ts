@@ -172,7 +172,10 @@ export function createGameSync() {
     }
     let base: string | undefined;
     if (head && !repair && (plan !== "write" || checked.get(slot) !== head.id)) {
-      if (!visible()) return;
+      // An upload can finish checking its base after the panel closes.
+      // Only a live, ready view may install an incoming checkpoint.
+      const canCheck = plan === "write" || plan === "compare" ? current : active;
+      if (!canCheck()) return;
       const { id, sender, previous } = head;
       // Live moves notify both games. Do not fetch and replay the same
       // unresolved run for every edge played at the table.
@@ -181,13 +184,13 @@ export function createGameSync() {
       let raw: string;
       try {
         if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
-        raw = await decode(slot, gameScope(hubId, slot, previous), secret, message, active);
+        raw = await decode(slot, gameScope(hubId, slot, previous), secret, message, canCheck);
       } catch (error) {
-        if (!active() || error instanceof DOMException && error.name === "AbortError") return;
+        if (!canCheck() || error instanceof DOMException && error.name === "AbortError") return;
         return conflict({ id, local, invalid: true });
       }
       const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
-      if (!active()) return;
+      if (!canCheck()) return;
       let decision = plan === "write" ? "write" : plan !== "read" && local
         ? compareProgress(local, remote, mark, previous, head.accepted) : "read";
       if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
@@ -195,6 +198,7 @@ export function createGameSync() {
         return conflict({ id, local });
       }
       if (decision === "read" || decision === "conflict" && !choice?.keep) {
+        if (!active()) return;
         // A replay can take many frames. Recheck the head before replacing local data.
         const fresh = await request({ kind: "list" });
         if (!fresh.saves.some(s => s.slot === slot && s.id === id)) throw new RevisionChanged();

@@ -82,7 +82,9 @@ test("a second window cannot turn an in-flight undo into a clean rewrap", () => 
   const move = pendingReceipt("id", "edit", "peers", "proposal", receipt);
   const undo = pendingReceipt("id", "saved", "peers", "undo", move);
   const retry = pendingReceipt("id", "saved", "peers", "retry", undo);
-  for (const mark of [undo, retry]) {
+  const observed = pendingReceipt("id", "saved", "peers", "undo", move, "saved");
+  const rechecked = pendingReceipt("id", "saved", "peers", "retry", observed, "saved");
+  for (const mark of [undo, retry, observed, rechecked]) {
     assert.equal(progressPlan("saved", "proposal", mark, "peers", "id"), "compare");
     assert.equal(compareProgress("saved", "edit", mark, "id"), "conflict");
   }
