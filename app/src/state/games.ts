@@ -92,7 +92,7 @@ export function createGameSync() {
     };
   }
   let verified = new Set<string>();
-  async function checkLocal(raw: string) {
+  async function checkShelf(raw: string, active?: () => boolean) {
     const { round, daily, best } = readShelf(raw);
     const keep = new Set<string>();
     const changed = <T,>(slot: string, tape: T | undefined) => {
@@ -106,12 +106,12 @@ export function createGameSync() {
     await validateReplays({
       round: resumed ? undefined : next,
       best: changed("record", best), daily: changed("record", daily),
-    });
+    }, active);
     verified = keep;
   }
 
   async function decode(
-    slot: GameSlot, scope: string, secret: string, message: SharedMessage, before: string | null, active: () => boolean,
+    slot: GameSlot, scope: string, secret: string, message: SharedMessage, active: () => boolean,
   ) {
     const opened = await openShared(scope, secret, message);
     const payload: { raw: unknown; dock: unknown } = JSON.parse(opened.text);
@@ -120,8 +120,7 @@ export function createGameSync() {
         dock !== "dock" && dock !== "float") throw new Error("Invalid save");
     if (!active()) throw new DOMException("Cancelled", "AbortError");
     if (slot === "boxes") return serializeBoard(resumeBoard(raw));
-    if (raw !== before) await validateReplays(readShelf(raw), active);
-    else await checkLocal(raw);
+    await checkShelf(raw, active);
     return raw;
   }
 
@@ -156,7 +155,7 @@ export function createGameSync() {
     // local save. Only the save itself needs to stay current for display.
     const refreshView = () => visible() && sameSave() && view.revision(slot) !== before;
     if (before && refreshView()) {
-      if (slot === "rush") await validateReplays(readShelf(before), refreshView);
+      if (slot === "rush") await checkShelf(before, refreshView);
       await withLock(() => { if (refreshView()) view.apply(slot, before); });
     }
     if (!current()) return;
@@ -183,7 +182,7 @@ export function createGameSync() {
       let raw: string;
       try {
         if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
-        raw = await decode(slot, gameScope(hubId, slot, previous), secret, message, before, active);
+        raw = await decode(slot, gameScope(hubId, slot, previous), secret, message, active);
       } catch (error) {
         if (!active() || error instanceof DOMException && error.name === "AbortError") return;
         return conflict({ id, local, invalid: true });
@@ -227,7 +226,7 @@ export function createGameSync() {
       base = remote;
     }
     if (!before || !local || !current()) return;
-    if (slot === "rush") await checkLocal(before);
+    if (slot === "rush") await checkShelf(before);
     const previous = head?.id ?? null;
     const text = JSON.stringify({ raw: rawLocal, dock: "dock" });
     const { message } = await prepareShared(gameScope(hubId, slot, previous), secret, latest.clients,
@@ -267,18 +266,24 @@ export function createGameSync() {
         pending = false;
         const latest = await request({ kind: "list" });
         const recipients = await audience(latest.clients.map(c => c.public_key));
+        const retry = (error: unknown) => error instanceof RevisionChanged && retries < 2;
         const results = await Promise.allSettled(slots.map(async slot => {
           const choice = choices()[slot];
+          let retrying = false;
           try {
             await reconcile(slot, latest, recipients, choice);
+          } catch (error) {
+            retrying = retry(error);
+            throw error;
           } finally {
             if (slot === "boxes") setCatchingUp(false);
-            if (choice) setChoices(old => ({ ...old, [slot]: undefined }));
+            // Reconciliation checks the selected revision and digest again on each retry.
+            if (choice && !retrying) setChoices(old => ({ ...old, [slot]: undefined }));
           }
         }));
         const errors = results.filter(r => r.status === "rejected").map(r => r.reason);
-        if (errors.some(e => e instanceof RevisionChanged) && retries++ < 2) pending = true;
-        setSaveFailed(errors.some(e => !(e instanceof DOMException && e.name === "AbortError")));
+        setSaveFailed(errors.some(e => !retry(e) && !(e instanceof DOMException && e.name === "AbortError")));
+        if (errors.some(retry)) { retries++; pending = true; }
       }
     } catch {
       setChoices({});
