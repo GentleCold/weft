@@ -49,11 +49,9 @@ function Setup(props: {
     } else props.start({ size: x() === y() ? x() : [x(), y()], first: 1, opponent: level() }, !event.detail);
   }
   return <div class="boxes-setup">
-    <Show when={!sync.table() || live()}>
-      <Segmented label={label.mode} value={live() ? "live" : "solo"}
-        options={[{ value: "solo", label: label.solo }, { value: "live", label: online.live }]}
-        onChange={v => setLive(v === "live")} />
-    </Show>
+    <Segmented label={label.mode} value={live() ? "live" : "solo"}
+      options={[{ value: "solo", label: label.solo }, { value: "live", label: online.live }]}
+      onChange={v => { setLive(v === "live"); if (v === "live") sync.refresh(); }} />
     <div class="boxes-preview">
       <Show when={valid()}><div class="boxes-sample" aria-hidden="true" style={{ "--x": x(), "--y": y() }} /></Show>
     </div>
@@ -61,7 +59,9 @@ function Setup(props: {
       <Count label={label.cols} value={width()} change={setWidth} />
       <Count label={label.rows} value={height()} change={setHeight} />
     </div>
-    <Show when={!live()} fallback={<p>{sync.table() ? online.occupied : online.invite}</p>}>
+    <Show when={!live()} fallback={
+      <p>{!sync.table() ? online.invite : sync.table()?.guest && !sync.seat() ? online.full : online.occupied}</p>
+    }>
       <Segmented label={label.level} value={level()} onChange={setLevel}
         options={opponents.filter(v => v !== "local").map(value => ({ value, label: label[value] }))} />
     </Show>
@@ -246,6 +246,9 @@ function Grid(props: {
   const b = () => props.board;
   const cols = createMemo(() => b().cols), rows = createMemo(() => b().rows);
   const indices = (count: number) => Array.from({ length: count }, (_, i) => i);
+  // Edge coordinates depend only on dimensions. Reuse the focused buttons
+  // when an incoming checkpoint reconstructs the same board.
+  const edges = createMemo(() => { cols(); rows(); return untrack(b).edges; });
   const dots = createMemo(() => indices((cols() + 1) * (rows() + 1)));
   const cells = createMemo(() => indices(cols() * rows()));
   const position = (x: number, y: number) => ({ left: x * 100 / cols() + "%", top: y * 100 / rows() + "%" });
@@ -288,7 +291,7 @@ function Grid(props: {
         data-player={b().owners[i]} aria-hidden="true">
         <Show when={b().owners[i]}><Icon name={b().owners[i] === 1 ? "warp" : "weft"} /></Show>
       </div>}</For>
-      <For each={b().edges}>{edge => {
+      <For each={edges()}>{edge => {
         const owner = () => b().lines[edge.id];
         const disabled = () => props.blocked || !!owner();
         const title = label.edge(edge.x + 1, edge.y + 1, edge.vertical);

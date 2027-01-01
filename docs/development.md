@@ -444,7 +444,9 @@ Keep a local receipt of the revision, content digest and audience. Adopt
 a verified remote checkpoint automatically when the local copy is clean.
 Recheck the profile, local data, receipt and revision before applying it.
 Preserve a running game and pending local edits. Ask which copy to keep
-only if both changed. Rewrap unchanged progress for newly paired clients.
+only if both changed. Retain the latest signed revision while there is
+an authorized recipient, even if its author leaves. Rewrap unchanged
+progress when membership changes.
 
 Keep the two-seat table independent. Serialize moves in the Hub, check
 the seated key and observed revision, and reconstruct turns from the

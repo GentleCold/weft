@@ -28,11 +28,15 @@ export class Games {
     const state = await this.vault.read<Index>(index) ?? { saves: [], table: null, expires: 0 };
     const writes = new Map<string, unknown>();
     const active = (id: string) => clients.some(c => c.signing_key === id);
-    // Entries are appended in commit order. Never revive a superseded
-    // device's checkpoint when the latest signer leaves the Hub.
+    // The last entry in commit order stays authoritative after its author
+    // leaves. Only original recipients still paired can read or rewrap it.
     const heads = new Map(state.saves.map(save => [save.slot, save]));
+    const paired = new Set(clients.map(client => client.public_key));
+    for (const [slot, head] of heads) {
+      if (!head.recipients.some(key => paired.has(key))) heads.delete(slot);
+    }
     state.saves = state.saves.filter(save => {
-      if (active(save.sender) && active(heads.get(save.slot)!.sender)) return true;
+      if (heads.has(save.slot) && save.recipients.some(key => paired.has(key))) return true;
       writes.set(key(save), undefined);
       return false;
     });
@@ -62,7 +66,7 @@ export class Games {
     if (action.kind === "save") {
       const { slot, previous } = action;
       if ((slot !== "boxes" && slot !== "rush") || !action.message) return finish(false);
-      const old = state.saves.find(s => heads.get(slot) === s);
+      const old = heads.get(slot);
       const { id, sender, ephemeral, keys, body, parts, signature } = action.message;
       const message = { id, sender, ephemeral, keys, body, parts, signature };
       if (old && !old.recipients.includes(me.public_key) ||

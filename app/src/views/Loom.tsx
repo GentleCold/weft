@@ -251,7 +251,14 @@ function GameWindow(props: {
   sync.connect({
     ready,
     revision: key => key === "boxes" ? match.revision() : game.revision(),
-    apply: (key, raw) => key === "boxes" ? match.reload() : game.replace(raw),
+    apply(key, raw) {
+      if (key === "rush") return game.replace(raw);
+      const grid = root.querySelector(".boxes-play:not([hidden]) .boxes-edge:focus");
+      match.reload();
+      if (grid && !atTable()) requestAnimationFrame(() => {
+        if (root.isConnected && document.activeElement === document.body) focus();
+      });
+    },
   });
   let depth = 0, fullDepth = 0;
   const toggleFull = () => {

@@ -94,8 +94,10 @@ settings. A client verifies the signature and replays the save before
 adopting it. The sender encrypts it for the current clients. The Hub sees
 the game, device keys, revision, time and ciphertext size. A client with
 access must sync again after enrollment to include the new device.
-Revocation cannot recall downloaded copies. Game saves stay out of
-machine backups.
+Removing a signer blocks that device immediately. Remaining recipients
+can still read the last checkpoint signed before removal. They encrypt
+it for the current group on the next sync. Revocation cannot recall
+downloaded copies. Game saves stay out of machine backups.
 
 For live Dots and Boxes, the Hub can read the seats, board dimensions
 and moves to enforce turns. It seals the table at rest. Only paired

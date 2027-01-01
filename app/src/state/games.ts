@@ -127,6 +127,10 @@ export function createGameSync() {
     if (head && plan !== "write") {
       if (disposed || !view.ready(slot)) return;
       const { id, sender, previous } = head;
+      // Live moves notify both games. Do not fetch and replay the same
+      // unresolved run for every edge played at the table.
+      const known = conflicts()[slot];
+      if (!choice && known?.id === id && known.local === local) return;
       const { message } = await request({ kind: "get", slot, sender, id });
       if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
       const opened = await openShared(gameScope(hubId, slot, previous), secret, message);

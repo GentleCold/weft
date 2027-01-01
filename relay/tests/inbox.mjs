@@ -110,8 +110,26 @@ test("a game checkpoint is bound to its sender, audience, game and previous revi
   assert.equal(store.size, 3);
   clients.shift();
   assert.ok((await game(get)).error);
-  assert.deepEqual((await game({ kind: "list" }, other)).saves, []);
+  assert.equal((await game({ kind: "list" }, other)).saves.length, 2);
+  const replacement = { ...later, public_key: random(32), signing_key: random(32) };
+  clients.splice(0, clients.length, replacement);
+  assert.deepEqual((await game({ kind: "list" }, replacement.signing_key)).saves, []);
   assert.equal(store.size, 1);
+});
+
+test("revoking the last writer preserves the shared base for remaining recipients", async () => {
+  const { game, save, sender, clients, other } = fixture();
+  const last = save("rush");
+  const id = last.message.id;
+  await game(last);
+  clients.shift();
+  assert.ok((await game({ kind: "list" }, sender)).error);
+  assert.ok((await game(save("rush", null, other), other)).error);
+  const get = { kind: "get", slot: "rush", sender, id };
+  assert.deepEqual((await game(get, other)).message, last.message);
+  const next = save("rush", id, other);
+  assert.equal((await game(next, other)).error, null);
+  assert.equal((await game(get, other)).message, null);
 });
 
 test("each game has one revision across devices and racing writers cannot replace it", async () => {

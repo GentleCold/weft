@@ -20,7 +20,7 @@ export const t = {
     leave: "结束对局", cancel: "取消等待", waiting: "等待对方加入", you: "你", other: "对方",
     waitingMove: "等待对方落子", connecting: "等待重连", playing: "落子中…",
     closing: "双方将结束这场联机对局。", closed: "对局已结束。",
-    occupied: "已有联机对局，请返回棋盘加入。",
+    occupied: "已有联机对局，可从棋盘进入。", full: "两位玩家正在对局，结束后即可发起新局。",
     invite: "在另一台已配对设备上打开点格棋，点「加入对局」。",
     conflict: (name: string) => name + "在两台设备上都有新进度，保留哪一份？",
     keep: "这台设备", load: "另一台设备", retry: "重试",
