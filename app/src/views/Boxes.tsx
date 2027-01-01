@@ -227,6 +227,7 @@ export function Boxes(props: {
         }} />
       <div class="boxes-status" role="status" aria-atomic="true">
         <strong>{status()}</strong>
+        <Show when={done()}><span class="boxes-final">{label.final(scores()[0], scores()[1])}</span></Show>
         <Show when={advice()}>{text => <small>{text()}</small>}</Show>
       </div>
       <Show when={!live} fallback={

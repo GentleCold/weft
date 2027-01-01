@@ -71,6 +71,7 @@
 }
 .boxes-status { display: grid; gap: 3px; text-align: center; text-wrap: balance; }
 .boxes-status strong { font-size: 16px; }
+.boxes-final { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .boxes-status small { color: var(--muted); font-size: 13px; }
 .boxes-actions button {
   flex: 1;

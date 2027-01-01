@@ -47,6 +47,7 @@ export const t = {
     chain: "避不开送分，尽量留一条短链", endgame: "留给对手几格，争取后面的连线",
     left: (n: number) => "还剩 " + n + " 格", turn: (name: string) => "轮到" + name,
     winner: (name: string) => name + "赢了", point: (n: number) => "+" + n,
+    final: (a: number, b: number) => a + " 比 " + b,
     edge: (x: number, y: number, vertical: boolean) =>
       "第 " + y + " 行第 " + x + " 列向" + (vertical ? "下" : "右") + "连线",
   },

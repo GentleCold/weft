@@ -171,7 +171,7 @@ export function createGameSync() {
       return;
     }
     let base: string | undefined;
-    if (head && (plan !== "write" || known?.invalid && known.id === head.id) && !repair) {
+    if (head && !repair && (plan !== "write" || checked.get(slot) !== head.id)) {
       if (!visible()) return;
       const { id, sender, previous } = head;
       // Live moves notify both games. Do not fetch and replay the same
@@ -188,7 +188,7 @@ export function createGameSync() {
       }
       const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
       if (!active()) return;
-      let decision = plan !== "read" && local
+      let decision = plan === "write" ? "write" : plan !== "read" && local
         ? compareProgress(local, remote, mark, previous, head.accepted) : "read";
       if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
       if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
