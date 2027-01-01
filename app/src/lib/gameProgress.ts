@@ -48,7 +48,7 @@ export function compareProgress(
   if (local === remote) return "read";
   const [id, digest, , sending, base] = receipt?.split(".") ?? [];
   if (sending && sending !== previous && sending !== accepted) {
-    return previous === id && remote === base ? "write" : "conflict";
+    return remote === base && (previous === id || digest === base) ? "write" : "conflict";
   }
   return digest === remote ? "write" : "conflict";
 }

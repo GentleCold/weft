@@ -42,8 +42,14 @@ function Setup(props: {
   const sync = props.sync;
   const x = () => Number(width()), y = () => Number(height());
   const valid = () => validCount(x()) && validCount(y());
+  let submit!: HTMLButtonElement;
+  const unavailable = () => !valid() || sync.busy() || live() && (!sync.online() || !!sync.table());
+  createEffect(unavailable, disabled => {
+    if (disabled && document.activeElement === submit) props.focus();
+    submit.disabled = disabled;
+  });
   function start(event: MouseEvent) {
-    if (!valid() || sync.busy() || live() && !!sync.table()) return;
+    if (unavailable()) return;
     if (live()) {
       props.focus();
       void sync.act({ kind: "create", cols: x(), rows: y(), first: 1 }, () => { if (active) props.enter(); });
@@ -66,8 +72,7 @@ function Setup(props: {
       <Segmented label={label.level} value={level()} onChange={setLevel}
         options={opponents.filter(v => v !== "local").map(value => ({ value, label: label[value] }))} />
     </Show>
-    <button type="button" class="loom-main" onClick={start}
-      disabled={!valid() || sync.busy() || live() && (!sync.online() || !!sync.table())}>
+    <button type="button" class="loom-main" onClick={start} ref={submit}>
       {!valid() ? label.range(limit) : live() ? online.create : props.replacing ? label.restart : label.play}
     </button>
   </div>;

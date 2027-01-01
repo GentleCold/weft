@@ -66,6 +66,8 @@ test("an interrupted rewrap stays clean when another player advances", () => {
   assert.equal(progressPlan("saved", "id", sending, "more"), "write");
   assert.equal(progressPlan("saved", "other", sending, "more", "id"), "read");
   assert.equal(progressPlan("edited", "other", sending, "more", "id"), "compare");
+  assert.equal(compareProgress("edited", "saved", sending, "anotherRewrap"), "write");
+  assert.equal(compareProgress("edited", "different", sending, "anotherRewrap"), "conflict");
 });
 
 test("a second window cannot turn an in-flight undo into a clean rewrap", () => {
