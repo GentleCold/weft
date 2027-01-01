@@ -13,13 +13,14 @@ export function progressPlan(
 ) {
   if (!local) return head ? "read" : "idle";
   if (!head) return "write";
-  const [id, digest, recipients, sending] = receipt?.split(".") ?? [];
+  const [id, digest, recipients, sending, base] = receipt?.split(".") ?? [];
   // A connection may have closed after commit but before acknowledgement.
   // An undo can even return to the old digest while that write is in flight.
   if (sending) {
     if (head === sending) return digest === local && recipients === audience ? "idle" : "write";
-    if (previous === sending && digest === local) return "read";
-    return head === id ? "write" : "compare";
+    if (head === id) return "write";
+    // A pending rewrap of an unchanged base carries no local edits.
+    return digest === local && (previous === sending || base === digest) ? "read" : "compare";
   }
   // Older receipts acknowledge an independent device save.
   if (!id || !digest || !recipients) return "compare";

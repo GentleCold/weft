@@ -57,3 +57,10 @@ test("re-encrypting the verified base can race a disconnected upload and retry",
   const advanced = pendingReceipt("other", "new", "more", "next", retry, "observed");
   assert.equal(compareProgress("new", "observed", advanced, "other"), "write");
 });
+
+test("an interrupted rewrap stays clean when another player advances", () => {
+  const sending = pendingReceipt("id", "saved", "more", "rewrap", receipt);
+  assert.equal(progressPlan("saved", "id", sending, "more"), "write");
+  assert.equal(progressPlan("saved", "other", sending, "more", "id"), "read");
+  assert.equal(progressPlan("edited", "other", sending, "more", "id"), "compare");
+});

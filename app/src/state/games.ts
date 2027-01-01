@@ -8,7 +8,7 @@ import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSlot, SharedMessage } from "../proto";
 import { approvals, gameRequest, gameRevision, hub, sharingHub, watchGames } from "./hub";
-import { interruptedRush, retireJournal, rushJournal } from "./loom";
+import { interruptedRush, journalKey, retireJournal, rushJournal } from "./loom";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
 class RevisionChanged extends Error {}
@@ -34,6 +34,7 @@ export function createGameSync() {
   const [catchingUp, setCatchingUp] = createSignal(true);
   const [actionFailed, setFailed] = createSignal(false);
   const [saveFailed, setSaveFailed] = createSignal(false);
+  const [recovery, setRecovery] = createSignal(false);
   const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
   const waiting = (slot: GameSlot) => state()?.waiting?.includes(slot);
   const choices = new Map<GameSlot, Conflict & { keep: boolean }>();
@@ -47,7 +48,7 @@ export function createGameSync() {
   const storage = ({ key }: StorageEvent) => {
     // A receipt is bookkeeping, not an edit. In particular a failed upload
     // must not cause another window to start the same upload.
-    if (slots.some(slot => key === storageKey(slot))) schedule();
+    if (key === journalKey() || slots.some(slot => key === storageKey(slot))) schedule();
   };
   window.addEventListener("storage", storage);
   onCleanup(() => {
@@ -127,7 +128,11 @@ export function createGameSync() {
       else localStorage.setItem(receipt, mark);
     };
     const journal = slot === "rush" ? rushJournal() : null;
-    if (slot === "rush" && interruptedRush(before, journal) !== undefined) throw new Error("Pending recovery");
+    if (slot === "rush") {
+      const interrupted = interruptedRush(before, journal) !== undefined;
+      setRecovery(interrupted);
+      if (interrupted) return;
+    }
     const head = latest.saves.find(s => s.slot === slot);
     const board = slot === "boxes" && before !== null ? resumeBoard(before) : undefined;
     const rawLocal = board ? serializeBoard(board) : before;
@@ -280,7 +285,9 @@ export function createGameSync() {
     if (!online) return;
     setCatchingUp(true);
     watchGames(true);
-    return () => watchGames(false);
+    // Give a resumed board a short head start. An unresponsive Hub must not suspend play.
+    const deadline = window.setTimeout(() => setCatchingUp(false), 750);
+    return () => { clearTimeout(deadline); watchGames(false); };
   });
   createEffect(gameRevision, (now, before) => {
     // Keep live moves responsive during long, time-sliced Rush verification.
@@ -308,6 +315,7 @@ export function createGameSync() {
 
   function connect(current: View) {
     view = current;
+    if (untrack(recovery)) schedule();
     createEffect(() => slots.map(slot => view.ready(slot)), (ready, before) => {
       if (before && ready.some((v, i) => v && !before[i])) schedule();
     });
@@ -320,5 +328,5 @@ export function createGameSync() {
   }
   const waitForBoard = () => !!scope() && (catchingUp() || !!conflicts().boxes);
   return { table, seat, online: scope, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
-    resolve, refresh, connect, save: schedule, trackResume, act };
+    recovery, resolve, refresh, connect, save: schedule, trackResume, act };
 }

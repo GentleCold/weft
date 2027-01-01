@@ -7,10 +7,10 @@ import {
 import { pilot } from "../lib/pilot";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
-const journal = () => profileKey("weft.interruptedRush");
-export const rushJournal = () => localStorage.getItem(journal());
+export const journalKey = () => profileKey("weft.interruptedRush");
+export const rushJournal = () => localStorage.getItem(journalKey());
 export function retireJournal(entry: string | null) {
-  if (entry !== null && rushJournal() === entry) localStorage.removeItem(journal());
+  if (entry !== null && rushJournal() === entry) localStorage.removeItem(journalKey());
 }
 
 // A closing document cannot await the profile lock. A checkpoint supersedes
@@ -165,10 +165,10 @@ export function createLoom(
           return;
         }
         if (pending === stored) {
-          if (other === staged && staged) localStorage.removeItem(journal());
+          if (other === staged && staged) localStorage.removeItem(journalKey());
           return;
         }
-        localStorage.setItem(journal(), JSON.stringify({ base: stored, raw: pending }));
+        localStorage.setItem(journalKey(), JSON.stringify({ base: stored, raw: pending }));
         staged = pending;
       }
     } catch { if (!disposed) setFailed(true); }

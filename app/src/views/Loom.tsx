@@ -244,6 +244,7 @@ function GameWindow(props: {
   const nested = () => book() || album() || !!viewed() || setup() || atTable();
   const enter = () => { configure(false); setTable(true); focus(); };
   const slot = () => match.active() ? "boxes" : "rush";
+  const recovery = () => !match.active() && sync.recovery();
   const issue = () => sync.conflicts()[slot()];
   const resolve = async (keep: boolean) => {
     const key = slot(), current = issue();
@@ -542,10 +543,18 @@ function GameWindow(props: {
     }>
       <small class="game-alert" role="status">{t.gameSync.offline}</small>
     </Show>
-    <Show when={sync.online() && !nested() && sync.waiting(slot())}>
+    <Show when={!nested() && recovery() && ready("rush")}>
+      <small class="game-alert" role="alert">
+        {t.gameSync.recovery}
+        <button class="link" type="button" disabled={match.unsaved()} onClick={() => {
+          if (ready("rush") && !match.unsaved()) game.reload(props.restored);
+        }}>{t.gameSync.restore}</button>
+      </small>
+    </Show>
+    <Show when={sync.online() && !nested() && !recovery() && sync.waiting(slot())}>
       <small class="game-alert" role="status">{t.gameSync.awaiting}</small>
     </Show>
-    <Show when={sync.online() && !nested() && !sync.waiting(slot()) && issue() && ready(slot())}>
+    <Show when={sync.online() && !nested() && !recovery() && !sync.waiting(slot()) && issue() && ready(slot())}>
       <div class="game-conflict" role="alert">
         <span>{issue()?.invalid ? issue()?.local ? t.gameSync.invalid : t.gameSync.noCopy
           : t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
