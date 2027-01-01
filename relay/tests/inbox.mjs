@@ -135,6 +135,25 @@ test("each game has one revision across devices and racing writers cannot replac
   assert.equal((await game({ kind: "list" }, later.signing_key)).saves.length, 1);
 });
 
+test("reading an older multi-device index exposes only the last save and leaves copies untouched", async () => {
+  const { game, save, store, other } = fixture();
+  const old = save("boxes");
+  await game(old);
+  const before = structuredClone(store.get("games-index").saves[0]);
+  const next = save("boxes", before.id, other);
+  await game(next, other);
+  store.set("games-" + before.sender + "-boxes", old.message);
+  store.get("games-index").saves.unshift(before);
+  const snapshot = structuredClone(store);
+  const latest = (await game({ kind: "list" })).saves;
+  assert.deepEqual(latest.map(s => s.id), [next.message.id]);
+  assert.deepEqual(store, snapshot);
+  assert.ok((await game(save("boxes", before.id))).error);
+  assert.deepEqual(store, snapshot);
+  assert.equal((await game(save("boxes", next.message.id))).error, null);
+  assert.equal(store.size, 2);
+});
+
 test("the persisted table admits two seats and only commits a fresh legal move on the correct turn", async () => {
   const { game, clients, sender, other, later } = fixture();
   clients.push(later);

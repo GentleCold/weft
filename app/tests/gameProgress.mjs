@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { progressPlan } from "../src/lib/gameProgress.ts";
+import { compareProgress, progressPlan } from "../src/lib/gameProgress.ts";
 
 const receipt = "id.saved.peers";
 
@@ -19,4 +19,17 @@ test("unpublished edits only advance their own base, even after an offline chang
   assert.equal(progressPlan("new", "id", receipt, "peers"), "write");
   assert.equal(progressPlan("new", "other", receipt, "peers"), "compare");
   assert.equal(progressPlan("new", "id", null, "peers"), "compare");
+});
+
+test("a different independent device save needs a decision even if that device had fully synced", () => {
+  const independent = "a".repeat(96);
+  assert.equal(progressPlan("local", "new", independent, "peers"), "compare");
+  assert.equal(compareProgress("local", "remote", independent), "conflict");
+  assert.equal(compareProgress("local", "local", independent), "read");
+});
+
+test("an audience-only revision is safe to advance without discarding unsent progress", () => {
+  assert.equal(compareProgress("edit", "saved", receipt), "write");
+  assert.equal(compareProgress("edit", "edit", receipt), "read");
+  assert.equal(compareProgress("edit", "other", receipt), "conflict");
 });

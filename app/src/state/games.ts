@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack } from "soli
 
 import { resumeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
-import { progressPlan } from "../lib/gameProgress";
+import { compareProgress, progressPlan } from "../lib/gameProgress";
 import { readShelf, validateReplays } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
@@ -15,6 +15,7 @@ class RevisionChanged extends Error {}
 
 type State = Awaited<ReturnType<typeof gameRequest>>;
 const storageKey = (slot: GameSlot) => profileKey(slot === "boxes" ? "weft.boxes" : "weft.tide");
+const receiptKey = (slot: GameSlot) => profileKey("weft.synced." + slot);
 const usable = () => currentProfile() && !leavePending();
 const scope = () => hub.features.includes("game_progress") && hub.status === "online" && sharingHub();
 const digest = async (text: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(text))));
@@ -41,7 +42,14 @@ export function createGameSync() {
   });
   const seat = (at = table()) => !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
   let disposed = false, pending = false, locked = false, serial = 0, applied = 0;
-  onCleanup(() => { disposed = true; });
+  const storage = ({ key }: StorageEvent) => {
+    if (slots.some(slot => key === storageKey(slot) || key === receiptKey(slot))) schedule();
+  };
+  window.addEventListener("storage", storage);
+  onCleanup(() => {
+    disposed = true;
+    window.removeEventListener("storage", storage);
+  });
 
   async function request(action: GameAction) {
     const id = ++serial, hubId = scope();
@@ -93,27 +101,27 @@ export function createGameSync() {
   async function reconcile(slot: GameSlot, latest: State, recipients: string) {
     const hubId = scope(), secret = hub.pairing?.privateKey;
     if (!hubId || !secret || !usable()) throw new Error("Offline");
-    const key = storageKey(slot), receipt = profileKey("weft.synced." + slot);
+    const key = storageKey(slot), receipt = receiptKey(slot);
     const before = localStorage.getItem(key), mark = localStorage.getItem(receipt);
     const journal = slot === "rush" ? rushJournal() : null;
     if (slot === "rush" && interruptedRush(before, journal) !== undefined) throw new Error("Pending recovery");
     if (slot === "boxes") resumeBoard(before);
     const head = latest.saves.find(s => s.slot === slot);
     const local = before === null ? null : await digest(before);
-    let plan = progressPlan(local, head?.id, mark, recipients);
-    // A clean checkpoint from the per-device format included the window layout.
-    if (plan === "compare" && before && mark?.length === 96) {
-      const dock = localStorage.getItem(profileKey("weft.loom.layout")) ?? "dock";
-      const text = JSON.stringify({ raw: before, dock });
-      const old = await digest(JSON.stringify([text, latest.clients.map(c => c.public_key)]));
-      if (old === mark.slice(32)) plan = "read";
-    }
+    const plan = progressPlan(local, head?.id, mark, recipients);
     const choice = choices.get(slot);
     choices.delete(slot);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
     const current = () => usable() && scope() === hubId && localStorage.getItem(key) === before &&
       localStorage.getItem(receipt) === mark && (slot !== "rush" || rushJournal() === journal);
     const withLock = (work: () => void) => navigator.locks ? navigator.locks.request(key, work) : work();
+    const active = () => !disposed && view.ready(slot) && current();
+    // Another window may have installed this exact checkpoint while we
+    // were fetching it. Refresh the view even when there is no network work.
+    if (before && active() && view.revision(slot) !== before) {
+      if (slot === "rush") await validateReplays(readShelf(before), active);
+      await withLock(() => { if (active() && view.revision(slot) !== before) view.apply(slot, before); });
+    }
     if (plan === "idle") return conflict();
 
     if (head && plan !== "write") {
@@ -128,16 +136,17 @@ export function createGameSync() {
       if (opened.file || typeof raw !== "string" || dock !== "dock" && dock !== "float") {
         throw new Error("Invalid save");
       }
-      const active = () => !disposed && view.ready(slot) && current();
       if (!active()) return;
       if (slot === "boxes") resumeBoard(raw);
       else if (raw !== before) await validateReplays(readShelf(raw), active);
       else await checkLocal(raw);
       const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
       if (!active()) return;
-      const diverged = plan === "compare" && local && before !== raw;
-      if (diverged && (choice?.id !== id || choice.local !== local)) return conflict({ id, local });
-      if (!diverged || !choice?.keep) {
+      const decision = plan === "compare" && local ? compareProgress(local, remote, mark) : "read";
+      if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local)) {
+        return conflict({ id, local });
+      }
+      if (decision === "read" || decision === "conflict" && !choice?.keep) {
         // A replay can take many frames. Recheck the head before replacing local data.
         const fresh = await request({ kind: "list" });
         if (!fresh.saves.some(s => s.slot === slot && s.id === id)) throw new RevisionChanged();

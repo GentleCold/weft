@@ -529,8 +529,8 @@ function GameWindow(props: {
     <Show when={sync.online() && !nested() && sync.conflicts()[slot()] && ready(slot())}>
       <div class="game-conflict" role="alert">
         <span>{t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
-        <button type="button" onClick={() => sync.resolve(slot(), true)}>{t.gameSync.keep}</button>
-        <button type="button" onClick={() => sync.resolve(slot(), false)}>{t.gameSync.load}</button>
+        <button type="button" onClick={() => { focus(); sync.resolve(slot(), true); }}>{t.gameSync.keep}</button>
+        <button type="button" onClick={() => { focus(); sync.resolve(slot(), false); }}>{t.gameSync.load}</button>
       </div>
     </Show>
     <Show when={atTable() && !sync.seat()}>

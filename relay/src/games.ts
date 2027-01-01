@@ -32,7 +32,7 @@ export class Games {
     // device's checkpoint when the latest signer leaves the Hub.
     const heads = new Map(state.saves.map(save => [save.slot, save]));
     state.saves = state.saves.filter(save => {
-      if (active(save.sender) && heads.get(save.slot) === save) return true;
+      if (active(save.sender) && active(heads.get(save.slot)!.sender)) return true;
       writes.set(key(save), undefined);
       return false;
     });
@@ -41,7 +41,7 @@ export class Games {
       state.table = null;
       writes.set(index, state);
     }
-    const visible = () => state.saves.filter(s => s.recipients.includes(me.public_key));
+    const visible = () => state.saves.filter(s => heads.get(s.slot) === s && s.recipients.includes(me.public_key));
     const finish = async (ok: boolean, message: SharedMessage | null = null): Promise<HubToClient> => {
       if (writes.size) {
         writes.set(index, state);
@@ -62,7 +62,7 @@ export class Games {
     if (action.kind === "save") {
       const { slot, previous } = action;
       if ((slot !== "boxes" && slot !== "rush") || !action.message) return finish(false);
-      const old = state.saves.find(s => s.slot === slot);
+      const old = state.saves.find(s => heads.get(slot) === s);
       const { id, sender, ephemeral, keys, body, parts, signature } = action.message;
       const message = { id, sender, ephemeral, keys, body, parts, signature };
       if (old && !old.recipients.includes(me.public_key) ||
@@ -73,7 +73,9 @@ export class Games {
         return finish(false);
       }
       const save = { id, slot, previous, sender, at: Date.now(), recipients: keys.map(([recipient]) => recipient) };
-      if (old) writes.set(key(old), undefined);
+      // Reading a pre-upgrade index must not delete independent client saves.
+      for (const prior of state.saves) if (prior.slot === slot) writes.set(key(prior), undefined);
+      heads.set(slot, save);
       state.saves = [...state.saves.filter(s => s.slot !== slot), save];
       writes.set(key(save), message);
       return finish(true);

@@ -247,8 +247,9 @@ Narrow screens use the full window automatically.
 Open the same game on any paired client to continue. Each game shares
 its latest progress and settings automatically. Pause Weave Rush before
 switching devices to save your run, album and records. Offline changes
-sync on reconnect or the next open. If two clients both changed the same
-save, choose which progress to keep. Open games on a client that already
+sync on reconnect or the next open. Choose which progress to keep if both
+clients made changes or their independent saves differ after an upgrade.
+Open games on a client that already
 has access after pairing a new one. No machine needs to be online.
 
 For a live match, select **点格棋 → 新一局 → 双人联机**, set the dimensions
