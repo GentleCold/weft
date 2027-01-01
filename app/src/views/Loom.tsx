@@ -743,9 +743,11 @@ function GameWindow(props: {
               <strong>{rare(run().choices[0]) ? label.chooseRelic : label.choose}</strong>
               <span>{label.weaponsHeld(run().held)} · {level()}</span>
             </div>
-            <For each={run().choices} keyed={skill => skill}>{(skill, i) =>
-              <Card skill={skill()} index={i()} build={run().build} choose={() => choose(i())} />
-            }</For>
+            <Show when={run().build} keyed>{build =>
+              <For each={run().choices} keyed={skill => skill}>{(skill, i) =>
+                <Card skill={skill()} index={i()} build={build} choose={() => choose(i())} />
+              }</For>
+            }</Show>
             <footer class="rush-actions">
               <Show when={!rare(run().choices[0])}>
                 <button type="button" class="rush-redraw" disabled={!run().rerolls}
