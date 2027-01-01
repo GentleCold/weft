@@ -572,10 +572,10 @@ function GameWindow(props: {
     <div class="game-conflict" role="alert" ref={conflictBar} hidden>
       <span>{issue()?.invalid ? issue()?.local ? t.gameSync.invalid : t.gameSync.noCopy
         : t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
-      <button type="button" ref={keepProgress} onClick={() => resolve(true)}>
+      <button type="button" ref={keepProgress} disabled={sync.resolving(slot())} onClick={() => resolve(true)}>
         {issue()?.invalid ? t.gameSync.repair : t.gameSync.keep}
       </button>
-      <button type="button" onClick={() => resolve(false)}>
+      <button type="button" disabled={sync.resolving(slot())} onClick={() => resolve(false)}>
         {issue()?.invalid ? t.gameSync.retry : t.gameSync.load}
       </button>
     </div>

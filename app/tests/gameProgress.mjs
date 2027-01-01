@@ -78,6 +78,14 @@ test("a second window cannot turn an in-flight undo into a clean rewrap", () => 
   }
 });
 
+test("an independent edit matching an uncommitted proposal is not an acknowledged base", () => {
+  const proposal = pendingReceipt("id", "edit", "peers", "proposal", receipt);
+  assert.equal(progressPlan("different", "other", proposal, "peers", "id"), "compare");
+  assert.equal(compareProgress("different", "edit", proposal, "id"), "conflict");
+  assert.equal(compareProgress("different", "edit", proposal, "proposal"), "write");
+  assert.equal(compareProgress("different", "edit", proposal, "other", "proposal"), "write");
+});
+
 test("an interrupted installation never uploads the former checkpoint over the incoming one", () => {
   const marker = "install:target:old:new";
   assert.equal(progressPlan("old", "target", marker, "peers"), "read");

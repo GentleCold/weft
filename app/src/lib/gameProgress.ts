@@ -42,9 +42,13 @@ export function progressPlan(
 
 // Re-encrypting the same content for new recipients advances the revision
 // without competing with an offline edit.
-export function compareProgress(local: string, remote: string, receipt: string | null, previous?: string | null) {
+export function compareProgress(
+  local: string, remote: string, receipt: string | null, previous?: string | null, accepted?: string,
+) {
   if (local === remote) return "read";
   const [id, digest, , sending, base] = receipt?.split(".") ?? [];
-  if (sending && previous === id && remote === base) return "write";
+  if (sending && sending !== previous && sending !== accepted) {
+    return previous === id && remote === base ? "write" : "conflict";
+  }
   return digest === remote ? "write" : "conflict";
 }

@@ -22,6 +22,7 @@ const digest = async (text: string) => hex(new Uint8Array(await crypto.subtle.di
 const audience = (keys: string[]) => digest(keys.sort().join(","));
 const slots = ["boxes", "rush"] as const;
 type Conflict = { id: string; local: string | null; invalid?: boolean };
+type Choice = Conflict & { keep: boolean };
 type View = {
   ready: (slot: GameSlot) => boolean;
   revision: (slot: GameSlot) => string | null;
@@ -37,7 +38,8 @@ export function createGameSync() {
   const [recovery, setRecovery] = createSignal(false);
   const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
   const waiting = (slot: GameSlot) => state()?.waiting?.includes(slot);
-  const choices = new Map<GameSlot, Conflict & { keep: boolean }>();
+  const [choices, setChoices] = createSignal<Partial<Record<GameSlot, Choice>>>({});
+  const resolving = (slot: GameSlot) => !!choices()[slot];
   let view: View;
   const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
   const table = createMemo(() => state()?.table, {
@@ -118,7 +120,7 @@ export function createGameSync() {
     return raw;
   }
 
-  async function reconcile(slot: GameSlot, latest: State, recipients: string) {
+  async function reconcile(slot: GameSlot, latest: State, recipients: string, choice?: Choice) {
     const hubId = scope(), secret = hub.pairing?.privateKey;
     if (!hubId || !secret || !usable()) throw new Error("Offline");
     const key = storageKey(slot), receipt = receiptKey(slot);
@@ -138,8 +140,6 @@ export function createGameSync() {
     const rawLocal = board ? serializeBoard(board) : before;
     const local = rawLocal === null ? null : await digest(rawLocal);
     const plan = progressPlan(local, head?.id, mark, recipients, head?.previous, head?.accepted);
-    const choice = choices.get(slot);
-    choices.delete(slot);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
     const sameSave = () => usable() && scope() === hubId && localStorage.getItem(key) === before &&
       (slot !== "rush" || rushJournal() === journal);
@@ -186,7 +186,8 @@ export function createGameSync() {
       }
       const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
       if (!active()) return;
-      let decision = plan === "compare" && local ? compareProgress(local, remote, mark, previous) : "read";
+      let decision = plan === "compare" && local
+        ? compareProgress(local, remote, mark, previous, head.accepted) : "read";
       if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
       if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
         return conflict({ id, local });
@@ -260,15 +261,21 @@ export function createGameSync() {
         pending = false;
         const latest = await request({ kind: "list" });
         const recipients = await audience(latest.clients.map(c => c.public_key));
-        const results = await Promise.allSettled([
-          reconcile("boxes", latest, recipients).finally(() => { setCatchingUp(false); }),
-          reconcile("rush", latest, recipients),
-        ]);
+        const results = await Promise.allSettled(slots.map(async slot => {
+          const choice = choices()[slot];
+          try {
+            await reconcile(slot, latest, recipients, choice);
+          } finally {
+            if (slot === "boxes") setCatchingUp(false);
+            if (choice) setChoices(old => ({ ...old, [slot]: undefined }));
+          }
+        }));
         const errors = results.filter(r => r.status === "rejected").map(r => r.reason);
         if (errors.some(e => e instanceof RevisionChanged) && retries++ < 2) pending = true;
         setSaveFailed(errors.some(e => !(e instanceof DOMException && e.name === "AbortError")));
       }
     } catch {
+      setChoices({});
       setCatchingUp(false);
       setSaveFailed(true);
       if (pending && scope()) schedule();
@@ -326,11 +333,11 @@ export function createGameSync() {
   }
   function resolve(slot: GameSlot, keep: boolean) {
     const conflict = conflicts()[slot];
-    if (!conflict) return;
-    choices.set(slot, { ...conflict, keep });
+    if (!conflict || resolving(slot) || !scope()) return;
+    setChoices(old => ({ ...old, [slot]: { ...conflict, keep } }));
     refresh();
   }
   const waitForBoard = () => !!scope() && (catchingUp() || !!conflicts().boxes);
   return { table, seat, online: scope, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
-    recovery, resolve, refresh, connect, save: schedule, trackResume, act };
+    recovery, resolve, resolving, refresh, connect, save: schedule, trackResume, act };
 }
