@@ -41,6 +41,9 @@ test("losing an acknowledgement cannot make an offline undo look clean", () => {
   assert.equal(progressPlan("edited", "id", sending, "peers"), "write");
   assert.equal(progressPlan("saved", "other", sending, "peers"), "compare");
   assert.equal(progressPlan("edited", "other", sending, "peers", "next"), "read");
+  assert.equal(progressPlan("edited", "later", sending, "peers", "other", "next"), "read");
+  assert.equal(progressPlan("saved", "later", sending, "peers", "other", "next"), "compare");
+  assert.equal(progressPlan("edited", "later", sending, "peers", "other", "id"), "compare");
   assert.equal(progressPlan("saved", "other", sending, "peers", "next"), "compare");
   assert.equal(progressPlan("saved", "next", ".edited.peers.next", "peers"), "write");
 });

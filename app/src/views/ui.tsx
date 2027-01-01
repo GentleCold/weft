@@ -243,6 +243,12 @@ export function Menu(props: { icon?: IconName; caption?: string; label: string; 
         aria-label={props.label}
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
+        onKeyDown={event => {
+          if (event.key !== "Escape" || !open() || event.isComposing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+        }}
         onClick={() => setOpen((was) => !was)}
       >
         <Icon name={props.icon ?? "more"} />

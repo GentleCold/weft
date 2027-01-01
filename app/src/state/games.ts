@@ -137,7 +137,7 @@ export function createGameSync() {
     const board = slot === "boxes" && before !== null ? resumeBoard(before) : undefined;
     const rawLocal = board ? serializeBoard(board) : before;
     const local = rawLocal === null ? null : await digest(rawLocal);
-    const plan = progressPlan(local, head?.id, mark, recipients, head?.previous);
+    const plan = progressPlan(local, head?.id, mark, recipients, head?.previous, head?.accepted);
     const choice = choices.get(slot);
     choices.delete(slot);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));

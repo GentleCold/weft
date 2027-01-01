@@ -13,7 +13,8 @@ export function pendingReceipt(
 }
 
 export function progressPlan(
-  local: string | null, head: string | undefined, receipt: string | null, audience: string, previous?: string | null,
+  local: string | null, head: string | undefined, receipt: string | null, audience: string,
+  previous?: string | null, accepted?: string,
 ) {
   if (!local) return head ? "read" : "idle";
   if (!head) return "write";
@@ -30,7 +31,8 @@ export function progressPlan(
     if (head === sending) return digest === local && recipients === audience ? "idle" : "write";
     if (head === id) return "write";
     // A pending rewrap of an unchanged base carries no local edits.
-    return digest === local && (previous === sending || base === digest) ? "read" : "compare";
+    const clean = accepted === sending || previous === sending || base === digest;
+    return digest === local && clean ? "read" : "compare";
   }
   // Older receipts acknowledge an independent device save.
   if (!id || !digest || !recipients) return "compare";

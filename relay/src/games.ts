@@ -6,7 +6,7 @@ import { binary, sameClients } from "./inbox";
 import { random, type Vault } from "./vault";
 
 type Index = {
-  saves: (GameSave & { recipients: string[] })[];
+  saves: (GameSave & { recipients: string[]; receipts?: Record<string, string> })[];
   table: GameTable | null;
   expires: number;
 };
@@ -52,7 +52,9 @@ export class Games {
         await this.vault.write(writes);
         changed();
       }
-      const saves = visible().map(({ slot, sender, id, previous, at }) => ({ slot, sender, id, previous, at }));
+      const saves = visible().map(({ slot, sender, id, previous, at, receipts }) => ({
+        slot, sender, id, previous, at, accepted: receipts?.[signer],
+      }));
       const waiting = [...heads.values()].filter(s => !s.recipients.includes(me.public_key)).map(s => s.slot);
       return {
         type: "game_state", request_id, clients, saves, waiting, table: state.table, message,
@@ -78,7 +80,15 @@ export class Games {
           !await verifySignature(sender, signature, sharedProof(gameScope(this.hub, slot, previous), message))) {
         return finish(false);
       }
-      const save = { id, slot, previous, sender, at: Date.now(), recipients: keys.map(([recipient]) => recipient) };
+      // One acknowledgement per current writer, regardless of the number of later moves.
+      const receipts: Record<string, string> = {};
+      for (const { signing_key } of clients) {
+        const last = old?.receipts?.[signing_key];
+        if (last) receipts[signing_key] = last;
+      }
+      receipts[signer] = id;
+      const save = { id, slot, previous, sender, at: Date.now(), receipts,
+        recipients: keys.map(([recipient]) => recipient) };
       // Reading a pre-upgrade index must not delete independent client saves.
       for (const prior of state.saves) if (prior.slot === slot) writes.set(key(prior), undefined);
       heads.set(slot, save);

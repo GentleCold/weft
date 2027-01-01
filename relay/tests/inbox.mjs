@@ -159,6 +159,24 @@ test("each game has one revision across devices and racing writers cannot replac
   assert.deepEqual(included.waiting, []);
 });
 
+test("a writer can recover its own acknowledgement after several later moves", async () => {
+  const { game, save, clients, sender, other, store } = fixture();
+  const first = save("boxes");
+  await game(first);
+  const second = save("boxes", first.message.id, other);
+  await game(second, other);
+  const third = save("boxes", second.message.id, other);
+  await game(third, other);
+  const mine = (await game({ kind: "list" })).saves[0];
+  assert.equal(mine.accepted, first.message.id);
+  assert.equal(mine.id, third.message.id);
+  assert.equal(mine.receipts, undefined);
+  assert.equal((await game({ kind: "list" }, other)).saves[0].accepted, third.message.id);
+  clients.shift();
+  await game(save("boxes", third.message.id, other), other);
+  assert.equal(store.get("games-index").saves[0].receipts[sender], undefined);
+});
+
 test("reading an older multi-device index exposes only the last save and leaves copies untouched", async () => {
   const { game, save, store, other } = fixture();
   const old = save("boxes");

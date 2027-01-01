@@ -117,6 +117,9 @@ pub struct GameSave {
     pub sender: String,
     pub id: String,
     pub previous: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub accepted: Option<String>,
     #[ts(type = "number")]
     pub at: u64,
 }

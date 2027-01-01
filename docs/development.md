@@ -442,6 +442,11 @@ until a recipient shares the checkpoint. Bind the envelope to the Hub,
 game and previous revision. Check the sender and full audience. Replace
 older entries for that game atomically on a successful write.
 
+Keep one last accepted revision ID per paired writer on the current
+checkpoint. Return only the caller's ID in `GameSave.accepted`. This
+resolves a lost reply even if another device has since played several
+moves. Drop departed writers from this list on the next save.
+
 Keep a local receipt of the revision, content digest and audience. Adopt
 a verified remote checkpoint automatically when the local copy is clean.
 Recheck the profile, local data, receipt and revision before applying it.
