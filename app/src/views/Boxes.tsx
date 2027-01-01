@@ -132,7 +132,8 @@ export function Boxes(props: {
     document.addEventListener("visibilitychange", visibility);
     return () => document.removeEventListener("visibilitychange", visibility);
   });
-  createEffect(() => cpu() && !props.setup && !props.away && !hidden() && !asking() && !zoomed() && b(), from => {
+  createEffect(() => cpu() && !props.setup && !props.away && !hidden() && !asking() && !zoomed() &&
+    !sync.waitForBoard() && b(), from => {
     if (!from) return;
     const timer = window.setTimeout(() => {
       const reply = suggest(from);

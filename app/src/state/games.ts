@@ -31,6 +31,7 @@ type View = {
 export function createGameSync() {
   const [state, setState] = createSignal<State>();
   const [busy, setBusy] = createSignal(false);
+  const [catchingUp, setCatchingUp] = createSignal(true);
   const [actionFailed, setFailed] = createSignal(false);
   const [saveFailed, setSaveFailed] = createSignal(false);
   const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
@@ -122,7 +123,14 @@ export function createGameSync() {
       if (slot === "rush") await validateReplays(readShelf(before), active);
       await withLock(() => { if (active() && view.revision(slot) !== before) view.apply(slot, before); });
     }
-    if (plan === "idle") return conflict();
+    if (plan === "idle") {
+      if (head && mark?.endsWith("." + head.id)) {
+        await withLock(() => {
+          if (current()) localStorage.setItem(receipt, [head.id, local, recipients].join("."));
+        });
+      }
+      return conflict();
+    }
 
     if (head && plan !== "write") {
       if (disposed || !view.ready(slot)) return;
@@ -181,11 +189,14 @@ export function createGameSync() {
     const text = JSON.stringify({ raw: before, dock: "dock" });
     const { message } = await prepareShared(gameScope(hubId, slot, previous), secret, latest.clients,
       text, undefined, GAME_BODY);
-    if (!current()) return;
+    // Persist the proposed revision before sending. If we lose the reply,
+    // the next list can distinguish an accepted write from an offline undo.
+    const sending = [previous, local, recipients, message.id].join(".");
+    await withLock(() => { if (current()) localStorage.setItem(receipt, sending); });
+    if (!usable() || scope() !== hubId || localStorage.getItem(receipt) !== sending) return;
     await request({ kind: "save", slot, previous, message });
     await withLock(() => {
-      // A newer move may already be on disk. Acknowledge only what we actually sent.
-      if (usable() && scope() === hubId && localStorage.getItem(receipt) === mark) {
+      if (usable() && scope() === hubId && localStorage.getItem(receipt) === sending) {
         localStorage.setItem(receipt, [message.id, local, recipients].join("."));
         conflict();
       }
@@ -211,7 +222,7 @@ export function createGameSync() {
     } catch {
       setSaveFailed(true);
       if (pending && scope()) schedule();
-    } finally { flushing = false; }
+    } finally { flushing = false; setCatchingUp(false); }
   }
   function schedule(localRound?: string) {
     if (localRound) played = localRound;
@@ -226,6 +237,7 @@ export function createGameSync() {
   }
   createEffect(scope, online => {
     if (!online) return;
+    setCatchingUp(true);
     watchGames(true);
     return () => watchGames(false);
   });
@@ -265,6 +277,7 @@ export function createGameSync() {
     choices.set(slot, { ...conflict, keep });
     refresh();
   }
-  return { table, seat, online: scope, busy, actionFailed, saveFailed, conflicts, resolve, refresh,
+  const waitForBoard = () => !!scope() && (catchingUp() || !!conflicts().boxes);
+  return { table, seat, online: scope, waitForBoard, busy, actionFailed, saveFailed, conflicts, resolve, refresh,
     connect, save: schedule, trackResume, act };
 }

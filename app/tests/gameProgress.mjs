@@ -33,3 +33,12 @@ test("an audience-only revision is safe to advance without discarding unsent pro
   assert.equal(compareProgress("edit", "edit", receipt), "read");
   assert.equal(compareProgress("edit", "other", receipt), "conflict");
 });
+
+test("losing an acknowledgement cannot make an offline undo look clean", () => {
+  const sending = "id.edited.peers.next";
+  assert.equal(progressPlan("saved", "next", sending, "peers"), "write");
+  assert.equal(progressPlan("edited", "next", sending, "peers"), "idle");
+  assert.equal(progressPlan("edited", "id", sending, "peers"), "write");
+  assert.equal(progressPlan("saved", "other", sending, "peers"), "compare");
+  assert.equal(progressPlan("saved", "next", ".edited.peers.next", "peers"), "write");
+});

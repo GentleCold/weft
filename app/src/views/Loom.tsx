@@ -252,10 +252,10 @@ function GameWindow(props: {
     ready,
     revision: key => key === "boxes" ? match.revision() : game.revision(),
     apply(key, raw) {
-      if (key === "rush") return game.replace(raw);
-      const grid = root.querySelector(".boxes-play:not([hidden]) .boxes-edge:focus");
-      match.reload();
-      if (grid && !atTable()) requestAnimationFrame(() => {
+      const inside = root.contains(document.activeElement);
+      if (key === "rush") game.replace(raw);
+      else match.reload();
+      if (inside) requestAnimationFrame(() => {
         if (root.isConnected && document.activeElement === document.body) focus();
       });
     },
