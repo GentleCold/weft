@@ -34,7 +34,6 @@ export function createGameSync() {
   const [busy, setBusy] = createSignal(false);
   const [catchingUp, setCatchingUp] = createSignal(true);
   const [actionFailed, setFailed] = createSignal(false);
-  const [saveFailed, setSaveFailed] = createSignal(false);
   const [recovery, setRecovery] = createSignal(false);
   const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
   const upgrade = () => hub.status === "online" && !hub.features.includes("game_progress");
@@ -48,10 +47,14 @@ export function createGameSync() {
     equals: (a, b) => a?.revision === b?.revision,
   });
   const seat = (at = table()) => !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
-  let disposed = false, pending = false, locked = false, serial = 0, applied = 0;
+  let disposed = false, locked = false, serial = 0, applied = 0;
   const storage = ({ key, oldValue, newValue }: StorageEvent) => {
-    if (key === journalKey() || slots.some(slot =>
-      key === storageKey(slot) || key === receiptKey(slot) && acknowledged(oldValue, newValue))) schedule();
+    if (key === journalKey()) jobs.rush.schedule();
+    for (const slot of slots) {
+      if (key === storageKey(slot) || key === receiptKey(slot) && acknowledged(oldValue, newValue)) {
+        jobs[slot].schedule();
+      }
+    }
   };
   window.addEventListener("storage", storage);
   onCleanup(() => {
@@ -209,7 +212,7 @@ export function createGameSync() {
           if (remote !== local) {
             // Reserve space before writing the body. A crash leaves a recoverable
             // marker, never a new receipt pointing at the old checkpoint.
-            localStorage.setItem(receipt, ["install", id, local ?? remote, remote].join(":"));
+            localStorage.setItem(receipt, ["install", remote, id, addressed].join(":"));
             try {
               localStorage.setItem(key, raw);
             } catch (error) {
@@ -221,7 +224,7 @@ export function createGameSync() {
           checked.set(slot, id);
           if (slot === "rush") retireJournal(journal);
           if (remote !== local) view.apply(slot, raw);
-          if (addressed !== recipients) pending = true;
+          if (addressed !== recipients) jobs[slot].schedule();
           conflict();
         });
         return;
@@ -258,53 +261,59 @@ export function createGameSync() {
     });
   }
 
-  // Drain committed edits after closing, but never apply downloads to a closed view.
-  let flushing = false, timer = 0;
-  async function flush() {
-    if (flushing || !scope()) return;
-    flushing = true;
-    let retries = 0;
-    try {
-      while (pending && scope()) {
-        pending = false;
-        const latest = await request({ kind: "list" });
-        const recipients = await audience(latest.clients.map(c => c.public_key));
-        const retry = (error: unknown) => error instanceof RevisionChanged && retries < 2;
-        const results = await Promise.allSettled(slots.map(async slot => {
-          const choice = choices()[slot];
-          let retrying = false;
+  // A long replay must not delay board uploads. Each game drains its own
+  // edits after close, sharing only the initial list for a Hub notification.
+  function queue(slot: GameSlot) {
+    const [failed, fail] = createSignal(false);
+    let running = false, pending = false, timer = 0;
+    async function flush(initial?: Promise<State>) {
+      clearTimeout(timer);
+      pending = true;
+      if (running || !scope()) return;
+      running = true;
+      let retries = 0;
+      try {
+        while (pending && scope()) {
+          pending = false;
+          let choice: Choice | undefined;
+          let retry = false;
           try {
+            const latest = await (initial ?? request({ kind: "list" }));
+            const recipients = await audience(latest.clients.map(c => c.public_key));
+            choice = choices()[slot];
             await reconcile(slot, latest, recipients, choice);
+            fail(false);
           } catch (error) {
-            retrying = retry(error);
-            throw error;
+            if (error instanceof RevisionChanged && retries++ < 2) retry = pending = true;
+            else if (!(error instanceof DOMException && error.name === "AbortError")) fail(true);
           } finally {
+            initial = undefined;
             if (slot === "boxes") setCatchingUp(false);
-            // Reconciliation checks the selected revision and digest again on each retry.
-            if (choice && !retrying) setChoices(old => ({ ...old, [slot]: undefined }));
+            // Recheck the selected revision and digest on each retry.
+            if (!retry && (choice || !pending)) setChoices(old => old[slot] ? { ...old, [slot]: undefined } : old);
           }
-        }));
-        const errors = results.filter(r => r.status === "rejected").map(r => r.reason);
-        setSaveFailed(errors.some(e => !retry(e) && !(e instanceof DOMException && e.name === "AbortError")));
-        if (errors.some(retry)) { retries++; pending = true; }
-      }
-    } catch {
-      setChoices({});
-      setCatchingUp(false);
-      setSaveFailed(true);
-      if (pending && scope()) schedule();
-    } finally { flushing = false; }
+        }
+      } finally { running = false; }
+    }
+    function schedule() {
+      pending = true;
+      clearTimeout(timer);
+      timer = window.setTimeout(() => void flush(), 150);
+    }
+    return { schedule, flush, failed };
   }
-  function schedule(localRound?: string) {
-    if (localRound) played = localRound;
-    pending = true;
-    clearTimeout(timer);
-    timer = window.setTimeout(() => void flush(), 150);
+  const jobs = { boxes: queue("boxes"), rush: queue("rush") };
+  function saveRush(raw?: string) {
+    if (raw) played = raw;
+    jobs.rush.schedule();
   }
   function refresh() {
+    if (!scope()) return;
     setFailed(false);
-    pending = true;
-    void flush();
+    // Keep the table responsive even while both checkpoint queues are busy.
+    const latest = request({ kind: "list" });
+    void latest.catch(() => setFailed(true));
+    for (const slot of slots) void jobs[slot].flush(latest);
   }
   createEffect(scope, online => {
     if (!online) return;
@@ -316,9 +325,7 @@ export function createGameSync() {
     return () => { clearTimeout(deadline); watchGames(false); };
   });
   createEffect(gameRevision, (now, before) => {
-    // Keep live moves responsive during long, time-sliced Rush verification.
     if (before === undefined || now === before || !untrack(scope)) return;
-    if (flushing) void request({ kind: "list" }).catch(() => setFailed(true));
     untrack(refresh);
   });
   createEffect(() => scope() && [sharingHub(), approvals()?.revision] as const, source => {
@@ -341,21 +348,22 @@ export function createGameSync() {
 
   function connect(current: View) {
     view = current;
-    if (untrack(recovery)) schedule();
-    createEffect(() => slots.map(slot => view.ready(slot)), (ready, before) => {
-      if (before && ready.some((v, i) => v && !before[i])) schedule();
+    if (untrack(recovery)) jobs.rush.schedule();
+    for (const slot of slots) createEffect(() => current.ready(slot), (ready, before) => {
+      if (ready && before === false) jobs[slot].schedule();
     });
   }
   function resolve(slot: GameSlot, keep: boolean) {
     const conflict = conflicts()[slot];
     if (!conflict || resolving(slot) || !scope()) return;
     setChoices(old => ({ ...old, [slot]: { ...conflict, keep } }));
-    refresh();
+    void jobs[slot].flush();
   }
+  const saveFailed = (slot: GameSlot) => jobs[slot].failed();
   const waitForBoard = () => {
     const conflict = conflicts().boxes;
     return !!scope() && (catchingUp() || !!conflict && !conflict.invalid);
   };
   return { table, seat, online: scope, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
-    recovery, upgrade, resolve, resolving, refresh, connect, save: schedule, trackResume, act };
+    recovery, upgrade, resolve, resolving, refresh, connect, saveBoard: jobs.boxes.schedule, saveRush, trackResume, act };
 }

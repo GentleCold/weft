@@ -28,8 +28,8 @@ export function progressPlan(
   // A download may have stopped on either side of the checkpoint write.
   // A subsequent offline edit must still be compared, never silently replaced.
   if (receipt?.startsWith("install:")) {
-    const [, target, before, after] = receipt.split(":");
-    return local === after || head === target && local === before ? "read" : "compare";
+    // The old position could also be an intentional undo after installation.
+    return local === receipt.split(":")[1] ? "read" : "compare";
   }
   const [id, digest, recipients, sending, base] = receipt?.split(".") ?? [];
   // A connection may have closed after commit but before acknowledgement.

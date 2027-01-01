@@ -99,8 +99,9 @@ test("an independent edit matching an uncommitted proposal is not an acknowledge
 });
 
 test("an interrupted installation never uploads the former checkpoint over the incoming one", () => {
-  const marker = "install:target:old:new";
-  assert.equal(progressPlan("old", "target", marker, "peers"), "read");
+  const marker = "install:new:target:peers";
+  assert.equal(progressPlan("old", "target", marker, "peers"), "compare");
+  assert.equal(compareProgress("old", "new", marker), "conflict");
   assert.equal(progressPlan("new", "target", marker, "peers"), "read");
   assert.equal(progressPlan("new", "later", marker, "peers"), "read");
   assert.equal(progressPlan("offline", "target", marker, "peers"), "compare");

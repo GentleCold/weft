@@ -214,7 +214,7 @@ function GameWindow(props: {
   const visitedTable = createMemo<boolean>((visited = false) => !!sync.seat() && (visited || atTable()));
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
-  const match = createBoxes(sync.save);
+  const match = createBoxes(sync.saveBoard);
   const visitedBoard = createMemo<boolean>((visited = false) => visited || match.active());
   const [setup, configure] = createSignal(false);
   const [album, setAlbum] = createSignal(false);
@@ -233,7 +233,7 @@ function GameWindow(props: {
   };
   const reset = () => { drag = aim = undefined; keys.clear(); };
   const game = createLoom(
-    (r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still(), sync.save, sync.trackResume,
+    (r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still(), sync.saveRush, sync.trackResume,
   );
   const { saved, snapshot: run, playing, pause } = game;
   const done = () => run().done;
@@ -549,7 +549,7 @@ function GameWindow(props: {
     </Show>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
     <Show when={!sync.online()} fallback={
-      <Show when={sync.actionFailed() || sync.saveFailed()}>
+      <Show when={sync.actionFailed() || sync.saveFailed(slot())}>
         <small class="game-alert" role="alert">
           {sync.actionFailed() ? t.gameSync.changed : t.gameSync.failed}
           <button class="link" type="button" onClick={() => { focus(); sync.refresh(); }}>{t.gameSync.retry}</button>
