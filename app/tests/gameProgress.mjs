@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { compareProgress, progressPlan } from "../src/lib/gameProgress.ts";
+import { compareProgress, pendingReceipt, progressPlan } from "../src/lib/gameProgress.ts";
 
 const receipt = "id.saved.peers";
 
@@ -35,7 +35,7 @@ test("an audience-only revision is safe to advance without discarding unsent pro
 });
 
 test("losing an acknowledgement cannot make an offline undo look clean", () => {
-  const sending = "id.edited.peers.next";
+  const sending = pendingReceipt("id", "edited", "peers", "next", receipt);
   assert.equal(progressPlan("saved", "next", sending, "peers"), "write");
   assert.equal(progressPlan("edited", "next", sending, "peers"), "idle");
   assert.equal(progressPlan("edited", "id", sending, "peers"), "write");
@@ -43,4 +43,17 @@ test("losing an acknowledgement cannot make an offline undo look clean", () => {
   assert.equal(progressPlan("edited", "other", sending, "peers", "next"), "read");
   assert.equal(progressPlan("saved", "other", sending, "peers", "next"), "compare");
   assert.equal(progressPlan("saved", "next", ".edited.peers.next", "peers"), "write");
+});
+
+test("re-encrypting the verified base can race a disconnected upload and retry", () => {
+  const first = pendingReceipt("id", "edit", "peers", "proposal", receipt);
+  const retry = pendingReceipt("id", "revised", "peers", "retry", first);
+  assert.equal(progressPlan("revised", "shared", retry, "more", "id"), "compare");
+  assert.equal(compareProgress("revised", "saved", retry, "id"), "write");
+  assert.equal(compareProgress("revised", "different", retry, "id"), "conflict");
+  assert.equal(compareProgress("revised", "saved", retry, "retry"), "conflict");
+  const accepted = pendingReceipt("retry", "new", "more", "next", retry);
+  assert.equal(compareProgress("new", "revised", accepted, "retry"), "write");
+  const advanced = pendingReceipt("other", "new", "more", "next", retry, "observed");
+  assert.equal(compareProgress("new", "observed", advanced, "other"), "write");
 });

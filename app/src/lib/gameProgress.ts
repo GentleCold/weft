@@ -1,5 +1,13 @@
-// A receipt binds the revision, content digest and audience. While sending,
-// it also carries the proposed ID so reconnects can recover a lost reply.
+// While sending, retain the verified base as well as the proposed revision.
+// Retrying the same write must not turn an unacknowledged edit into its own base.
+export function pendingReceipt(
+  head: string | null, local: string, audience: string, proposed: string, receipt: string | null, observed?: string,
+) {
+  const [id, digest, , sending, base] = receipt?.split(".") ?? [];
+  const known = head === sending ? digest : head === id ? sending ? base : digest : undefined;
+  return [head, local, audience, proposed, observed ?? known].join(".");
+}
+
 export function progressPlan(
   local: string | null, head: string | undefined, receipt: string | null, audience: string, previous?: string | null,
 ) {
@@ -21,7 +29,9 @@ export function progressPlan(
 
 // Re-encrypting the same content for new recipients advances the revision
 // without competing with an offline edit.
-export function compareProgress(local: string, remote: string, receipt: string | null) {
+export function compareProgress(local: string, remote: string, receipt: string | null, previous?: string | null) {
   if (local === remote) return "read";
-  return receipt?.split(".")[1] === remote ? "write" : "conflict";
+  const [id, digest, , sending, base] = receipt?.split(".") ?? [];
+  if (sending && previous === id && remote === base) return "write";
+  return digest === remote ? "write" : "conflict";
 }

@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack } from "soli
 
 import { compareReplies, resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
-import { compareProgress, progressPlan } from "../lib/gameProgress";
+import { compareProgress, pendingReceipt, progressPlan } from "../lib/gameProgress";
 import { readShelf, validateReplays } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
@@ -152,7 +152,7 @@ export function createGameSync() {
     if (!current()) return;
     if (latest.waiting?.includes(slot)) return conflict();
     if (plan === "idle") {
-      if (head && mark?.endsWith("." + head.id)) {
+      if (head && mark?.split(".")[3] === head.id) {
         await withLock(() => {
           if (current()) localStorage.setItem(receipt, [head.id, local, recipients].join("."));
         });
@@ -162,6 +162,7 @@ export function createGameSync() {
 
     // Repair applies only to the unreadable revision and the exact local copy the user chose.
     const repair = choice?.invalid && choice.keep && choice.id === head?.id && choice.local === local;
+    let base: string | undefined;
     if (head && plan !== "write" && !repair) {
       if (!visible()) return;
       const { id, sender, previous } = head;
@@ -180,7 +181,7 @@ export function createGameSync() {
       }
       const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
       if (!active()) return;
-      let decision = plan === "compare" && local ? compareProgress(local, remote, mark) : "read";
+      let decision = plan === "compare" && local ? compareProgress(local, remote, mark, previous) : "read";
       if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
       if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
         return conflict({ id, local });
@@ -208,6 +209,7 @@ export function createGameSync() {
         });
         return;
       }
+      base = remote;
     }
     if (!before || !local || !current()) return;
     if (slot === "rush") await checkLocal(before);
@@ -217,7 +219,7 @@ export function createGameSync() {
       text, undefined, GAME_BODY);
     // Persist the proposed revision before sending. If we lose the reply,
     // the next list can distinguish an accepted write from an offline undo.
-    const sending = [previous, local, recipients, message.id].join(".");
+    const sending = pendingReceipt(previous, local, recipients, message.id, mark, base);
     await withLock(() => { if (current()) localStorage.setItem(receipt, sending); });
     if (!usable() || scope() !== hubId || localStorage.getItem(receipt) !== sending) return;
     try {
