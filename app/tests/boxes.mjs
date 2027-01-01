@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { board, opponents, play, readSelection, resumeBoard, limit, suggest, undo } from "../src/lib/boxes.ts";
+import {
+  board, opponents, play, readSelection, resumeBoard, serializeBoard, limit, suggest, undo,
+} from "../src/lib/boxes.ts";
 
 const sizes = [1, 2, 3, 4, 5, 12, [1, 12], [12, 1], [4, 7], [11, 6]];
 const small = { size: 3, first: 1, opponent: "local" };
@@ -132,6 +134,13 @@ test("expert can decline a capture to win a longer chain, matching exhaustive pl
   assert.equal(play(start, 16).gain, 1);
   assert.equal(margin(start), 2);
   assert.equal(values.size, 127);
+});
+
+test("a default game and its resumed copy save the same computer reply", () => {
+  const a = play(board(), 0);
+  const b = resumeBoard(JSON.stringify({ moves: a.moves, rules: { ...a.rules, size: [4, 4] } }));
+  const reply = game => serializeBoard(play(game, suggest(game).id));
+  assert.equal(reply(a), reply(b));
 });
 
 test("simultaneously resumed computer turns agree across clients at every difficulty", () => {

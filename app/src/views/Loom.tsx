@@ -244,6 +244,15 @@ function GameWindow(props: {
   const nested = () => book() || album() || !!viewed() || setup() || atTable();
   const enter = () => { configure(false); setTable(true); focus(); };
   const slot = () => match.active() ? "boxes" : "rush";
+  const issue = () => sync.conflicts()[slot()];
+  const resolve = async (keep: boolean) => {
+    const key = slot(), current = issue();
+    if (!current) return;
+    if (keep && current.invalid && !await confirm(t.gameSync.replace, t.gameSync.repair)) return;
+    if (!root.isConnected || key !== slot() || current !== issue()) return;
+    focus();
+    sync.resolve(key, keep);
+  };
   const ready = (key: ReturnType<typeof slot>) => key === "boxes"
     ? !match.unsaved() && !match.failed() && !match.conflict() && !setup()
     : !playing() && !game.replay() && !game.restoring() && !game.unsaved() && !game.failed() && !game.conflict() &&
@@ -533,11 +542,18 @@ function GameWindow(props: {
     }>
       <small class="game-alert" role="status">{t.gameSync.offline}</small>
     </Show>
-    <Show when={sync.online() && !nested() && sync.conflicts()[slot()] && ready(slot())}>
+    <Show when={sync.online() && !nested() && issue() && ready(slot())}>
       <div class="game-conflict" role="alert">
-        <span>{t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
-        <button type="button" onClick={() => { focus(); sync.resolve(slot(), true); }}>{t.gameSync.keep}</button>
-        <button type="button" onClick={() => { focus(); sync.resolve(slot(), false); }}>{t.gameSync.load}</button>
+        <span>{issue()?.invalid ? issue()?.local ? t.gameSync.invalid : t.gameSync.noCopy
+          : t.gameSync.conflict(match.active() ? t.boxes.title : label.title)}</span>
+        <Show when={issue()?.local}>
+          <button type="button" onClick={() => resolve(true)}>
+            {issue()?.invalid ? t.gameSync.repair : t.gameSync.keep}
+          </button>
+        </Show>
+        <button type="button" onClick={() => resolve(false)}>
+          {issue()?.invalid ? t.gameSync.retry : t.gameSync.load}
+        </button>
       </div>
     </Show>
     <Show when={atTable() && !sync.seat()}>
@@ -547,7 +563,7 @@ function GameWindow(props: {
       </div>
     </Show>
     <Show when={visitedTable()}>
-      <Boxes live sync={sync} match={match} setup={false} away={!atTable()} enter={enter}
+      <Boxes live sync={sync} match={match} setup={false} away={!atTable()} enter={enter} focus={focus}
         configure={() => { if (atTable()) back(); }} />
     </Show>
     <Show when={visitedBoard()}>
@@ -559,7 +575,7 @@ function GameWindow(props: {
           </button>
         </div>
       }>
-        <Boxes sync={sync} enter={enter} match={match} setup={setup()} away={!match.active() || atTable()}
+        <Boxes sync={sync} enter={enter} focus={focus} match={match} setup={setup()} away={!match.active() || atTable()}
           configure={v => { configure(v); focus(); }} />
       </Show>
     </Show>

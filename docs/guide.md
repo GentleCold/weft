@@ -249,8 +249,10 @@ its latest progress and settings automatically. Pause Weave Rush before
 switching devices to save your run, album and records. Offline changes
 sync on reconnect or the next open. Choose which progress to keep if both
 clients made changes or their independent saves differ after an upgrade.
-Open games on a client that already
-has access after pairing a new one. No machine needs to be online.
+If a shared save is unreadable, open the game on a client with a good
+copy and confirm **用本机进度修复** to replace that save on all devices.
+After pairing a new client, open games on one that already has access.
+No machine needs to be online.
 
 For a live match, select **点格棋 → 新一局 → 双人联机**, set the dimensions
 and press **发起对局**. Open Dots and Boxes on another paired client and

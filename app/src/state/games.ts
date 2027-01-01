@@ -1,12 +1,12 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 
-import { resumeBoard } from "../lib/boxes";
+import { resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
 import { compareProgress, progressPlan } from "../lib/gameProgress";
 import { readShelf, validateReplays } from "../lib/loom";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
-import type { GameAction, GameSlot } from "../proto";
+import type { GameAction, GameSlot, SharedMessage } from "../proto";
 import { approvals, gameRequest, gameRevision, hub, sharingHub, watchGames } from "./hub";
 import { interruptedRush, retireJournal, rushJournal } from "./loom";
 import { currentProfile, leavePending, profileKey } from "./pairing";
@@ -21,7 +21,7 @@ const scope = () => hub.features.includes("game_progress") && hub.status === "on
 const digest = async (text: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(text))));
 const audience = (keys: string[]) => digest(keys.sort().join(","));
 const slots = ["boxes", "rush"] as const;
-type Conflict = { id: string; local: string };
+type Conflict = { id: string; local: string | null; invalid?: boolean };
 type View = {
   ready: (slot: GameSlot) => boolean;
   revision: (slot: GameSlot) => string | null;
@@ -101,6 +101,21 @@ export function createGameSync() {
     verified = keep;
   }
 
+  async function decode(
+    slot: GameSlot, scope: string, secret: string, message: SharedMessage, before: string | null, active: () => boolean,
+  ) {
+    const opened = await openShared(scope, secret, message);
+    const payload: { raw: unknown; dock: unknown } = JSON.parse(opened.text);
+    const { raw, dock } = payload;
+    if (opened.file || Object.keys(payload).length !== 2 || typeof raw !== "string" ||
+        dock !== "dock" && dock !== "float") throw new Error("Invalid save");
+    if (!active()) throw new DOMException("Cancelled", "AbortError");
+    if (slot === "boxes") return serializeBoard(resumeBoard(raw));
+    if (raw !== before) await validateReplays(readShelf(raw), active);
+    else await checkLocal(raw);
+    return raw;
+  }
+
   async function reconcile(slot: GameSlot, latest: State, recipients: string) {
     const hubId = scope(), secret = hub.pairing?.privateKey;
     if (!hubId || !secret || !usable()) throw new Error("Offline");
@@ -112,10 +127,10 @@ export function createGameSync() {
     };
     const journal = slot === "rush" ? rushJournal() : null;
     if (slot === "rush" && interruptedRush(before, journal) !== undefined) throw new Error("Pending recovery");
-    if (slot === "boxes") resumeBoard(before);
     const head = latest.saves.find(s => s.slot === slot);
-    const local = before === null ? null : await digest(before);
-    const plan = progressPlan(local, head?.id, mark, recipients);
+    const rawLocal = slot === "boxes" && before !== null ? serializeBoard(resumeBoard(before)) : before;
+    const local = rawLocal === null ? null : await digest(rawLocal);
+    const plan = progressPlan(local, head?.id, mark, recipients, head?.previous);
     const choice = choices.get(slot);
     choices.delete(slot);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
@@ -138,7 +153,9 @@ export function createGameSync() {
       return conflict();
     }
 
-    if (head && plan !== "write") {
+    // Repair applies only to the unreadable revision and the exact local copy the user chose.
+    const repair = choice?.invalid && choice.keep && choice.id === head?.id && choice.local === local;
+    if (head && plan !== "write" && !repair) {
       if (disposed || !view.ready(slot)) return;
       const { id, sender, previous } = head;
       // Live moves notify both games. Do not fetch and replay the same
@@ -147,21 +164,17 @@ export function createGameSync() {
       if (!choice && known?.id === id && known.local === local) return;
       const { message } = await request({ kind: "get", slot, sender, id });
       if (!message || message.sender !== sender || message.id !== id || message.parts) throw new Error("Invalid save");
-      const opened = await openShared(gameScope(hubId, slot, previous), secret, message);
-      const payload = JSON.parse(opened.text);
-      if (Object.keys(payload).length !== 2) throw new Error("Invalid save");
-      const { raw, dock } = payload;
-      if (opened.file || typeof raw !== "string" || dock !== "dock" && dock !== "float") {
-        throw new Error("Invalid save");
+      let raw: string;
+      try {
+        raw = await decode(slot, gameScope(hubId, slot, previous), secret, message, before, active);
+      } catch (error) {
+        if (!active() || error instanceof DOMException && error.name === "AbortError") return;
+        return conflict({ id, local, invalid: true });
       }
-      if (!active()) return;
-      if (slot === "boxes") resumeBoard(raw);
-      else if (raw !== before) await validateReplays(readShelf(raw), active);
-      else await checkLocal(raw);
       const remote = await digest(raw), addressed = await audience(message.keys.map(([key]) => key));
       if (!active()) return;
       const decision = plan === "compare" && local ? compareProgress(local, remote, mark) : "read";
-      if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local)) {
+      if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
         return conflict({ id, local });
       }
       if (decision === "read" || decision === "conflict" && !choice?.keep) {
@@ -175,13 +188,13 @@ export function createGameSync() {
           // Restore the small receipt if quota prevents installing the larger checkpoint.
           localStorage.setItem(receipt, [id, remote, addressed].join("."));
           try {
-            if (raw !== before) localStorage.setItem(key, raw);
+            if (remote !== local) localStorage.setItem(key, raw);
           } catch (error) {
             restoreMark();
             throw error;
           }
           if (slot === "rush") retireJournal(journal);
-          if (raw !== before) view.apply(slot, raw);
+          if (remote !== local) view.apply(slot, raw);
           if (addressed !== recipients) pending = true;
           conflict();
         });
@@ -191,7 +204,7 @@ export function createGameSync() {
     if (!before || !local || !current()) return;
     if (slot === "rush") await checkLocal(before);
     const previous = head?.id ?? null;
-    const text = JSON.stringify({ raw: before, dock: "dock" });
+    const text = JSON.stringify({ raw: rawLocal, dock: "dock" });
     const { message } = await prepareShared(gameScope(hubId, slot, previous), secret, latest.clients,
       text, undefined, GAME_BODY);
     // Persist the proposed revision before sending. If we lose the reply,

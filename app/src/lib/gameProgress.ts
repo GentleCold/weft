@@ -1,6 +1,8 @@
 // A receipt binds the revision, content digest and audience. While sending,
 // it also carries the proposed ID so reconnects can recover a lost reply.
-export function progressPlan(local: string | null, head: string | undefined, receipt: string | null, audience: string) {
+export function progressPlan(
+  local: string | null, head: string | undefined, receipt: string | null, audience: string, previous?: string | null,
+) {
   if (!local) return head ? "read" : "idle";
   if (!head) return "write";
   const [id, digest, recipients, sending] = receipt?.split(".") ?? [];
@@ -8,6 +10,7 @@ export function progressPlan(local: string | null, head: string | undefined, rec
   // An undo can even return to the old digest while that write is in flight.
   if (sending) {
     if (head === sending) return digest === local && recipients === audience ? "idle" : "write";
+    if (previous === sending && digest === local) return "read";
     return head === id ? "write" : "compare";
   }
   // Older receipts acknowledge an independent device save.

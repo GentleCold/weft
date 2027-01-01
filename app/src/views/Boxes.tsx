@@ -30,7 +30,7 @@ function Count(props: { label: string; value: string; change: (value: string) =>
 
 function Setup(props: {
   initial: Board; replacing: boolean; sync: ReturnType<typeof createGameSync>;
-  start: (rules: Rules, keyboard: boolean) => void; enter: () => void;
+  start: (rules: Rules, keyboard: boolean) => void; enter: () => void; focus: () => void;
 }) {
   const { cols, rows, rules } = untrack(() => props.initial);
   const [level, setLevel] = createSignal(rules.opponent === "local" ? "normal" : rules.opponent);
@@ -45,6 +45,7 @@ function Setup(props: {
   function start(event: MouseEvent) {
     if (!valid() || sync.busy() || live() && !!sync.table()) return;
     if (live()) {
+      props.focus();
       void sync.act({ kind: "create", cols: x(), rows: y(), first: 1 }, () => { if (active) props.enter(); });
     } else props.start({ size: x() === y() ? x() : [x(), y()], first: 1, opponent: level() }, !event.detail);
   }
@@ -74,7 +75,7 @@ function Setup(props: {
 
 export function Boxes(props: {
   match: ReturnType<typeof createBoxes>; setup: boolean; configure: (v: boolean) => void;
-  sync: ReturnType<typeof createGameSync>; live?: boolean; away?: boolean; enter: () => void;
+  sync: ReturnType<typeof createGameSync>; live?: boolean; away?: boolean; enter: () => void; focus: () => void;
 }) {
   const match = props.match, sync = props.sync, live = props.live ? sync : undefined;
   const table = () => live?.table();
@@ -88,6 +89,7 @@ export function Boxes(props: {
   function join() {
     const current = sync.table();
     if (!current) return;
+    props.focus();
     const action = sync.seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
     void sync.act(action, next => {
       if (!props.away && !props.setup && sync.seat(next.table)) props.enter();
@@ -96,6 +98,7 @@ export function Boxes(props: {
   const leave = async () => {
     const last = table();
     if (!live || !last || last.guest && !done() && !await confirm(online.closing, online.leave)) return;
+    props.focus();
     void live.act({ kind: "leave", revision: last.revision }, () => props.configure(false));
   };
   let playArea!: HTMLDivElement;
@@ -238,7 +241,8 @@ export function Boxes(props: {
       </Show>
     </div>
     <Show when={props.setup}>
-      <Setup initial={b()} replacing={!done() && canUndo()} start={start} sync={sync} enter={props.enter} />
+      <Setup initial={b()} replacing={!done() && canUndo()} start={start} sync={sync}
+        enter={props.enter} focus={props.focus} />
     </Show>
   </>;
 }

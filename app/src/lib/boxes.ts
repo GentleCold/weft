@@ -74,6 +74,11 @@ export function readSelection(raw: string | null) {
   return raw === "boxes";
 }
 
+export function serializeBoard({ cols, rows, rules: { first, opponent }, moves }: Board) {
+  const size = cols === rows ? cols : [cols, rows];
+  return JSON.stringify({ rules: { size, first, opponent }, moves });
+}
+
 export function resumeBoard(raw: string | null) {
   if (raw === null) return board();
   if (raw.length > 2048) throw new Error("Invalid board");
