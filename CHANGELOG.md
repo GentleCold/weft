@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.2.0 - 2027-01-02
+
+### Features
+
+- **app**: Keep mobile links warm and sync pass-and-play games
+
 ## 0.1.43 - 2027-01-02
 
 ### Features
