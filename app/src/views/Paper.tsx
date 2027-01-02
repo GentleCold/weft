@@ -16,7 +16,7 @@ import "../styles/paper.css";
 const label = t.paper, boxes = t.boxes, online = t.gameSync;
 type Props = {
   slot: PaperSlot; sheet: ReturnType<typeof createSheet>; sync: ReturnType<typeof createGameSync>;
-  live: boolean; setup: boolean; enter: () => void; back: () => void; configure: () => void;
+  live: boolean; away: boolean; setup: boolean; enter: () => void; back: () => void; configure: () => void;
   focus: () => void; drawing: (busy: boolean) => void;
 };
 
@@ -115,7 +115,7 @@ export function PaperGame(props: Props) {
   const [hidden, hide] = createSignal(document.hidden);
   const connected = () => sync.online(slot);
   const cpu = () => !props.live && !b().winner && b().turn === 2;
-  const blocked = () => !!b().winner || props.setup || (props.live
+  const blocked = () => !!b().winner || props.away || props.setup || (props.live
     ? !connected() || !room()?.guest || sync.busy() || b().turn !== seat()
     : cpu() || sheet.conflict());
   const name = (side: number) => props.live ? side === seat() ? online.you : online.other : boxes.soloPlayers[side - 1];
@@ -130,7 +130,7 @@ export function PaperGame(props: Props) {
     worker?.terminate();
     worker = undefined;
   };
-  createEffect(() => [b(), props.setup, props.live] as const, clear);
+  createEffect(b, clear);
   onCleanup(() => worker?.terminate());
   onSettled(() => {
     const visibility = () => hide(document.hidden);
@@ -157,7 +157,7 @@ export function PaperGame(props: Props) {
       think(false);
       worker?.terminate();
       worker = undefined;
-      if (!move || b() !== board || props.live || props.setup) return;
+      if (!move || b() !== board || props.live || props.away || props.setup) return;
       if (reply) {
         if (!hidden() && !asking() && !zoomed() && !sync.waitForBoard(slot) && !sheet.conflict()) {
           sheet.move(board, move);
@@ -172,7 +172,7 @@ export function PaperGame(props: Props) {
       job.postMessage({ board, level });
     } catch { fallback(); }
   }
-  createEffect(() => cpu() && !props.setup && !hidden() && !asking() && !zoomed() && !sheet.conflict() &&
+  createEffect(() => cpu() && !props.away && !props.setup && !hidden() && !asking() && !zoomed() && !sheet.conflict() &&
     !sync.waitForBoard(slot) && b(), from => {
     if (!from) return;
     const timer = window.setTimeout(() => analyze(from, from.level, true),
@@ -218,9 +218,9 @@ export function PaperGame(props: Props) {
   const focusBoard = () => field.querySelector("svg")?.focus({ preventScroll: true });
   let field!: HTMLDivElement;
   return <>
-    <TableInvite slot={slot} sync={sync} away={props.live || props.setup} focus={props.focus} enter={props.enter} />
+    <TableInvite slot={slot} sync={sync} away={props.away || props.live || props.setup} focus={props.focus} enter={props.enter} />
     <Show when={props.setup}><Setup game={props} /></Show>
-    <Show when={closed() || !props.live && sheet.conflict()}>
+    <Show when={!props.away && !props.setup && (closed() || !props.live && sheet.conflict())}>
       <div class="boxes-setup">
         <p role="alert">{closed() ? online.closed : boxes.conflict}</p>
         <button class="loom-main" type="button" onClick={() => {
@@ -229,8 +229,8 @@ export function PaperGame(props: Props) {
         }}>{closed() ? boxes.back : boxes.reload}</button>
       </div>
     </Show>
-    <Show when={!props.setup && !closed() && (props.live || !sheet.conflict())}>
-      <div class="boxes-play paper-play">
+    <Show when={!closed() && (props.live || !sheet.conflict())}>
+      <div class="boxes-play paper-play" hidden={props.away || props.setup}>
         <div class="boxes-top">
           <div class="boxes-score">
             <For each={both}>{side =>

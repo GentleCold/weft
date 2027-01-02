@@ -102,3 +102,21 @@ export function hintPaper(b: Paper, level: Level = "expert") {
   }
   return choice;
 }
+
+// Identical computer turns can finish on different frames across clients.
+// Never merge a human move or a different prediction into another game.
+export function comparePaper(local: Paper, remote: Paper) {
+  const ahead = local.moves.length > remote.moves.length;
+  const longer = ahead ? local : remote;
+  let b = ahead ? remote : local;
+  const same = (a: number[], z: number[]) => a.length === z.length && a.every((v, i) => v === z[i]);
+  if (b.slot !== longer.slot || b.seeds !== longer.seeds || b.first !== longer.first || b.level !== longer.level ||
+      b.moves.some((move, i) => !same(move, longer.moves[i]))) return "conflict";
+  for (const path of longer.moves.slice(b.moves.length)) {
+    if (b.turn !== 2) return "conflict";
+    const reply = hintPaper(b, b.level);
+    if (!reply || !same(reply, path)) return "conflict";
+    b = playPaper(b, path)!;
+  }
+  return ahead ? "write" : "read";
+}

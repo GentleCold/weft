@@ -224,7 +224,6 @@ function GameWindow(props: {
   const [still, setStill] = createSignal(!motion.matches);
   const { slot, switchTo, selectionFailed } = chooseGame();
   const boxes = () => slot() === "boxes", rushMode = () => slot() === "rush";
-  const paper = () => { const key = slot(); return isPaper(key) && key; };
   const match = createBoxes(sync.saveBoard("boxes"));
   const boards = {
     boxes: match, soccer: createSheet("soccer", sync.saveBoard("soccer")),
@@ -285,7 +284,7 @@ function GameWindow(props: {
   };
   const ready = (key: GameSlot) => key !== "rush"
     ? !boards[key].unsaved() && !boards[key].failed() && !boards[key].conflict() &&
-      (key !== slot() || !setup() && !drawing())
+      (key !== slot() || !setup()) && (key !== "sprouts" || !drawing())
     : !playing() && !game.replay() && !game.restoring() && !game.unsaved() && !game.failed() && !game.conflict() &&
       !album() && !viewed() && !book();
   let conflictBar!: HTMLDivElement, keepProgress!: HTMLButtonElement;
@@ -456,8 +455,11 @@ function GameWindow(props: {
       dialogTrail(trail);
       return () => { dialogTrail([]); };
   });
-  createEffect(() => atTable() ? boxes() && !sync.seat() :
-    !nested() && (boxes() ? match.conflict() : rushMode() && game.conflict()), replaced => {
+  createEffect(() => {
+    const key = slot();
+    if (atTable()) return isPaper(key) ? !sync.seat(sync.paperTable(key) ?? null) : !sync.seat();
+    return !nested() && (key === "rush" ? game.conflict() : boards[key].conflict());
+  }, replaced => {
     if (!replaced) return;
     // Removing the board also removes its focused edge. Keep Escape in the game.
     const frame = requestAnimationFrame(() => { if (document.activeElement === document.body) focus(); });
@@ -533,10 +535,8 @@ function GameWindow(props: {
           if (key === slot()) return;
           if (key !== "rush") {
             pause();
-            const board = boards[key];
-            if (!board.failed() && !board.unsaved() && !board.conflict()) board.reload();
+            if (ready(key)) boards[key].reload();
           }
-          setDrawing(false);
           switchTo(key);
         }} />
       }>
@@ -612,10 +612,15 @@ function GameWindow(props: {
         {issue()?.invalid ? t.gameSync.retry : t.gameSync.load}
       </button>
     </div>
-    <Show when={paper()} keyed>{key =>
-      <PaperGame slot={key} sheet={boards[key]} sync={sync} live={atTable()} setup={setup()} enter={enter}
-        back={back} configure={() => { configure(true); focus(); }} focus={focus} drawing={setDrawing} />
-    }</Show>
+    <For each={["soccer", "sprouts"] as const}>{key => {
+      const active = () => slot() === key;
+      // Keep an unfinished line and its marker mounted across game changes.
+      return <Show when={active() || key === "sprouts" && drawing()}>
+        <PaperGame slot={key} sheet={boards[key]} sync={sync} live={active() && atTable()} away={!active()}
+          setup={active() && setup()} enter={enter} back={back} configure={() => { configure(true); focus(); }}
+          focus={focus} drawing={busy => { if (key === "sprouts") setDrawing(busy); }} />
+      </Show>;
+    }}</For>
     <Show when={boxes() && atTable() && !sync.seat()}>
       <div class="boxes-setup">
         <p role="status">{t.gameSync.closed}</p>

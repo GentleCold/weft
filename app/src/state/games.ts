@@ -4,7 +4,7 @@ import { compareReplies, resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
 import { acknowledged, compareProgress, pendingReceipt, progressPlan } from "../lib/gameProgress";
 import { readShelf, shelfContent, validateReplays, type Rush } from "../lib/loom";
-import { isPaper, resumePaper, serializePaper, type PaperSlot } from "../lib/paper";
+import { isPaper, resumePaper, serializePaper, type Paper, type PaperSlot } from "../lib/paper";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSlot, SharedMessage } from "../proto";
@@ -31,6 +31,26 @@ type View = {
   revision: (slot: GameSlot) => string | null;
   apply: (slot: GameSlot, raw: string, resumed?: Rush) => void;
 };
+
+// Verification can cover an entire computer rebound chain. Fall back to
+// asking the player if the worker is unavailable or cannot finish in time.
+function compareBoards(local: Paper, remote: Paper) {
+  return new Promise<"read" | "write" | "conflict">(resolve => {
+    let worker: Worker | undefined;
+    const timer = window.setTimeout(() => finish("conflict"), 5000);
+    function finish(result: "read" | "write" | "conflict") {
+      clearTimeout(timer);
+      worker?.terminate();
+      resolve(result);
+    }
+    try {
+      worker = new Worker(new URL("../lib/paperWorker.ts", import.meta.url), { type: "module" });
+      worker.onmessage = e => finish(e.data);
+      worker.onerror = () => finish("conflict");
+      worker.postMessage({ local, remote });
+    } catch { finish("conflict"); }
+  });
+}
 
 export function createGameSync() {
   const [state, setState] = createSignal<State>();
@@ -150,8 +170,8 @@ export function createGameSync() {
     }
     const head = latest.saves.find(s => s.slot === slot);
     const board = slot === "boxes" && before !== null ? resumeBoard(before) : undefined;
-    const rawLocal = board ? serializeBoard(board) :
-      before !== null && isPaper(slot) ? serializePaper(resumePaper(slot, before)) : before;
+    const paper = before !== null && isPaper(slot) ? resumePaper(slot, before) : undefined;
+    const rawLocal = board ? serializeBoard(board) : paper ? serializePaper(paper) : before;
     const local = rawLocal === null ? null : await content(slot, rawLocal);
     const plan = progressPlan(local, head?.id, mark, recipients, head?.previous, head?.accepted);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
@@ -205,6 +225,10 @@ export function createGameSync() {
       let decision = plan === "write" ? "write" : plan !== "read" && local
         ? compareProgress(local, remote, mark, previous, head.accepted) : "read";
       if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
+      if (decision === "conflict" && paper) {
+        decision = await compareBoards(paper, resumePaper(paper.slot, raw));
+        if (!canCheck()) return;
+      }
       if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
         return conflict({ id, local });
       }

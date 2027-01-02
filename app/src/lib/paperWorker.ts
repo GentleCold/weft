@@ -1,5 +1,6 @@
-import { hintPaper, type Level, type Paper } from "./paper";
+import { comparePaper, hintPaper, type Level, type Paper } from "./paper";
 
-self.onmessage = ({ data }: MessageEvent<{ board: Paper; level: Level }>) => {
-  self.postMessage(hintPaper(data.board, data.level));
+type Analysis = { board: Paper; level: Level } | { local: Paper; remote: Paper };
+self.onmessage = ({ data }: MessageEvent<Analysis>) => {
+  self.postMessage("board" in data ? hintPaper(data.board, data.level) : comparePaper(data.local, data.remote));
 };

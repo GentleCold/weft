@@ -10,7 +10,7 @@ const imports = registerHooks({
     return next(name === "./soccer" || name === "./sprouts" ? name + ".ts" : name, context);
   },
 });
-const { createPaper, hintPaper, playPaper, replayPaper, resumePaper, serializePaper, undoPaper } =
+const { comparePaper, createPaper, hintPaper, playPaper, replayPaper, resumePaper, serializePaper, undoPaper } =
   await import("../src/lib/paper.ts");
 imports.deregister();
 
@@ -160,4 +160,32 @@ test("computer matches end with legal, reproducible moves and bounded checkpoint
     assert.equal(hintPaper(b), undefined);
     assert.deepEqual(resumePaper(slot, serializePaper(b)), b);
   }
+});
+
+test("only a matching chain of computer decisions may advance another device", () => {
+  for (const slot of ["soccer", "sprouts"]) {
+    const start = createPaper(slot, slot === "soccer" ? 0 : 3, "normal", 2);
+    const advanced = playPaper(start, hintPaper(start, "normal"));
+    assert.equal(comparePaper(start, advanced), "read");
+    assert.equal(comparePaper(advanced, start), "write");
+    assert.equal(comparePaper(start, { ...advanced, first: 1 }), "conflict");
+    assert.equal(comparePaper(start, { ...advanced, level: "expert" }), "conflict");
+    assert.equal(comparePaper(start, playPaper(advanced, hintPaper(advanced))), "conflict");
+  }
+  const rebound = replayPaper("soccer", 0, [[49], [50], [58]], "normal", 2);
+  const other = targets(rebound).find(p => p !== hintPaper(rebound, rebound.level)[0]);
+  assert.equal(comparePaper(rebound, playPaper(rebound, [other])), "conflict");
+  for (const at of [48, 49, 50, 57, 59, 66, 67, 68]) {
+    let b = playPaper(createPaper("soccer"), [at]);
+    while (!b.winner) {
+      const before = b;
+      do { b = playPaper(b, hintPaper(b, b.level)); } while (!b.winner && b.turn === before.turn);
+      if (before.turn === 2 && b.moves.length - before.moves.length > 1) {
+        assert.equal(comparePaper(b, before), "write");
+        assert.equal(comparePaper(before, b), "read");
+        return;
+      }
+    }
+  }
+  assert.fail("Expected a computer rebound chain");
 });
