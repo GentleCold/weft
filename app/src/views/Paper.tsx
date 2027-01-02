@@ -1,22 +1,22 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 
-import { createPaper, hintPaper, replayPaper, type Level, type Paper, type PaperSlot } from "../lib/paper";
+import { createPaper, hintPaper, type Level, type Paper, type PaperSlot } from "../lib/paper";
 import { goal } from "../lib/soccer";
 import { xOf, yOf, type Sprouts } from "../lib/sprouts";
 import type { createSheet } from "../state/boxes";
 import { saveArtifact, savingFile } from "../state/download";
 import type { createGameSync } from "../state/games";
-import { asking, confirm, zoomed } from "../state/ui";
+import { asking, zoomed } from "../state/ui";
 import { t } from "../strings";
-import { TableInvite } from "./Boxes";
+import { Opponent } from "./Boxes";
 import { dotScale, Garden, Pitch, stroke } from "./PaperBoard";
-import { Icon, IconButton, Segmented } from "./ui";
+import { Icon, IconButton } from "./ui";
 import "../styles/paper.css";
 
-const label = t.paper, boxes = t.boxes, online = t.gameSync;
+const label = t.paper, boxes = t.boxes;
 type Props = {
   slot: PaperSlot; sheet: ReturnType<typeof createSheet>; sync: ReturnType<typeof createGameSync>;
-  live: boolean; away: boolean; setup: boolean; enter: () => void; back: () => void; configure: () => void;
+  away: boolean; setup: boolean; back: () => void; configure: () => void;
   focus: () => void; pending: boolean; drawing: (cancel?: () => void) => void;
 };
 
@@ -52,74 +52,46 @@ function Setup(props: { game: Props }) {
   const initial = untrack(g.sheet.game);
   const [level, setLevel] = createSignal(initial.level);
   const [count, setCount] = createSignal(initial.seeds);
-  const [live, setLive] = createSignal(false);
-  const [creating, setCreating] = createSignal(false);
-  const table = () => g.sync.paperTable(slot);
-  const disabled = () => live() && (g.sync.busy() || !g.sync.online(slot) || !!table());
-  let active = true;
-  onCleanup(() => { active = false; });
   function start() {
-    if (disabled()) return;
-    if (!live()) {
-      g.sheet.change(createPaper(slot, count(), level()));
-      return g.back();
-    }
-    setCreating(true);
-    g.focus();
-    void g.sync.act({ kind: "open_paper", slot, seeds: count() }, () => {
-      if (active) g.enter();
-    }).finally(() => { if (active) setCreating(false); });
+    g.sheet.change(createPaper(slot, count(), level()));
+    g.back();
   }
-  return <div class="boxes-setup paper-setup" inert={creating()}>
-    <Segmented label={boxes.mode} value={live() ? "live" : "solo"}
-      options={[{ value: "solo", label: boxes.solo }, { value: "live", label: online.live }]}
-      onChange={v => { setLive(v === "live"); if (v === "live") g.sync.refresh(); }} />
-    <div class="paper-guide">
-      <Icon name={slot} />
-      <strong>{slot === "soccer" ? label.soccerName : label.sproutsName}</strong>
-      <p>{slot === "soccer" ? label.soccerRules : label.sproutsRules}</p>
-    </div>
-    <Show when={slot === "sprouts"}>
-      <div class="boxes-count">
-        <IconButton icon="minus" label={boxes.less(label.seeds)} disabled={count() <= 2}
-          onClick={() => setCount(n => n - 1)} />
-        <span>{label.seeds}　{count()}</span>
-        <IconButton icon="plus" label={boxes.more(label.seeds)} disabled={count() >= 8}
-          onClick={() => setCount(n => n + 1)} />
+  return <div class="boxes-setup paper-setup">
+    <Opponent value={level()} change={setLevel}>
+      <div class="paper-guide">
+        <Icon name={slot} />
+        <strong>{label[slot]}</strong>
+        <p>{slot === "soccer" ? label.soccerRules : label.sproutsRules}</p>
       </div>
-    </Show>
-    <Show when={!live()} fallback={
-      <p>{!table() ? online.invite : table()?.guest && !g.sync.seat(table()) ? online.full : online.occupied}</p>
-    }>
-      <Segmented label={boxes.level} value={level()} onChange={setLevel}
-        options={(["easy", "normal", "expert"] as const).map(value => ({ value, label: boxes[value] }))} />
-    </Show>
-    <button type="button" class="loom-main" disabled={disabled()} onClick={start}>
-      {live() ? online.create : !initial.winner && initial.moves.length ? boxes.restart : boxes.play}
+      <Show when={slot === "sprouts"}>
+        <div class="boxes-count">
+          <IconButton icon="minus" label={boxes.less(label.seeds)} disabled={count() <= 2}
+            onClick={() => setCount(n => n - 1)} />
+          <span>{label.seeds}　{count()}</span>
+          <IconButton icon="plus" label={boxes.more(label.seeds)} disabled={count() >= 8}
+            onClick={() => setCount(n => n + 1)} />
+        </div>
+      </Show>
+    </Opponent>
+    <button type="button" class="loom-main" onClick={start}>
+      {!initial.winner && initial.moves.length ? boxes.restart : boxes.play}
     </button>
   </div>;
 }
 
 export function PaperGame(props: Props) {
   const { slot, sync, sheet } = props;
-  const room = createMemo(() => sync.paperTable(slot), { equals: (a, b) => a?.revision === b?.revision });
-  const seat = () => sync.seat(room() ?? null);
-  const closed = () => props.live && !seat();
-  const b = createMemo(() => {
-    const live = props.live && room();
-    return live ? replayPaper(slot, live.seeds, live.moves) : sheet.game();
-  });
+  const b = sheet.game;
   const [status, say] = createSignal("");
   const [draft, setDraft] = createSignal<number[]>();
   const [tip, setTip] = createSignal<number[]>();
   const [thinking, think] = createSignal(false);
   const [hidden, hide] = createSignal(document.hidden);
-  const connected = () => sync.online(slot);
-  const cpu = () => !props.live && !b().winner && b().turn === 2;
-  const blocked = () => !!b().winner || props.away || props.setup || (props.live
-    ? !connected() || !room()?.guest || sync.busy() || b().turn !== seat()
-    : cpu() || sheet.conflict());
-  const name = (side: number) => props.live ? side === seat() ? online.you : online.other : boxes.soloPlayers[side - 1];
+  const local = () => b().level === "local";
+  const cpu = () => !local() && !b().winner && b().turn === 2;
+  const blocked = () => !!b().winner || props.away || props.setup || cpu() || sheet.conflict();
+  const name = (side: number) => (local() ? boxes.players : boxes.soloPlayers)[side - 1];
+  const canUndo = () => local() ? !!b().moves.length : b().owners.includes(1);
   const both = [1, 2] as const;
   let worker: Worker | undefined;
   function stopAnalysis() {
@@ -136,8 +108,7 @@ export function PaperGame(props: Props) {
   };
   createEffect(b, clear);
   createEffect(() => props.pending, pending => { if (pending) stopAnalysis(); });
-  let mounted = true;
-  onCleanup(() => { mounted = false; worker?.terminate(); });
+  onCleanup(() => worker?.terminate());
   onSettled(() => {
     const visibility = () => hide(document.hidden);
     document.addEventListener("visibilitychange", visibility);
@@ -150,11 +121,7 @@ export function PaperGame(props: Props) {
     props.drawing(path ? redraw : undefined);
   }
   function play(path: number[]) {
-    if (blocked()) return;
-    const now = room();
-    if (props.live) {
-      if (now) void sync.act({ kind: "draw", revision: now.revision, path });
-    } else sheet.move(b(), path);
+    if (!blocked()) sheet.move(b(), path);
   }
   function analyze(board: Paper, level: Level, reply: boolean) {
     worker?.terminate();
@@ -162,7 +129,7 @@ export function PaperGame(props: Props) {
     think(true);
     function receive(move?: number[]) {
       stopAnalysis();
-      if (!move || b() !== board || props.live || props.away || props.setup) return;
+      if (!move || b() !== board || props.away || props.setup) return;
       if (reply) {
         if (!hidden() && !asking() && !zoomed() && !sync.waitForBoard(slot) && !sheet.conflict()) {
           sheet.move(board, move);
@@ -179,33 +146,20 @@ export function PaperGame(props: Props) {
   }
   createEffect(() => cpu() && !props.away && !props.setup && !hidden() && !asking() && !zoomed() && !sheet.conflict() &&
     !sync.waitForBoard(slot) && b(), from => {
-    if (!from) return;
-    const timer = window.setTimeout(() => analyze(from, from.level, true),
+    if (!from || from.level === "local") return;
+    const level = from.level;
+    const timer = window.setTimeout(() => analyze(from, level, true),
       from.slot === "soccer" && from.chain ? 270 : 510);
     return () => clearTimeout(timer);
   });
-  async function leave() {
-    const now = room();
-    if (!now || now.guest && !b().winner && !await confirm(online.closing, online.leave)) return;
-    if (!mounted || props.away || now !== room()) return;
-    props.focus();
-    void sync.act({ kind: "leave", revision: now.revision }, () => { if (mounted && !props.away) props.back(); });
-  }
   function title() {
     const board = b();
     if (board.winner) return boxes.winner(name(board.winner));
-    if (props.live) {
-      if (!connected()) return online.connecting;
-      if (!room()?.guest) return online.waiting;
-      if (sync.busy()) return online.playing;
-      if (blocked()) return online.waitingMove;
-    }
     if (cpu()) return boxes.wait;
     return boxes.turn(name(board.turn));
   }
   function detail() {
     const board = b();
-    if (props.live && !room()?.guest) return online.invite;
     if (board.winner) {
       if (board.slot === "sprouts") return label.sealed;
       if (!goal(board.ball)) return label.stuck;
@@ -216,35 +170,29 @@ export function PaperGame(props: Props) {
     if (tip()) return board.slot === "soccer" ? label.aim : label.tip;
     if (thinking() && !cpu()) return label.thinking;
     if (board.slot === "sprouts") return blocked() ? label.steps(board.moves.length + 1) : label.draw;
-    return board.chain ? label.bounce(board.chain) : (props.live && seat() === 2 ? label.down : label.up) +
+    return board.chain ? label.bounce(board.chain) : (board.turn === 2 ? label.down : label.up) +
       (blocked() ? "" : " · " + label.shot);
   }
   const garden = () => { const v = b(); return v.slot === "sprouts" && v; };
   const pitch = () => { const v = b(); return v.slot === "soccer" && v; };
   const focusBoard = () => field.querySelector("svg")?.focus({ preventScroll: true });
-  const submitting = () => props.live && !!connected() && sync.busy();
   function redraw() {
-    if (submitting()) return;
     preview();
     say("");
     focusBoard();
   }
   let field!: HTMLDivElement;
   return <>
-    <Show when={!props.live}>
-      <TableInvite slot={slot} sync={sync} away={props.away || props.setup} focus={props.focus} enter={props.enter} />
-    </Show>
     <Show when={props.setup}><Setup game={props} /></Show>
-    <Show when={!props.away && !props.setup && (closed() || !props.live && sheet.conflict())}>
+    <Show when={!props.away && !props.setup && sheet.conflict()}>
       <div class="boxes-setup">
-        <p role="alert">{closed() ? online.closed : boxes.conflict}</p>
-        <button class="loom-main" type="button" onClick={() => {
-          if (closed()) props.back();
-          else { sheet.reload(); props.focus(); }
-        }}>{closed() ? boxes.back : boxes.reload}</button>
+        <p role="alert">{boxes.conflict}</p>
+        <button class="loom-main" type="button" onClick={() => { sheet.reload(); props.focus(); }}>
+          {boxes.reload}
+        </button>
       </div>
     </Show>
-    <Show when={!closed() && (props.live || !sheet.conflict())}>
+    <Show when={!sheet.conflict()}>
       <div class="boxes-play paper-play" hidden={props.away || props.setup}>
         <div class="boxes-top">
           <div class="boxes-score">
@@ -272,33 +220,27 @@ export function PaperGame(props: Props) {
         </div>
         <footer class="boxes-actions">
           <Show when={props.pending} fallback={<>
-            <Show when={!props.live} fallback={
-              <button type="button" disabled={!connected() || sync.busy()} onClick={leave}>
-                {room()?.guest ? online.leave : online.cancel}
-              </button>
+            <button type="button" disabled={!canUndo()} onClick={() => { focusBoard(); sheet.undo(); }}>
+              <Icon name="undo" />{boxes.undo}
+            </button>
+            <Show when={!b().winner} fallback={
+              <button type="button" class="loom-main" onClick={() => {
+                focusBoard();
+                sheet.change(createPaper(slot, b().seeds, b().level, b().first === 1 ? 2 : 1));
+              }}>{boxes.swap}</button>
             }>
-              <button type="button" disabled={!b().owners.includes(1)} onClick={() => { focusBoard(); sheet.undo(); }}>
-                <Icon name="undo" />{boxes.undo}
+              <button type="button" disabled={cpu() || thinking()} aria-pressed={tip() ? "true" : "false"}
+                onClick={() => { focusBoard(); if (tip()) setTip(undefined); else analyze(b(), "expert", false); }}>
+                <Icon name="hint" />{boxes.hint}
               </button>
-              <Show when={!b().winner} fallback={
-                <button type="button" class="loom-main" onClick={() => {
-                  focusBoard();
-                  sheet.change(createPaper(slot, b().seeds, b().level, b().first === 1 ? 2 : 1));
-                }}>{boxes.swap}</button>
-              }>
-                <button type="button" disabled={cpu() || thinking()} aria-pressed={tip() ? "true" : "false"}
-                  onClick={() => { focusBoard(); if (tip()) setTip(undefined); else analyze(b(), "expert", false); }}>
-                  <Icon name="hint" />{boxes.hint}
-                </button>
-              </Show>
-              <button type="button" onClick={props.configure}><Icon name="plus" />{boxes.setup}</button>
             </Show>
+            <button type="button" onClick={props.configure}><Icon name="plus" />{boxes.setup}</button>
             <Show when={b().winner && garden()}>{v =>
               <IconButton icon="download" label={t.weaving.save} disabled={savingFile()}
                 onClick={() => artwork(v())} />}
             </Show>
           </>}>
-            <button type="button" disabled={submitting()} onClick={redraw}><Icon name="undo" />{label.redraw}</button>
+            <button type="button" onClick={redraw}><Icon name="undo" />{label.redraw}</button>
             <Show when={draft()}>{line =>
               <button type="button" disabled={blocked()} class="loom-main" onClick={() => {
                 focusBoard();

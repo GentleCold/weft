@@ -104,10 +104,11 @@ can still read the last checkpoint signed before removal. They encrypt
 it for the current group on the next sync. Revocation cannot recall
 downloaded copies. Game saves stay out of machine backups.
 
-For live Dots and Boxes, Paper Soccer and Sprouts, the Hub can read
-seats, rules and moves, including drawn paths, to enforce turns.
-It seals each table at rest. Only paired
-clients can see the table. Machines have no game access.
+Both players take turns on one device. The moves, including drawn paths,
+travel in the encrypted checkpoint. Earlier clients can still request
+a separate live table under protocol 11. The Hub sees those tables'
+seats, rules and moves to validate turns and seals them at rest. Only
+paired clients can see a table. Machines have no game access.
 
 ## Shared inbox
 

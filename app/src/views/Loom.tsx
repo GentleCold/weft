@@ -8,7 +8,6 @@ import { bondGlyphs, loomGlyphs } from "../lib/icons";
 import {
   bonds, empowered, HZ, linked, pairs, rank, rare, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
 } from "../lib/loom";
-import { isPaper } from "../lib/paper";
 import type { GameSlot } from "../proto";
 import { detail as topLayer, dialogTrail } from "../state/back";
 import { chooseGame, createBoxes, createSheet } from "../state/boxes";
@@ -17,7 +16,7 @@ import { sessionOf, threadNotice } from "../state/hub";
 import { createLoom } from "../state/loom";
 import { asking, beforeGameClose, confirm, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
-import { Boxes, TableInvite } from "./Boxes";
+import { Boxes } from "./Boxes";
 import { PaperGame } from "./Paper";
 import { Select } from "./pick";
 import { painter, sprite } from "./glow";
@@ -219,7 +218,6 @@ function GameWindow(props: {
   sync: ReturnType<typeof createGameSync>; onClose: () => void; restored: () => void; full: boolean; toggle: () => void;
 }) {
   const sync = props.sync;
-  const [atTable, setTable] = createSignal(false);
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
   const { slot, switchTo, selectionFailed } = chooseGame();
@@ -231,11 +229,9 @@ function GameWindow(props: {
   };
   const boardKeys = ["boxes", "soccer", "sprouts"] as const;
   const [drawing, setDrawing] = createSignal<() => void>();
-  const [liveDrawing, setLiveDrawing] = createSignal<() => void>();
-  const unfinished = () => !!(drawing() || liveDrawing());
-  const activeLine = () => slot() === "sprouts" && !setup() && (atTable() ? liveDrawing() : drawing());
+  const unfinished = () => !!drawing();
+  const activeLine = () => slot() === "sprouts" && !setup() && drawing();
   const unsaved = () => unfinished() || boardKeys.some(k => boards[k].unsaved());
-  const visitedTable = createMemo<boolean>((visited = false) => !!sync.seat() && (visited || boxes() && atTable()));
   const visitedBoard = createMemo<boolean>((visited = false) => visited || boxes());
   const [setup, configure] = createSignal(false);
   const [album, setAlbum] = createSignal(false);
@@ -272,9 +268,7 @@ function GameWindow(props: {
     },
   ];
   const show = (art?: Artwork) => { view(art); focus(); };
-  const nested = () => book() || album() || !!viewed() || setup() || atTable();
-  const enter = () => { configure(false); setTable(true); focus(); };
-  const tableError = () => !rushMode() && sync.actionFailed();
+  const nested = () => book() || album() || !!viewed() || setup();
   const recovery = () => rushMode() && sync.recovery();
   const issue = () => sync.conflicts()[slot()];
   const resolve = async (keep: boolean) => {
@@ -435,8 +429,7 @@ function GameWindow(props: {
     } finally { closing = false; }
   }));
   function back() {
-    if (atTable()) setTable(false);
-    else if (setup()) configure(false);
+    if (setup()) configure(false);
     else if (viewed()) view(undefined);
     else if (album()) setAlbum(false);
     else if (book()) setBook(false);
@@ -444,15 +437,14 @@ function GameWindow(props: {
     else return props.onClose();
     focus();
   }
-  createEffect(() => [album(), viewed(), book(), setup(), props.full, atTable(), activeLine()] as const,
-    ([open, art, guide, settings, full, layer, cancel]) => {
+  createEffect(() => [album(), viewed(), book(), setup(), props.full, activeLine()] as const,
+    ([open, art, guide, settings, full, cancel]) => {
       const trail = [];
-      if (layer) trail.push(back);
       if (open) trail.push(() => { setAlbum(false); focus(); });
       if (art) trail.push(() => show());
       if (guide) trail.push(() => { setBook(false); focus(); });
       if (settings) trail.push(back);
-      // Escape and system Back undo full view where it was entered, including at a live table.
+      // Escape and system Back undo full view where it was entered.
       depth = trail.length;
       fullDepth = Math.min(fullDepth, depth);
       if (full) trail.splice(fullDepth, 0, () => { props.toggle(); focus(); });
@@ -462,7 +454,6 @@ function GameWindow(props: {
   });
   createEffect(() => {
     const key = slot();
-    if (atTable()) return isPaper(key) ? !sync.seat(sync.paperTable(key) ?? null) : !sync.seat();
     return !nested() && (key === "rush" ? game.conflict() : boards[key].conflict());
   }, replaced => {
     if (!replaced) return;
@@ -536,7 +527,7 @@ function GameWindow(props: {
   };
   return <section ref={root} tabindex={-1}
     class={{ loom: true, immersive: props.full }}
-    aria-label={atTable() ? t.gameSync.table : titles[slot()]}
+    aria-label={titles[slot()]}
     onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
     onPointerMove={move} onPointerUp={lift} onLostPointerCapture={release} onPointerCancel={release}>
     <header class="loom-head">
@@ -546,10 +537,9 @@ function GameWindow(props: {
           switchTo(key);
         }} />
       }>
-        <IconButton icon="back" label={setup() || atTable() ? t.boxes.back :
+        <IconButton icon="back" label={setup() ? t.boxes.back :
           viewed() && album() ? label.album : label.back} onClick={back} />
-        <h2>{atTable() ? t.gameSync.table :
-          viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
+        <h2>{viewed()?.title ?? (album() ? label.album : book() ? label.book : t.boxes.setup)}</h2>
       </Show>
       <span class="grow" />
       <Show when={!nested() && rushMode() && !game.conflict()}>
@@ -589,11 +579,11 @@ function GameWindow(props: {
     }}</For>
     <Show when={book()}><Guide build={run().build} realm={run().route.realm} /></Show>
     <Show when={!sync.online(slot())} fallback={
-      <Show when={tableError() || sync.saveFailed(slot())}>
+      <Show when={sync.saveFailed(slot())}>
         <small class="game-alert" role="alert">
-          {tableError() ? t.gameSync.unconfirmed : t.gameSync.failed}
+          {t.gameSync.failed}
           <button class="link" type="button" onClick={() => { focus(); sync.refresh(); }}>
-            {tableError() ? t.gameSync.refresh : t.gameSync.retry}
+            {t.gameSync.retry}
           </button>
         </small>
       </Show>
@@ -624,43 +614,27 @@ function GameWindow(props: {
         {issue()?.invalid ? t.gameSync.retry : t.gameSync.load}
       </button>
     </div>
-    <For each={["soccer", "sprouts"] as const}>{key =>
-      <For each={["solo", "live"] as const}>{mode => {
-        const live = mode === "live";
-        const active = () => slot() === key && live === atTable();
-        // A line belongs to one position. Keep each unfinished board mounted independently.
-        const pending = live ? liveDrawing : drawing, setPending = live ? setLiveDrawing : setDrawing;
-        return <Show when={active() || key === "sprouts" && !!pending()}>
-          <PaperGame slot={key} sheet={boards[key]} sync={sync} live={live} away={!active()}
-            setup={active() && setup()} enter={enter} back={back} configure={() => { configure(true); focus(); }}
-            focus={focus} pending={key === "sprouts" && !!pending()}
-            drawing={cancel => { if (key === "sprouts") setPending(() => cancel); }} />
-        </Show>;
-      }}</For>
-    }</For>
-    <Show when={boxes() && atTable() && !sync.seat()}>
-      <div class="boxes-setup">
-        <p role="status">{t.gameSync.closed}</p>
-        <button type="button" class="loom-main" onClick={back}>{t.boxes.back}</button>
-      </div>
-    </Show>
-    <Show when={visitedTable()}>
-      <Boxes live sync={sync} match={match} setup={false} away={!boxes() || !atTable()} enter={enter} focus={focus}
-        configure={() => { if (boxes() && atTable()) back(); }} />
-    </Show>
+    <For each={["soccer", "sprouts"] as const}>{key => {
+      const active = () => slot() === key;
+      const pending = () => key === "sprouts" && !!drawing();
+      return <Show when={active() || pending()}>
+        <PaperGame slot={key} sheet={boards[key]} sync={sync} away={!active()}
+          setup={active() && setup()} back={back} configure={() => { configure(true); focus(); }}
+          focus={focus} pending={pending()}
+          drawing={cancel => { if (key === "sprouts") setDrawing(() => cancel); }} />
+      </Show>;
+    }}</For>
     <Show when={visitedBoard()}>
-      <TableInvite sync={sync} focus={focus} enter={enter}
-        away={!boxes() || atTable() || setup() && !match.conflict()} />
       <Show when={!match.conflict()} fallback={
-        <div class="boxes-setup" hidden={!boxes() || atTable()}>
+        <div class="boxes-setup" hidden={!boxes()}>
           <p role="alert">{t.boxes.conflict}</p>
           <button type="button" class="loom-main" onClick={() => { match.reload(); configure(false); focus(); }}>
             {t.boxes.reload}
           </button>
         </div>
       }>
-        <Boxes sync={sync} enter={enter} focus={focus} match={match} setup={boxes() && setup()}
-          away={!boxes() || atTable()} configure={v => { configure(v); focus(); }} />
+        <Boxes sync={sync} focus={focus} match={match} setup={boxes() && setup()}
+          away={!boxes()} configure={v => { configure(v); focus(); }} />
       </Show>
     </Show>
     <Show when={game.conflict() && rushMode() && !nested()}>

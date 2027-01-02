@@ -254,18 +254,20 @@ copy and confirm **用本机进度修复** to replace that save on all devices.
 After pairing a new client, open games on one that already has access.
 No machine needs to be online.
 
-For a live match, open Dots and Boxes, Paper Soccer or Sprouts, choose
-**新一局 → 双人联机** and press **发起对局**. Open that game on another
-paired client and press **加入对局**. The host starts. Use **回到对局**
-to rejoin. Either seat can end the match. A day of inactivity frees the
-table. Your game against the computer stays intact. Update both clients
-and the Hub to sync and play the two new games together.
+For Dots and Boxes, Paper Soccer or Sprouts, choose **新一局 → 双人**
+and start the game. Pass the same screen between blue and orange,
+even offline. **悔棋** takes back one move. Each game has one current
+board. Starting a new game replaces the previous one. Update the clients
+to v0.2.0 or later to resume two-player games on another paired device.
+A separate invitation match from an earlier release stays on the old
+table until it expires.
 
 ### Paper Soccer
 
-Choose **折线**. Both players move one ball. Tap a highlighted neighbor
-or swipe from the ball. The first player attacks the top goal, the
-second the bottom. Use arrows, Q/E/Z/C for diagonals or the number pad.
+Choose **纸上足球**. Both players move one ball. Tap a highlighted neighbor
+or swipe from the ball. Blue attacks the top goal and orange the
+bottom, even after switching the starting player. Use arrows, Q/E/Z/C
+for diagonals or the number pad.
 A segment can be used only once in either direction. Crossing diagonals
 do not meet. Reaching a wall or a visited dot keeps the turn. You
 cannot travel along a wall. Score to win. An own goal or running out
@@ -273,7 +275,7 @@ of exits loses.
 
 ### Sprouts
 
-Choose **生枝**. Start with 2–8 dots. Drag a line between dots, or tap
+Choose **豆芽棋**. Start with 2–8 dots. Drag a line between dots, or tap
 both endpoints to suggest a route. Tap the same dot twice for a loop.
 Move the new dot along the preview and press **落子**. Use **重画** to
 discard it. On the board, cycle through dots with the arrow keys,
@@ -300,9 +302,9 @@ scores are a draw.
 
 Choose **新一局** to set 1–12 columns and rows independently. Against
 the computer, choose one of three difficulty levels. Pan large boards to
-reach the edges. **提示** suggests a move. **悔棋** takes back your last
-move and the computer's replies. **换先再战** swaps the starting player
-after a game.
+reach the edges. **提示** suggests a move. In solo games, **悔棋** takes
+back your last move and the computer's replies. **换先再战** swaps the
+starting player after a game.
 
 ### Weave Rush
 

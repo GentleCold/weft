@@ -1,17 +1,17 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 import {
-  board, limit, opponents, play, suggest, validCount, type Board, type Edge, type Rules,
+  limit, opponents, suggest, validCount, type Board, type Edge, type Rules,
 } from "../lib/boxes";
-import type { PaperSlot } from "../lib/paper";
 import type { createBoxes } from "../state/boxes";
 import type { createGameSync } from "../state/games";
-import { asking, confirm, zoomed } from "../state/ui";
+import { asking, zoomed } from "../state/ui";
 import { t } from "../strings";
 import { Icon, IconButton, Segmented } from "./ui";
 import "../styles/boxes.css";
 
-const label = t.boxes, online = t.gameSync;
+const label = t.boxes;
 const players = (local: boolean) => local ? label.players : label.soloPlayers;
 const pair = [1, 2] as const;
 
@@ -29,117 +29,61 @@ function Count(props: { label: string; value: string; change: (value: string) =>
   </div>;
 }
 
+export function Opponent(props: {
+  value: Rules["opponent"]; change: (value: Rules["opponent"]) => void; children: JSX.Element;
+}) {
+  const local = () => props.value === "local";
+  const [level, setLevel] = createSignal(untrack(() => props.value === "local" ? "normal" : props.value));
+  return <>
+    <Segmented label={label.mode} value={local() ? "local" : "solo"}
+      options={[{ value: "solo", label: label.solo }, { value: "local", label: label.local }]}
+      onChange={v => props.change(v === "local" ? "local" : level())} />
+    {props.children}
+    <Show when={!local()} fallback={<p>{label.together}</p>}>
+      <Segmented label={label.level} value={level()} onChange={v => { setLevel(v); props.change(v); }}
+        options={opponents.filter(v => v !== "local").map(value => ({ value, label: label[value] }))} />
+    </Show>
+  </>;
+}
+
 function Setup(props: {
-  initial: Board; replacing: boolean; sync: ReturnType<typeof createGameSync>;
-  start: (rules: Rules, keyboard: boolean) => void; enter: () => void; focus: () => void;
+  initial: Board; replacing: boolean; start: (rules: Rules, keyboard: boolean) => void; focus: () => void;
 }) {
   const { cols, rows, rules } = untrack(() => props.initial);
-  const [level, setLevel] = createSignal(rules.opponent === "local" ? "normal" : rules.opponent);
+  const [opponent, setOpponent] = createSignal(rules.opponent);
   const [width, setWidth] = createSignal(String(cols));
   const [height, setHeight] = createSignal(String(rows));
-  const [live, setLive] = createSignal(false);
-  const [creating, setCreating] = createSignal(false);
-  let active = true;
-  onCleanup(() => { active = false; });
-  const sync = props.sync;
   const x = () => Number(width()), y = () => Number(height());
   const valid = () => validCount(x()) && validCount(y());
   let submit!: HTMLButtonElement;
-  const unavailable = () => !valid() || live() && (sync.busy() || !sync.online() || !!sync.table());
-  createEffect(unavailable, disabled => {
+  createEffect(() => !valid(), disabled => {
     if (disabled && document.activeElement === submit) props.focus();
     submit.disabled = disabled;
   });
   function start(event: MouseEvent) {
-    if (unavailable()) return;
-    if (live()) {
-      props.focus();
-      setCreating(true);
-      void sync.act({ kind: "create", cols: x(), rows: y(), first: 1 }, () => {
-        if (active) props.enter();
-      }).finally(() => { if (active) setCreating(false); });
-    } else props.start({ size: x() === y() ? x() : [x(), y()], first: 1, opponent: level() }, !event.detail);
+    if (valid()) props.start({ size: x() === y() ? x() : [x(), y()], first: 1, opponent: opponent() }, !event.detail);
   }
-  return <div class="boxes-setup" inert={creating()}>
-    <Segmented label={label.mode} value={live() ? "live" : "solo"}
-      options={[{ value: "solo", label: label.solo }, { value: "live", label: online.live }]}
-      onChange={v => { setLive(v === "live"); if (v === "live") sync.refresh(); }} />
-    <div class="boxes-preview">
-      <Show when={valid()}><div class="boxes-sample" aria-hidden="true" style={{ "--x": x(), "--y": y() }} /></Show>
-    </div>
-    <div class="boxes-counts">
-      <Count label={label.cols} value={width()} change={setWidth} />
-      <Count label={label.rows} value={height()} change={setHeight} />
-    </div>
-    <Show when={!live()} fallback={
-      <p>{!sync.table() ? online.invite : sync.table()?.guest && !sync.seat() ? online.full : online.occupied}</p>
-    }>
-      <Segmented label={label.level} value={level()} onChange={setLevel}
-        options={opponents.filter(v => v !== "local").map(value => ({ value, label: label[value] }))} />
-    </Show>
+  return <div class="boxes-setup">
+    <Opponent value={opponent()} change={setOpponent}>
+      <div class="boxes-preview">
+        <Show when={valid()}><div class="boxes-sample" aria-hidden="true" style={{ "--x": x(), "--y": y() }} /></Show>
+      </div>
+      <div class="boxes-counts">
+        <Count label={label.cols} value={width()} change={setWidth} />
+        <Count label={label.rows} value={height()} change={setHeight} />
+      </div>
+    </Opponent>
     <button type="button" class="loom-main" onClick={start} ref={submit}>
-      {!valid() ? label.range(limit) : live() ? online.create : props.replacing ? label.restart : label.play}
+      {!valid() ? label.range(limit) : props.replacing ? label.restart : label.play}
     </button>
   </div>;
 }
 
-export function TableInvite(props: {
-  slot?: PaperSlot; sync: ReturnType<typeof createGameSync>; away: boolean; focus: () => void; enter: () => void;
-}) {
-  const sync = props.sync;
-  const table = () => props.slot ? sync.paperTable(props.slot) : sync.table();
-  const seat = () => sync.seat(table() ?? null);
-  // A seated player can revisit a cached line and discard it while offline.
-  const offlineBoard = () => props.slot === "sprouts" && !!seat() && !sync.online(props.slot);
-  let invitation!: HTMLButtonElement;
-  let enterOnReply = false;
-  createEffect(() => [props.away || !table() || !!table()?.guest && !seat(),
-    !offlineBoard() && (!sync.online(props.slot) || sync.busy())],
-    ([hidden, disabled]) => {
-      if (hidden) enterOnReply = false;
-      // A remote cancellation or another player's join can remove the focused action.
-      if ((hidden || disabled) && document.activeElement === invitation) props.focus();
-      invitation.hidden = hidden;
-      invitation.disabled = disabled;
-    });
-  onCleanup(() => { enterOnReply = false; });
-  function join() {
-    const current = table();
-    if (!current) return;
-    props.focus();
-    if (offlineBoard()) return props.enter();
-    enterOnReply = true;
-    const action = seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
-    void sync.act(action, next => {
-      const room = props.slot ? next.paper?.find(r => r.slot === props.slot) : next.table;
-      if (enterOnReply && !props.away && room && sync.seat(room)) props.enter();
-    });
-  }
-  return <button type="button" class="boxes-invite" hidden ref={invitation} onClick={join}>
-    <Icon name="network" />{seat() ? online.enter : online.join}
-    <Show when={!props.slot}><small aria-hidden="true">{sync.table()?.cols} × {sync.table()?.rows}</small></Show>
-  </button>;
-}
-
 export function Boxes(props: {
   match: ReturnType<typeof createBoxes>; setup: boolean; configure: (v: boolean) => void;
-  sync: ReturnType<typeof createGameSync>; live?: boolean; away?: boolean; enter: () => void; focus: () => void;
+  sync: ReturnType<typeof createGameSync>; away: boolean; focus: () => void;
 }) {
-  const match = props.match, sync = props.sync, live = props.live ? sync : undefined;
-  const table = () => live?.table();
-  const cols = createMemo(() => table()?.cols ?? 1), rows = createMemo(() => table()?.rows ?? 1);
-  const first = createMemo(() => table()?.first === 2 ? 2 : 1);
-  const empty = createMemo(() => live && board({
-    size: [cols(), rows()], first: first(), opponent: "local",
-  }));
-  const b = createMemo(() => live ? (table()?.moves ?? []).reduce(play, empty()!) : match.game());
-  const blocked = () => live && (!live.online() || !table()?.guest || live.busy() || live.seat() !== b().turn);
-  const leave = async () => {
-    const last = table();
-    if (!live || !last || last.guest && !done() && !await confirm(online.closing, online.leave)) return;
-    props.focus();
-    void live.act({ kind: "leave", revision: last.revision }, () => props.configure(false));
-  };
+  const match = props.match, sync = props.sync, b = match.game;
   let playArea!: HTMLDivElement;
   // WebKit resets scroll offsets when a board leaves the layout.
   createEffect(() => props.away || props.setup, away => {
@@ -150,7 +94,7 @@ export function Boxes(props: {
     area.hidden = true;
     return () => {
       area.hidden = false;
-      // Moves reuse the same grid, including an opponent's move while the table is hidden.
+      // Moves reuse the same grid, including changes synchronized while hidden.
       const next = untrack(b);
       if (cols === next.cols && rows === next.rows) {
         area.scrollTop = top;
@@ -163,7 +107,7 @@ export function Boxes(props: {
   });
   const rules = () => b().rules;
   const local = () => rules().opponent === "local";
-  const name = (p: number) => live ? live.seat() === p ? online.you : online.other : players(local())[p - 1];
+  const name = (p: number) => players(local())[p - 1];
   const scores = createMemo(() => pair.map(p => b().owners.filter(owner => owner === p).length));
   const left = () => b().owners.length - scores()[0] - scores()[1];
   const done = () => !left();
@@ -202,17 +146,10 @@ export function Boxes(props: {
   function status() {
     const [a, other] = scores();
     if (done()) return a === other ? label.draw : label.winner(name(a > other ? 1 : 2));
-    if (live) {
-      if (!live.online()) return online.connecting;
-      if (!table()?.guest) return online.waiting;
-      if (live.busy()) return online.playing;
-      if (blocked()) return online.waitingMove;
-    }
     if (cpu()) return label.wait;
     return label.turn(name(b().turn));
   }
   function advice() {
-    if (live && !table()?.guest) return online.invite;
     const hint = tip();
     if (hint) return label[hint.reason];
     if (!b().moves.length) return label.intro;
@@ -231,52 +168,35 @@ export function Boxes(props: {
           }</For>
         </div>
       </div>
-      <Grid board={b()} blocked={cpu() || done() || !!blocked()} hint={tip()?.id} name={name}
-        move={id => {
-          if (live) {
-            const now = table();
-            if (now && !blocked()) void live.act({ kind: "move", revision: now.revision, edge: id });
-          } else {
-            match.move(b(), id);
-          }
-        }} />
+      <Grid board={b()} blocked={cpu() || done()} hint={tip()?.id} name={name} move={id => match.move(b(), id)} />
       <div class="boxes-status" role="status" aria-atomic="true">
         <strong>{status()}</strong>
         <Show when={done()}><span class="boxes-final">{label.final(scores()[0], scores()[1])}</span></Show>
         <Show when={advice()}>{text => <small>{text()}</small>}</Show>
       </div>
-      <Show when={!live} fallback={
-        <footer class="boxes-actions">
-          <button type="button" disabled={!live?.online() || live.busy()} onClick={leave}>
-            {table()?.guest ? online.leave : online.cancel}
+      <footer class="boxes-actions">
+        <button type="button" disabled={!canUndo()} onClick={event => {
+          returnToGrid = !event.detail;
+          match.undo();
+        }}>
+          <Icon name="undo" />{label.undo}
+        </button>
+        <Show when={done()} fallback={
+          <button type="button" disabled={cpu()} aria-pressed={tip() ? "true" : "false"}
+            onClick={() => setTip(tip() ? undefined : suggest(b(), "expert"))}>
+            <Icon name="hint" />{label.hint}
           </button>
-        </footer>
-      }>
-        <footer class="boxes-actions">
-          <button type="button" disabled={!canUndo()} onClick={event => {
-            returnToGrid = !event.detail;
-            match.undo();
-          }}>
-            <Icon name="undo" />{label.undo}
+        }>
+          <button type="button" class="loom-main"
+            onClick={e => start({ ...rules(), first: rules().first === 1 ? 2 : 1 }, !e.detail)}>
+            {label.swap}
           </button>
-          <Show when={done()} fallback={
-            <button type="button" disabled={cpu()} aria-pressed={tip() ? "true" : "false"}
-              onClick={() => setTip(tip() ? undefined : suggest(b(), "expert"))}>
-              <Icon name="hint" />{label.hint}
-            </button>
-          }>
-            <button type="button" class="loom-main"
-              onClick={e => start({ ...rules(), first: rules().first === 1 ? 2 : 1 }, !e.detail)}>
-              {label.swap}
-            </button>
-          </Show>
-          <button type="button" onClick={() => props.configure(true)}><Icon name="plus" />{label.setup}</button>
-        </footer>
-      </Show>
+        </Show>
+        <button type="button" onClick={() => props.configure(true)}><Icon name="plus" />{label.setup}</button>
+      </footer>
     </div>
     <Show when={props.setup}>
-      <Setup initial={b()} replacing={!done() && canUndo()} start={start} sync={sync}
-        enter={props.enter} focus={props.focus} />
+      <Setup initial={b()} replacing={!done() && canUndo()} start={start} focus={props.focus} />
     </Show>
   </>;
 }

@@ -455,16 +455,19 @@ only if both changed. Retain the latest signed revision while there is
 an authorized recipient, even if its author leaves. Rewrap unchanged
 progress when membership changes.
 
-Keep one independent two-seat table per board game. Serialize moves
-in the Hub, check the seated key and observed revision, and reconstruct
-turns from legal moves. Drop inactive tables after a day on next access.
+Both computer and two-player games use the same encrypted checkpoint.
+Store `local` as the opponent for Dots and Boxes and the level for
+Paper Soccer and Sprouts. Reconstruct the active player by replaying
+legal moves from the saved starting side. Neither player is bound to
+a device. Do not merge a human move as a computer reply.
 
-Protocol 11 clients opt into `paper_games` only when advertised, by
-setting `paper` on game requests. Omit the new tables and slots from
-older replies. Soccer records each destination separately, including
-rebounds. Sprouts records the new dot's offset followed by the sampled
-path on a finite eight-neighbor mesh. Both peers and the Hub use the same
-bounded replay rules. Existing checkpoints and backups are unchanged.
+Protocol 11 clients opt into `paper_games` when advertised, by setting
+`paper` on game requests. Soccer records each destination separately,
+including rebounds. Sprouts records the new dot's offset followed by
+the sampled path on a finite eight-neighbor mesh. The client only lists,
+reads and writes checkpoints. The Hub still validates the separate
+table requests from earlier clients until their games expire. They
+are outside the checkpoint history.
 
 ### Shared inbox
 
@@ -634,8 +637,14 @@ Reject a misplaced block before delivery. The relay enforces the
 The native shell owns a reader and a bounded writer per socket. Its ordered
 Tauri channel delivers binary packets as array buffers and waits for
 receipts after two batches. On Android the outgoing IPC call uses base64
-locally. Waking an app reuses a pending connection. Reloading the WebView
-drops all connections, including any still opening.
+locally. While a mobile WebView is idle, the native writer can send up to
+ten WebSocket control pings at 30-second intervals. These frames end at
+the transport peer and never confirm Hub or daemon liveness. Waking
+reuses a pending connection and checks an open one with a single
+application ping. Give the peer four seconds of active time to respond,
+including when a delayed timer runs before the visibility event. New
+connections still require the usual signed or Noise handshake. Reloading
+the WebView drops all connections, including any still opening.
 
 A separate lane carries each stream's drafts, queue and attention. Bulk transfers start with four credits per
 connection and adapt up to sixteen using block size and measured delay.

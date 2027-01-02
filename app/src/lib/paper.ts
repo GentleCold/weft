@@ -4,14 +4,14 @@ import { area, connect, distance, garden, route, type Sprouts } from "./sprouts"
 
 export type PaperSlot = "soccer" | "sprouts";
 export type Level = "easy" | "normal" | "expert";
-type Config = { seeds: number; first: Player; level: Level };
+type Config = { seeds: number; first: Player; level: Level | "local" };
 export type Paper = (Soccer | Sprouts) & Config & { moves: number[][]; owners: Player[] };
 
 export const isPaper = (slot: unknown): slot is PaperSlot => slot === "soccer" || slot === "sprouts";
 
-export function createPaper(slot: PaperSlot, seeds = slot === "soccer" ? 0 : 3, level: Level = "normal",
+export function createPaper(slot: PaperSlot, seeds = slot === "soccer" ? 0 : 3, level: Paper["level"] = "normal",
   first: Player = 1): Paper {
-  if (!isPaper(slot) || slot === "soccer" && seeds !== 0 || !["easy", "normal", "expert"].includes(level) ||
+  if (!isPaper(slot) || slot === "soccer" && seeds !== 0 || !["easy", "normal", "expert", "local"].includes(level) ||
       first !== 1 && first !== 2) throw new Error("Invalid rules");
   return {
     ...(slot === "soccer" ? pitch(first) : garden(seeds, first)),
@@ -28,7 +28,8 @@ export function playPaper(b: Paper, path: number[]): Paper | undefined {
   };
 }
 
-export function replayPaper(slot: PaperSlot, seeds: number, moves: number[][], level?: Level, first?: Player) {
+export function replayPaper(slot: PaperSlot, seeds: number, moves: number[][],
+  level?: Paper["level"], first?: Player) {
   let b = createPaper(slot, seeds, level, first);
   if (!Array.isArray(moves) || moves.length > (slot === "soccer" ? 400 : 3 * seeds - 1)) {
     throw new Error("Invalid history");
@@ -42,7 +43,7 @@ export function replayPaper(slot: PaperSlot, seeds: number, moves: number[][], l
 }
 
 export function undoPaper(b: Paper) {
-  const at = b.owners.lastIndexOf(1);
+  const at = b.level === "local" ? b.moves.length - 1 : b.owners.lastIndexOf(1);
   return at < 0 ? b : replayPaper(b.slot, b.seeds, b.moves.slice(0, at), b.level, b.first);
 }
 
@@ -113,7 +114,7 @@ export function comparePaper(local: Paper, remote: Paper) {
   if (b.slot !== longer.slot || b.seeds !== longer.seeds || b.first !== longer.first || b.level !== longer.level ||
       b.moves.some((move, i) => !same(move, longer.moves[i]))) return "conflict";
   for (const path of longer.moves.slice(b.moves.length)) {
-    if (b.turn !== 2) return "conflict";
+    if (b.level === "local" || b.turn !== 2) return "conflict";
     const reply = hintPaper(b, b.level);
     if (!reply || !same(reply, path)) return "conflict";
     b = playPaper(b, path)!;
