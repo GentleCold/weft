@@ -224,15 +224,17 @@ export function createGameSync() {
       if (!canCheck()) return;
       let decision = plan === "write" ? "write" : plan !== "read" && local
         ? compareProgress(local, remote, mark, previous, head.accepted) : "read";
+      // A retrying computer-turn comparison must not reverse a player's choice.
+      if (decision === "conflict" && choice?.id === id && choice.local === local && !choice.invalid) {
+        decision = choice.keep ? "write" : "read";
+      }
       if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
       if (decision === "conflict" && paper) {
         decision = await compareBoards(paper, resumePaper(paper.slot, raw));
         if (!canCheck()) return;
       }
-      if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
-        return conflict({ id, local });
-      }
-      if (decision === "read" || decision === "conflict" && !choice?.keep) {
+      if (decision === "conflict") return conflict({ id, local });
+      if (decision === "read") {
         if (!active()) return;
         // A replay can take many frames. Recheck the head before replacing local data.
         const fresh = await request({ kind: "list" });

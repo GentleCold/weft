@@ -131,6 +131,14 @@ export function stroke(line: number[], split = -1, board?: Sprouts) {
   return path;
 }
 
+// Adjacent samples are legal dots. Keep the outer arcs within half the
+// nearest spacing, including while the player is sliding a new marker.
+export function dotScale(dots: number[], p: number) {
+  let nearest = 25;
+  for (const q of dots) if (p !== q) nearest = Math.min(nearest, distance(p, q));
+  return Math.sqrt(nearest) / 5;
+}
+
 type DrawProps = BoardProps<Sprouts> & {
   draft?: number[]; preview: (path?: number[]) => void; status: (message: string) => void;
   pending: boolean; drawing: (busy: boolean) => void; redraw: () => void;
@@ -311,6 +319,8 @@ export function Garden(props: DrawProps) {
   };
   const preview = () => props.draft ?? props.hint;
   const marker = () => preview()?.[preview()![0] + 1];
+  const dots = createMemo(() => marker() === undefined ? b().dots : [...b().dots, marker()!]);
+  const position = (p: number) => `translate(${xOf(p)} ${yOf(p)}) scale(${dotScale(dots(), p)})`;
   const moves = createMemo(() => b().moves.map((_, i) => i));
   return <svg ref={svg} class="paper-garden" viewBox="-4 -4 72 80" tabindex="0" role="application"
     aria-label={label.garden + " · " + label.lives(cursor() + 1, b().lives[b().dots[cursor()]])}
@@ -328,7 +338,7 @@ export function Garden(props: DrawProps) {
     <For each={b().dots}>{p => {
       const n = () => b().lives[p];
       return <g class="garden-dot" data-free={n()} data-selected={selected() === p || undefined}
-        data-cursor={!manual() && p === b().dots[cursor()] || undefined} transform={`translate(${xOf(p)} ${yOf(p)})`}>
+        data-cursor={!manual() && p === b().dots[cursor()] || undefined} transform={position(p)}>
         <circle r="2.8" class="garden-focus" />
         <circle r={n() ? "1.05" : ".68"} class="garden-core" />
         <circle r="1.93" class="garden-ring" pathLength="12" stroke-dasharray={
@@ -339,7 +349,7 @@ export function Garden(props: DrawProps) {
       <circle cx={xOf(ink().at(-1)!)} cy={yOf(ink().at(-1)!)} class="garden-new" r=".85" />
     </Show>
     <Show when={marker() !== undefined}>
-      <circle cx={xOf(marker()!)} cy={yOf(marker()!)} class="garden-new" r="1.5" />
+      <circle class="garden-new" r="1.5" transform={position(marker()!)} />
     </Show>
   </svg>;
 }

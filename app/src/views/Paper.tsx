@@ -9,7 +9,7 @@ import type { createGameSync } from "../state/games";
 import { asking, confirm, zoomed } from "../state/ui";
 import { t } from "../strings";
 import { TableInvite } from "./Boxes";
-import { Garden, Pitch, stroke } from "./PaperBoard";
+import { dotScale, Garden, Pitch, stroke } from "./PaperBoard";
 import { Icon, IconButton, Segmented } from "./ui";
 import "../styles/paper.css";
 
@@ -38,7 +38,8 @@ function artwork(board: Paper & Sprouts) {
     });
     for (const point of board.dots) {
       ctx.beginPath();
-      ctx.arc(xOf(point), yOf(point), board.lives[point] ? 1 : .65, 0, Math.PI * 2);
+      const radius = (board.lives[point] ? 1 : .65) * dotScale(board.dots, point);
+      ctx.arc(xOf(point), yOf(point), radius, 0, Math.PI * 2);
       ctx.fillStyle = "#272735";
       ctx.fill();
     }
