@@ -612,15 +612,19 @@ function GameWindow(props: {
         {issue()?.invalid ? t.gameSync.retry : t.gameSync.load}
       </button>
     </div>
-    <For each={["soccer", "sprouts"] as const}>{key => {
-      const active = () => slot() === key;
-      // Keep an unfinished line and its marker mounted across game changes.
-      return <Show when={active() || key === "sprouts" && drawing()}>
-        <PaperGame slot={key} sheet={boards[key]} sync={sync} live={active() && atTable()} away={!active()}
-          setup={active() && setup()} enter={enter} back={back} configure={() => { configure(true); focus(); }}
-          focus={focus} drawing={busy => { if (key === "sprouts") setDrawing(busy); }} />
-      </Show>;
-    }}</For>
+    <For each={["soccer", "sprouts"] as const}>{key =>
+      <For each={["solo", "live"] as const}>{mode => {
+        const live = mode === "live";
+        const active = () => slot() === key && live === atTable();
+        // A line belongs to one position. Keep each unfinished board mounted independently.
+        const [pending, setPending] = live ? createSignal(false) : [drawing, setDrawing] as const;
+        return <Show when={active() || key === "sprouts" && pending()}>
+          <PaperGame slot={key} sheet={boards[key]} sync={sync} live={live} away={!active()}
+            setup={active() && setup()} enter={enter} back={back} configure={() => { configure(true); focus(); }}
+            focus={focus} drawing={busy => { if (key === "sprouts") setPending(busy); }} />
+        </Show>;
+      }}</For>
+    }</For>
     <Show when={boxes() && atTable() && !sync.seat()}>
       <div class="boxes-setup">
         <p role="status">{t.gameSync.closed}</p>

@@ -42,24 +42,24 @@
 .pitch-wave { stroke: var(--side); stroke-width: .04; }
 .pitch-tip { stroke: var(--green-t); stroke-width: .105; }
 .pitch-trail { stroke: var(--side); stroke-width: .086; opacity: .78; }
-.pitch-trail[data-last="true"] { stroke-width: .127; opacity: 1; }
+.pitch-trail[data-last] { stroke-width: .127; opacity: 1; }
 .garden-line { stroke: var(--side); stroke-width: .56; }
 .garden-line.pending { stroke: var(--green-t); stroke-dasharray: 1.1 .95; }
-.garden-line[data-invalid="true"] { stroke: var(--red-t); stroke-dasharray: .4 .7; }
+.garden-line[data-invalid] { stroke: var(--red-t); stroke-dasharray: .4 .7; }
 .garden-dot { color: var(--ink); }
 .garden-dot[data-free="0"] { color: var(--muted); }
 .garden-dot[data-free="0"] .garden-ring { display: none; }
-.garden-dot[data-selected="true"] { color: var(--green-t); }
+.garden-dot[data-selected] { color: var(--green-t); }
 .garden-ring { stroke: currentColor; stroke-width: .42; }
 .garden-core { stroke: var(--paper); stroke-width: .26; fill: currentColor; }
 .garden-focus { fill: none; }
-.paper-garden:focus-visible [data-cursor="true"] .garden-focus,
-.garden-dot[data-selected="true"] .garden-focus { stroke: var(--green-t); stroke-width: .35; }
+.paper-garden:focus-visible [data-cursor] .garden-focus,
+.garden-dot[data-selected] .garden-focus { stroke: var(--green-t); stroke-width: .35; }
 .garden-new { stroke: var(--paper); stroke-width: .4; fill: var(--green-t); }
 @media (prefers-reduced-motion: no-preference) {
   .pitch-ball { transition: transform .16s cubic-bezier(.15,.72,.33,1); }
   .pitch-wave { animation: rebound .42s ease-out both; transform-origin: center; transform-box: fill-box; }
-  .pitch-trail[data-last="true"], .garden-line[data-last="true"] {
+  .pitch-trail[data-last], .garden-line[data-last] {
     stroke-dasharray: 1;
     animation: trace-line .23s ease-out;
   }

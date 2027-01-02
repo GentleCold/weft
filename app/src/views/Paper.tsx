@@ -141,7 +141,7 @@ export function PaperGame(props: Props) {
   function preview(path?: number[]) {
     setDraft(path);
     setTip(undefined);
-    props.drawing(!!path && !props.live);
+    props.drawing(!!path);
   }
   function play(path: number[]) {
     if (blocked()) return;
@@ -218,7 +218,9 @@ export function PaperGame(props: Props) {
   const focusBoard = () => field.querySelector("svg")?.focus({ preventScroll: true });
   let field!: HTMLDivElement;
   return <>
-    <TableInvite slot={slot} sync={sync} away={props.away || props.live || props.setup} focus={props.focus} enter={props.enter} />
+    <Show when={!props.live}>
+      <TableInvite slot={slot} sync={sync} away={props.away || props.setup} focus={props.focus} enter={props.enter} />
+    </Show>
     <Show when={props.setup}><Setup game={props} /></Show>
     <Show when={!props.away && !props.setup && (closed() || !props.live && sheet.conflict())}>
       <div class="boxes-setup">
@@ -248,7 +250,7 @@ export function PaperGame(props: Props) {
             <Garden board={v()} blocked={blocked()} play={play} hint={tip()} status={text => {
               say(text);
               setTip(undefined);
-            }} draft={draft()} preview={preview} drawing={busy => props.drawing(busy && !props.live)} />}
+            }} draft={draft()} preview={preview} drawing={props.drawing} />}
           </Show>
         </div>
         <div class="boxes-status" role="status" aria-atomic="true">

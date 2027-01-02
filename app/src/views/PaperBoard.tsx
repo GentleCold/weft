@@ -17,6 +17,9 @@ function point(svg: SVGSVGElement, e: PointerEvent) {
 
 const steps = ["ArrowUp", "e", "ArrowRight", "c", "ArrowDown", "z", "ArrowLeft", "q"];
 const keys = ["8", "9", "6", "3", "2", "1", "4", "7"];
+const direction = (e: KeyboardEvent) => Math.max(steps.indexOf(e.key.length === 1 ? e.key.toLowerCase() : e.key),
+  keys.indexOf(e.key));
+const offsets = [-width, 1 - width, 1, width + 1, width, width - 1, -1, -width - 1];
 const field = Array.from({ length: 99 }, (_, i) => i + 9);
 
 export function Pitch(props: BoardProps<Soccer>) {
@@ -52,8 +55,7 @@ export function Pitch(props: BoardProps<Soccer>) {
   };
   const keydown = (e: KeyboardEvent) => {
     if (!input(e)) return;
-    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    const i = Math.max(steps.indexOf(key), keys.indexOf(key));
+    const i = direction(e);
     if (i === -1) return;
     e.preventDefault();
     const at = ball() + directions[i];
@@ -138,6 +140,7 @@ export function Garden(props: DrawProps) {
   const [selected, select] = createSignal<number>();
   const [cursor, setCursor] = createSignal(0);
   const [ink, setInk] = createSignal<number[]>([]);
+  const [manual, setManual] = createSignal(false);
   const [invalid, mark] = createSignal(false);
   let svg!: SVGSVGElement;
   let drag: { id: number; start: number; line: number[]; board: Paper } | undefined;
@@ -157,6 +160,7 @@ export function Garden(props: DrawProps) {
   const reset = () => {
     drag = undefined;
     setInk([]);
+    setManual(false);
     mark(false);
     select(undefined);
     props.drawing(false);
@@ -167,13 +171,13 @@ export function Garden(props: DrawProps) {
     props.preview(path);
     props.status(path ? "" : label.blocked);
   }
-  function choose(at: number) {
+  function choose(at: number, keyboard = false) {
     const start = selected();
     if (!b().lives[at]) return props.status(label.full);
     if (start !== undefined) return show(route(b(), start, at));
     props.drawing(true);
     select(at);
-    props.status(label.end);
+    props.status(keyboard ? label.endKeys : label.end);
   }
   function place(offset: number) {
     const draft = props.draft;
@@ -196,6 +200,7 @@ export function Garden(props: DrawProps) {
     }
     const a = near(p);
     props.status("");
+    if (manual()) reset();
     if (a === undefined) { reset(); return; }
     svg.setPointerCapture(e.pointerId);
     props.drawing(true);
@@ -210,16 +215,9 @@ export function Garden(props: DrawProps) {
       else line.push(cell);
     }
   }
-  const move = (e: PointerEvent) => {
-    if (!svg.hasPointerCapture(e.pointerId)) return;
-    const p = sample(e);
-    if (props.draft) return slide(p);
-    if (drag?.id !== e.pointerId) return;
-    const line = drag.line;
-    follow(line, p);
-    const end = near(p);
+  function intersects(line: number[], end?: number) {
     const visited = new Set<number>(), crossed = new Set<number>();
-    mark(line.some((at, i) => {
+    return line.some((at, i) => {
       const square = i ? diagonal(line[i - 1], at) : -1;
       if (square >= 0) {
         if (b().diagonals[square] || crossed.has(square)) return true;
@@ -228,7 +226,16 @@ export function Garden(props: DrawProps) {
       const blocked = visited.has(at) || b().occupied[at];
       visited.add(at);
       return !!blocked && i > 0 && (i < line.length - 1 || at !== end);
-    }));
+    });
+  }
+  const move = (e: PointerEvent) => {
+    if (!svg.hasPointerCapture(e.pointerId)) return;
+    const p = sample(e);
+    if (props.draft) return slide(p);
+    if (drag?.id !== e.pointerId) return;
+    const line = drag.line;
+    follow(line, p);
+    mark(intersects(line, near(p)));
     setInk(line.slice());
   };
   const up = (e: PointerEvent) => {
@@ -245,10 +252,30 @@ export function Garden(props: DrawProps) {
     const path = markLine(b(), line);
     show(connect(b(), path) ? path : undefined);
   };
+  function steer(i: number) {
+    const line = ink(), from = line.at(-1)!;
+    if (i === -1) {
+      if (line.length > 1) setInk(line.slice(0, -1));
+    } else {
+      if (line.length > 1 && b().lives[from]) return;
+      const to = from + offsets[i], next = [...line, to];
+      if (to < 0 || to >= area || distance(from, to) > 2 || intersects(next, b().lives[to] ? to : undefined) ||
+          b().lives[to] && !connect(b(), markLine(b(), next))) return props.status(label.blocked);
+      setInk(next);
+      if (b().lives[to]) return props.status(label.finish);
+    }
+    props.status(label.steer);
+  }
   const keydown = (e: KeyboardEvent) => {
-    if (!input(e) || props.blocked) return;
+    if (!input(e) || props.blocked || drag) return;
     const step = ["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : 0;
-    if (step) {
+    if (manual() && (direction(e) >= 0 || e.key === "Backspace")) {
+      steer(direction(e));
+    } else if (e.key.toLowerCase() === "f" && selected() !== undefined && !manual()) {
+      setManual(true);
+      setInk([selected()!]);
+      props.status(label.steer);
+    } else if (step) {
       if (props.draft) place(props.draft[0] + step);
       else setCursor((cursor() + step + b().dots.length) % b().dots.length);
     } else if (e.key === "Escape" && (props.draft || selected() !== undefined)) {
@@ -256,8 +283,14 @@ export function Garden(props: DrawProps) {
       props.preview();
       props.status("");
     } else if (e.key === "Enter" || e.key === " ") {
-      if (props.draft) props.play(props.draft);
-      else choose(b().dots[cursor()]);
+      e.preventDefault();
+      if (e.repeat) return;
+      if (manual()) {
+        const path = markLine(b(), ink());
+        if (connect(b(), path)) show(path);
+        else props.status(label.unfinished);
+      } else if (props.draft) props.play(props.draft);
+      else choose(b().dots[cursor()], true);
     } else return;
     e.preventDefault();
   };
@@ -267,7 +300,7 @@ export function Garden(props: DrawProps) {
   return <svg ref={svg} class="paper-garden" viewBox="-4 -4 72 80" tabindex="0" role="application"
     aria-label={label.garden + " · " + label.lives(cursor() + 1, b().lives[b().dots[cursor()]])}
     onKeyDown={keydown} onPointerDown={down} onPointerMove={move} onPointerUp={up}
-    onLostPointerCapture={() => { if (drag) reset(); }} onPointerCancel={reset}>
+    onLostPointerCapture={() => { if (drag) reset(); }} onPointerCancel={() => { if (drag) reset(); }}>
     <For each={moves()}>{i => {
       const path = () => b().moves[i] ?? [];
       return <path class="garden-line" data-player={b().owners[i]} data-last={i === b().moves.length - 1}
@@ -280,13 +313,16 @@ export function Garden(props: DrawProps) {
     <For each={b().dots}>{p => {
       const n = () => b().lives[p];
       return <g class="garden-dot" data-free={n()} data-selected={selected() === p}
-        data-cursor={p === b().dots[cursor()]} transform={`translate(${xOf(p)} ${yOf(p)})`}>
+        data-cursor={!manual() && p === b().dots[cursor()]} transform={`translate(${xOf(p)} ${yOf(p)})`}>
         <circle r="2.8" class="garden-focus" />
         <circle r={n() ? "1.05" : ".68"} class="garden-core" />
         <circle r="1.93" class="garden-ring" pathLength="12" stroke-dasharray={
           n() === 3 ? "3 1" : n() === 2 ? "3 1 3 5" : "3 9"} transform="rotate(-135)" />
       </g>;
     }}</For>
+    <Show when={manual()}>
+      <circle cx={xOf(ink().at(-1)!)} cy={yOf(ink().at(-1)!)} class="garden-new" r=".85" />
+    </Show>
     <Show when={marker() !== undefined}>
       <circle cx={xOf(marker()!)} cy={yOf(marker()!)} class="garden-new" r="1.5" />
     </Show>

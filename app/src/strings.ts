@@ -41,6 +41,8 @@ export const t = {
     pitch: "方向键或数字键盘移动，Q、E、Z、C 斜走", garden: "方向键选点，回车连接，左右键调整新点",
     directions: ["上", "右上", "右", "右下", "下", "左下", "左", "左上"],
     draw: "拖动画线，或依次点两个点。点两次可自连", end: "选择终点，或再点起点画环",
+    endKeys: "回车选终点或画环，按 F 自由画线", steer: "方向键画线，Q E Z C 斜走，退格撤回",
+    finish: "回车预览，退格撤回", unfinished: "请画到可连接的点，或按 Esc 取消",
     preview: "沿线移动新点，确认后落子", blocked: "这条线不能通过，请换条路线", full: "这个点已经接满了",
     lives: (i: number, n: number) => "第 " + i + " 个点，还能连接 " + n + " 次",
     redraw: "重画", commit: "落子", steps: (n: number) => "第 " + n + " 步",

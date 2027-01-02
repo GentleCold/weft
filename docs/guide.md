@@ -278,7 +278,10 @@ both endpoints to suggest a route. Tap the same dot twice for a loop.
 Move the new dot along the preview and press **落子**. Use **重画** to
 discard it. On the board, cycle through dots with the arrow keys,
 press Enter to select each endpoint, move the marker with the arrow
-keys and press Enter to commit.
+keys and press Enter to commit. To draw a specific route, press F
+after selecting the first dot. Use arrows for straight steps, Q/E/Z/C
+for diagonals and Backspace to undo a step. Reach a dot and press
+Enter to preview. Escape cancels the line.
 
 Each arc around a dot indicates one available connection, up to three.
 A loop uses two. Each new dot has one left. Lines cannot cross, pass
