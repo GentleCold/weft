@@ -143,7 +143,7 @@ export function Garden(props: DrawProps) {
   const [manual, setManual] = createSignal(false);
   const [invalid, mark] = createSignal(false);
   let svg!: SVGSVGElement;
-  let drag: { id: number; start: number; line: number[]; board: Paper } | undefined;
+  let drag: { id: number; x: number; y: number; moved: boolean; line: number[]; board: Paper } | undefined;
   const sample = (e: PointerEvent) => {
     const { x, y } = point(svg, e);
     return Math.max(0, Math.min(width - 1, Math.round(x))) +
@@ -204,7 +204,7 @@ export function Garden(props: DrawProps) {
     if (a === undefined) { reset(); return; }
     svg.setPointerCapture(e.pointerId);
     props.drawing(true);
-    drag = { id: e.pointerId, start: a, line: [a], board: b() };
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, line: [a], board: b() };
   };
   function follow(line: number[], p: number) {
     if (line.length >= area + 1) return;
@@ -228,11 +228,14 @@ export function Garden(props: DrawProps) {
       return !!blocked && i > 0 && (i < line.length - 1 || at !== end);
     });
   }
+  const moved = (e: PointerEvent) => drag &&
+    Math.hypot(e.clientX - drag.x, e.clientY - drag.y) >= (e.pointerType === "touch" ? 7 : 3);
   const move = (e: PointerEvent) => {
     if (!svg.hasPointerCapture(e.pointerId)) return;
     const p = sample(e);
     if (props.draft) return slide(p);
     if (drag?.id !== e.pointerId) return;
+    if (moved(e)) drag.moved = true;
     const line = drag.line;
     follow(line, p);
     mark(intersects(line, near(p)));
@@ -240,14 +243,18 @@ export function Garden(props: DrawProps) {
   };
   const up = (e: PointerEvent) => {
     if (!drag || drag.id !== e.pointerId) return;
-    const { start, line, board } = drag;
+    const { line, board } = drag;
+    const small = !drag.moved && !moved(e);
     drag = undefined;
     setInk([]);
     mark(false);
     if (board !== b() || props.blocked) return reset();
-    const z = near(sample(e));
+    const start = line[0], p = sample(e), z = near(p);
+    // Never snap a small wobble into a triangle. A deliberately traced
+    // short loop must return to the actual dot, even on a narrow board.
+    const tap = small || z === start && line.length < 5;
+    if (tap && (p !== start || line.length < 3)) return choose(start);
     if (z === undefined) return show();
-    const tap = line.length < 5 && z === start;
     follow(line, z);
     const path = markLine(b(), line);
     if (connect(b(), path)) show(path);
