@@ -84,7 +84,7 @@ export function Pitch(props: BoardProps<Soccer>) {
       const z = () => b().moves[i]?.[0] ?? centre;
       return <g data-player={b().owners[i]}>
         <path d={`M${col(a())} ${row(a())}L${col(z())} ${row(z())}`} class="pitch-trail"
-          data-last={i === b().moves.length - 1} pathLength="1" />
+          data-last={i === b().moves.length - 1 || undefined} pathLength="1" />
       </g>;
     }}</For>
     <g data-player={b().winner ?? b().turn}>
@@ -133,7 +133,7 @@ export function stroke(line: number[], split = -1, board?: Sprouts) {
 
 type DrawProps = BoardProps<Sprouts> & {
   draft?: number[]; preview: (path?: number[]) => void; status: (message: string) => void;
-  drawing: (busy: boolean) => void;
+  pending: boolean; drawing: (busy: boolean) => void; redraw: () => void;
 };
 export function Garden(props: DrawProps) {
   const b = () => props.board;
@@ -157,15 +157,19 @@ export function Garden(props: DrawProps) {
     }
     return found;
   };
-  const reset = () => {
+  const clearLine = () => {
     drag = undefined;
     setInk([]);
     setManual(false);
     mark(false);
     select(undefined);
+  };
+  const reset = () => {
+    clearLine();
     props.drawing(false);
   };
-  createEffect(b, () => { reset(); setCursor(0); });
+  createEffect(b, () => { clearLine(); setCursor(0); });
+  createEffect(() => props.pending, active => { if (!active) clearLine(); });
   function show(path?: number[]) {
     reset();
     props.preview(path);
@@ -276,7 +280,13 @@ export function Garden(props: DrawProps) {
     props.status(label.steer);
   }
   const keydown = (e: KeyboardEvent) => {
-    if (!input(e) || props.blocked || drag) return;
+    if (!input(e)) return;
+    if (e.key === "Escape" && props.pending) {
+      e.preventDefault();
+      props.redraw();
+      return;
+    }
+    if (props.blocked || drag) return;
     const step = ["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : 0;
     if (manual() && (direction(e) >= 0 || e.key === "Backspace")) {
       steer(direction(e));
@@ -287,10 +297,6 @@ export function Garden(props: DrawProps) {
     } else if (step) {
       if (props.draft) place(props.draft[0] + step);
       else setCursor((cursor() + step + b().dots.length) % b().dots.length);
-    } else if (e.key === "Escape" && (props.draft || selected() !== undefined)) {
-      reset();
-      props.preview();
-      props.status("");
     } else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       if (e.repeat) return;
@@ -312,17 +318,17 @@ export function Garden(props: DrawProps) {
     onLostPointerCapture={() => { if (drag) reset(); }} onPointerCancel={() => { if (drag) reset(); }}>
     <For each={moves()}>{i => {
       const path = () => b().moves[i] ?? [];
-      return <path class="garden-line" data-player={b().owners[i]} data-last={i === b().moves.length - 1}
+      return <path class="garden-line" data-player={b().owners[i]} data-last={i === b().moves.length - 1 || undefined}
         pathLength="1" d={stroke(path().slice(1), path()[0], b())} />;
     }}</For>
-    <path class="garden-line" data-player={b().turn} data-invalid={invalid()} d={stroke(ink())} />
+    <path class="garden-line" data-player={b().turn} data-invalid={invalid() || undefined} d={stroke(ink())} />
     <Show when={preview()}>{line =>
       <path class="garden-line pending" data-player={b().turn} d={stroke(line().slice(1), line()[0], b())} />}
     </Show>
     <For each={b().dots}>{p => {
       const n = () => b().lives[p];
-      return <g class="garden-dot" data-free={n()} data-selected={selected() === p}
-        data-cursor={!manual() && p === b().dots[cursor()]} transform={`translate(${xOf(p)} ${yOf(p)})`}>
+      return <g class="garden-dot" data-free={n()} data-selected={selected() === p || undefined}
+        data-cursor={!manual() && p === b().dots[cursor()] || undefined} transform={`translate(${xOf(p)} ${yOf(p)})`}>
         <circle r="2.8" class="garden-focus" />
         <circle r={n() ? "1.05" : ".68"} class="garden-core" />
         <circle r="1.93" class="garden-ring" pathLength="12" stroke-dasharray={

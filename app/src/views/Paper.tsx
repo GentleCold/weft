@@ -17,7 +17,7 @@ const label = t.paper, boxes = t.boxes, online = t.gameSync;
 type Props = {
   slot: PaperSlot; sheet: ReturnType<typeof createSheet>; sync: ReturnType<typeof createGameSync>;
   live: boolean; away: boolean; setup: boolean; enter: () => void; back: () => void; configure: () => void;
-  focus: () => void; drawing: (busy: boolean) => void;
+  focus: () => void; pending: boolean; drawing: (busy: boolean) => void;
 };
 
 function artwork(board: Paper & Sprouts) {
@@ -218,6 +218,13 @@ export function PaperGame(props: Props) {
   const garden = () => { const v = b(); return v.slot === "sprouts" && v; };
   const pitch = () => { const v = b(); return v.slot === "soccer" && v; };
   const focusBoard = () => field.querySelector("svg")?.focus({ preventScroll: true });
+  const submitting = () => props.live && !!connected() && sync.busy();
+  function redraw() {
+    if (submitting()) return;
+    preview();
+    say("");
+    focusBoard();
+  }
   let field!: HTMLDivElement;
   return <>
     <Show when={!props.live}>
@@ -252,14 +259,14 @@ export function PaperGame(props: Props) {
             <Garden board={v()} blocked={blocked()} play={play} hint={tip()} status={text => {
               say(text);
               setTip(undefined);
-            }} draft={draft()} preview={preview} drawing={props.drawing} />}
+            }} draft={draft()} preview={preview} redraw={redraw} pending={props.pending} drawing={props.drawing} />}
           </Show>
         </div>
         <div class="boxes-status" role="status" aria-atomic="true">
           <strong>{title()}</strong><small>{detail()}</small>
         </div>
         <footer class="boxes-actions">
-          <Show when={draft()} fallback={<>
+          <Show when={props.pending} fallback={<>
             <Show when={!props.live} fallback={
               <button type="button" disabled={!connected() || sync.busy()} onClick={leave}>
                 {room()?.guest ? online.leave : online.cancel}
@@ -286,14 +293,13 @@ export function PaperGame(props: Props) {
                 onClick={() => artwork(v())} />}
             </Show>
           </>}>
-            <button type="button" disabled={props.live && sync.busy()} onClick={() => {
-              preview();
-              say("");
-              focusBoard();
-            }}><Icon name="undo" />{label.redraw}</button>
-            <button type="button" disabled={blocked()} class="loom-main" onClick={() => {
-              if (draft()) { focusBoard(); play(draft()!); }
-            }}>{label.commit}</button>
+            <button type="button" disabled={submitting()} onClick={redraw}><Icon name="undo" />{label.redraw}</button>
+            <Show when={draft()}>{line =>
+              <button type="button" disabled={blocked()} class="loom-main" onClick={() => {
+                focusBoard();
+                play(line());
+              }}>{label.commit}</button>
+            }</Show>
           </Show>
         </footer>
       </div>

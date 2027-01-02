@@ -89,10 +89,12 @@ export function TableInvite(props: {
   const sync = props.sync;
   const table = () => props.slot ? sync.paperTable(props.slot) : sync.table();
   const seat = () => sync.seat(table() ?? null);
+  // A seated player can revisit a cached line and discard it while offline.
+  const offlineBoard = () => props.slot === "sprouts" && !!seat() && !sync.online(props.slot);
   let invitation!: HTMLButtonElement;
   let enterOnReply = false;
   createEffect(() => [props.away || !table() || !!table()?.guest && !seat(),
-    !sync.online(props.slot) || sync.busy()],
+    !offlineBoard() && (!sync.online(props.slot) || sync.busy())],
     ([hidden, disabled]) => {
       if (hidden) enterOnReply = false;
       // A remote cancellation or another player's join can remove the focused action.
@@ -105,6 +107,7 @@ export function TableInvite(props: {
     const current = table();
     if (!current) return;
     props.focus();
+    if (offlineBoard()) return props.enter();
     enterOnReply = true;
     const action = seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
     void sync.act(action, next => {

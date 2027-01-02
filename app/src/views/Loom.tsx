@@ -630,7 +630,8 @@ function GameWindow(props: {
         return <Show when={active() || key === "sprouts" && pending()}>
           <PaperGame slot={key} sheet={boards[key]} sync={sync} live={live} away={!active()}
             setup={active() && setup()} enter={enter} back={back} configure={() => { configure(true); focus(); }}
-            focus={focus} drawing={busy => { if (key === "sprouts") setPending(busy); }} />
+            focus={focus} pending={key === "sprouts" && pending()}
+            drawing={busy => { if (key === "sprouts") setPending(busy); }} />
         </Show>;
       }}</For>
     }</For>
