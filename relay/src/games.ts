@@ -1,6 +1,8 @@
 import { board, play, validCount } from "../../app/src/lib/boxes";
+import { createPaper, isPaper, playPaper, replayPaper } from "../../app/src/lib/paper";
 import { GAME_BODY, gameScope, sharedProof } from "../../app/src/lib/sharedEnvelope";
-import type { ClientToHub, GameSave, GameTable, HubToClient, SharedMessage, SharingClient } from "../../app/src/proto";
+import type { ClientToHub, GameSave, GameTable, HubToClient, PaperTable, SharedMessage, SharingClient }
+  from "../../app/src/proto";
 import { verifySignature } from "./access";
 import { binary, sameClients } from "./inbox";
 import { random, type Vault } from "./vault";
@@ -8,24 +10,25 @@ import { random, type Vault } from "./vault";
 type Index = {
   saves: (GameSave & { recipients: string[]; receipts?: Record<string, string> })[];
   table: GameTable | null;
+  paper?: (PaperTable & { expires: number })[];
   expires: number;
 };
 
 const index = "games-index";
 const key = (save: GameSave) => "games-" + save.sender + "-" + save.slot;
 
-// One bounded table, independent of the two shared encrypted checkpoints.
+// One bounded table per board game, independent of encrypted checkpoints.
 // All actions run in the Hub's serialized control queue.
 export class Games {
   constructor(private vault: Vault, private hub: string) {}
 
   async handle(
-    { request_id, action }: Extract<ClientToHub, { type: "game" }>, signer: string, clients: SharingClient[],
+    { request_id, action, paper }: Extract<ClientToHub, { type: "game" }>, signer: string, clients: SharingClient[],
     changed: () => void,
   ): Promise<HubToClient> {
     const me = clients.find(c => c.signing_key === signer);
-    if (!me || !action) return { type: "config_saved", request_id, error: "changed" };
-    const state = await this.vault.read<Index>(index) ?? { saves: [], table: null, expires: 0 };
+    if (!me || !action || typeof action !== "object") return { type: "config_saved", request_id, error: "changed" };
+    const state: Index = await this.vault.read<Index>(index) ?? { saves: [], table: null, expires: 0 };
     const writes = new Map<string, unknown>();
     const active = (id: string) => clients.some(c => c.signing_key === id);
     // The last entry in commit order stays authoritative after its author
@@ -40,12 +43,19 @@ export class Games {
       writes.set(key(save), undefined);
       return false;
     });
-    if (state.table && (Date.now() >= state.expires || !active(state.table.host) ||
-        state.table.guest && !active(state.table.guest))) {
+    const expired = (table: GameTable | PaperTable, expires: number) =>
+      Date.now() >= expires || !active(table.host) || !!table.guest && !active(table.guest);
+    if (state.paper?.some(t => expired(t, t.expires))) {
+      state.paper = state.paper.filter(t => !expired(t, t.expires));
+      writes.set(index, state);
+    }
+    if (state.table && expired(state.table, state.expires)) {
       state.table = null;
       writes.set(index, state);
     }
-    const visible = () => state.saves.filter(s => heads.get(s.slot) === s && s.recipients.includes(me.public_key));
+    const supported = (s: GameSave) => !isPaper(s.slot) || paper === true;
+    const visible = () => state.saves.filter(s =>
+      supported(s) && heads.get(s.slot) === s && s.recipients.includes(me.public_key));
     const finish = async (ok: boolean, message: SharedMessage | null = null): Promise<HubToClient> => {
       if (writes.size) {
         writes.set(index, state);
@@ -55,9 +65,11 @@ export class Games {
       const saves = visible().map(({ slot, sender, id, previous, at, receipts }) => ({
         slot, sender, id, previous, at, accepted: receipts?.[signer],
       }));
-      const waiting = [...heads.values()].filter(s => !s.recipients.includes(me.public_key)).map(s => s.slot);
+      const waiting = [...heads.values()].filter(s =>
+        supported(s) && !s.recipients.includes(me.public_key)).map(s => s.slot);
       return {
         type: "game_state", request_id, clients, saves, waiting, table: state.table, message,
+        paper: paper === true ? state.paper?.map(({ expires: _, ...t }) => t) : undefined,
         error: ok ? null : "changed",
       };
     };
@@ -79,7 +91,9 @@ export class Games {
     }
     if (action.kind === "save") {
       const { slot, previous } = action;
-      if ((slot !== "boxes" && slot !== "rush") || !action.message) return finish(false);
+      if (!action.message || slot !== "boxes" && slot !== "rush" && !(paper === true && isPaper(slot))) {
+        return finish(false);
+      }
       const old = heads.get(slot);
       const { id, sender, ephemeral, keys, body, parts, signature } = action.message;
       const message = { id, sender, ephemeral, keys, body, parts, signature };
@@ -107,6 +121,36 @@ export class Games {
       return finish(true);
     }
 
+    const expires = Date.now() + 86400_000;
+    if (action.kind === "open_paper") {
+      const { slot, seeds } = action;
+      if (paper !== true || !isPaper(slot) || !Number.isInteger(seeds) || state.paper?.some(t => t.slot === slot)) {
+        return finish(false);
+      }
+      try { createPaper(slot, seeds); }
+      catch { return finish(false); }
+      (state.paper ??= []).push({ slot, seeds, revision: random(), host: signer, guest: null, moves: [], expires });
+      writes.set(index, state);
+      return finish(true);
+    }
+    const room = paper === true && "revision" in action && state.paper?.find(t => t.revision === action.revision);
+    if (room) {
+      if (action.kind === "join") {
+        if (room.guest || signer === room.host) return finish(false);
+        room.guest = signer;
+      } else if (action.kind === "leave") {
+        if (signer !== room.host && signer !== room.guest) return finish(false);
+        state.paper = state.paper!.filter(t => t !== room);
+      } else if (action.kind === "draw" && isPaper(room.slot) && room.guest) {
+        const b = replayPaper(room.slot, room.seeds, room.moves);
+        if (signer !== (b.turn === 1 ? room.host : room.guest) || !playPaper(b, action.path)) return finish(false);
+        room.moves.push(action.path);
+      } else return finish(false);
+      room.revision = random();
+      room.expires = expires;
+      writes.set(index, state);
+      return finish(true);
+    }
     const table = state.table;
     if (action.kind === "create") {
       const { cols, rows, first } = action;
@@ -130,7 +174,7 @@ export class Games {
       } else return finish(false);
       table.revision = random();
     }
-    state.expires = Date.now() + 86400_000;
+    state.expires = expires;
     writes.set(index, state);
     return finish(true);
   }

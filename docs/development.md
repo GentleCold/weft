@@ -455,9 +455,16 @@ only if both changed. Retain the latest signed revision while there is
 an authorized recipient, even if its author leaves. Rewrap unchanged
 progress when membership changes.
 
-Keep the two-seat table independent. Serialize moves in the Hub, check
-the seated key and observed revision, and reconstruct turns from the
-edges. Drop inactive tables after a day on the next access.
+Keep one independent two-seat table per board game. Serialize moves
+in the Hub, check the seated key and observed revision, and reconstruct
+turns from legal moves. Drop inactive tables after a day on next access.
+
+Protocol 11 clients opt into `paper_games` only when advertised, by
+setting `paper` on game requests. Omit the new tables and slots from
+older replies. Soccer records each destination separately, including
+rebounds. Sprouts records the new dot's offset followed by the sampled
+path on a finite eight-neighbor mesh. Both peers and the Hub use the same
+bounded replay rules. Existing checkpoints and backups are unchanged.
 
 ### Shared inbox
 

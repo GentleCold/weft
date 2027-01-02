@@ -275,7 +275,7 @@ export class Catalog {
 
   snapshot(): HubToClient {
     return { type: "snapshot",
-      features: ["agy_effort", "unread_marks", "global_pins", "worktree_discovery", "game_progress"],
+      features: ["agy_effort", "unread_marks", "global_pins", "worktree_discovery", "game_progress", "paper_games"],
       machines: [...this.machines.values()], presets: [...this.presets.values()],
       projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }

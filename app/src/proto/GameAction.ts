@@ -2,4 +2,4 @@
 import type { GameSlot } from "./GameSlot";
 import type { SharedMessage } from "./SharedMessage";
 
-export type GameAction = { "kind": "list" } | { "kind": "get", slot: GameSlot, sender: string, id: string, } | { "kind": "save", slot: GameSlot, previous: string | null, message: SharedMessage, } | { "kind": "create", cols: number, rows: number, first: number, } | { "kind": "join", revision: string, } | { "kind": "move", revision: string, edge: number, } | { "kind": "leave", revision: string, };
+export type GameAction = { "kind": "list" } | { "kind": "open_paper", slot: GameSlot, seeds: number, } | { "kind": "draw", revision: string, path: Array<number>, } | { "kind": "get", slot: GameSlot, sender: string, id: string, } | { "kind": "save", slot: GameSlot, previous: string | null, message: SharedMessage, } | { "kind": "create", cols: number, rows: number, first: number, } | { "kind": "join", revision: string, } | { "kind": "move", revision: string, edge: number, } | { "kind": "leave", revision: string, };

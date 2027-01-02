@@ -109,6 +109,8 @@ pub struct SharingClient {
 pub enum GameSlot {
     Boxes,
     Rush,
+    Soccer,
+    Sprouts,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -136,9 +138,27 @@ pub struct GameTable {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct PaperTable {
+    pub revision: String,
+    pub host: String,
+    pub guest: Option<String>,
+    pub slot: GameSlot,
+    pub seeds: u8,
+    pub moves: Vec<Vec<u16>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GameAction {
     List,
+    OpenPaper {
+        slot: GameSlot,
+        seeds: u8,
+    },
+    Draw {
+        revision: String,
+        path: Vec<u16>,
+    },
     Get {
         slot: GameSlot,
         sender: String,
@@ -175,6 +195,9 @@ pub enum ClientToHub {
     Game {
         request_id: String,
         action: GameAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        paper: Option<bool>,
     },
     ListShared {
         request_id: String,
@@ -421,6 +444,9 @@ pub enum HubToClient {
         #[ts(optional)]
         waiting: Option<Vec<GameSlot>>,
         table: Option<GameTable>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        paper: Option<Vec<PaperTable>>,
         message: Option<SharedMessage>,
         error: Option<String>,
     },

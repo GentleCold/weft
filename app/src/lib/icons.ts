@@ -32,6 +32,8 @@ export const ICONS = {
   agy: weave("M.8 16C4.6 14 4.8 3 10 3V6.8C7.7 6.8 7.5 15 3.6 17Z",
     "M10 3C15.2 3 15.4 14 19.2 16L16.4 17C12.5 15 12.3 6.8 10 6.8Z"),
   // The workbench
+  soccer: mark("M2 10 7 15 16 6M10 5H16V11" + dot(4, 6, 2.1), "M16 13V17H12V15H14V13Z"),
+  sprouts: mark("M4 15Q3 6 10 10T16 5M10 10Q10 5 6 4", dot(4, 15, 2) + dot(16, 5, 2) + dot(6, 4, 2) + dot(10, 10)),
   autoplay: mark("M16 5A8 8 0 1 0 17 14M12 5H17V1", "M8 6 14 10 8 14Z"),
   takeOver: mark("M7 11V4Q9 1 10 4V8L16 9Q18 10 17 14L15 18H8L2 11Q2 8 7 11Z"),
   pause: weave("M4 3H8V17H4Z", "M12 3H16V17H12Z"),

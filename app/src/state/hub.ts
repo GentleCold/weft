@@ -279,7 +279,9 @@ export function watchGames(active: boolean) {
   link?.send({ type: "watch_games", active });
 }
 export const gameRequest = (action: GameAction) =>
-  request(request_id => ({ type: "game", request_id, action }), "game_state");
+  request(request_id => ({
+    type: "game", request_id, action, paper: hub.features.includes("paper_games") || undefined,
+  }), "game_state");
 const [inboxRevision, updateInbox] = createSignal(0);
 export { inboxRevision, sharingHub };
 export const listShared = () => request(request_id => ({ type: "list_shared", request_id }), "shared_inbox");

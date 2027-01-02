@@ -39,8 +39,8 @@ function fixture(read) {
   let inbox = new Inbox(vault, hub), changes = 0;
   const run = (type, fields = {}, as = sender) =>
     inbox.handle({ type, request_id: "r1", ...fields }, as, clients, () => changes++);
-  const game = (action, as = sender) =>
-    new Games(vault, hub).handle({ type: "game", request_id: "g1", action }, as, clients, () => changes++);
+  const game = (action, as = sender, paper) =>
+    new Games(vault, hub).handle({ type: "game", request_id: "g1", action, paper }, as, clients, () => changes++);
   const save = (slot, previous = null, as = sender) => ({
     kind: "save", slot, previous, message: create(0, gameScope(hub, slot, previous), as),
   });
@@ -272,4 +272,72 @@ test("captures keep the turn, and expired or revoked seats free the table", asyn
   assert.equal((await game(create)).error, null);
   store.get("games-index").expires = Date.now() - 1;
   assert.equal((await game({ kind: "list" })).table, null);
+});
+
+test("paper checkpoints require opt-in and old clients retain the original pair of games", async () => {
+  const { game, save, sender, other, clients, later } = fixture();
+  const soccer = save("soccer");
+  assert.ok((await game(soccer)).error);
+  assert.ok((await game({ ...soccer, slot: "sprouts" }, sender, true)).error);
+  assert.equal((await game(soccer, sender, true)).error, null);
+  const id = soccer.message.id;
+  const get = { kind: "get", id, sender, slot: "soccer" };
+  assert.equal((await game(get, other)).message, null);
+  assert.deepEqual((await game(get, other, true)).message, soccer.message);
+  assert.equal((await game(save("sprouts"), sender, true)).saves.length, 2);
+  assert.deepEqual((await game(save("boxes"))).saves.map(s => s.slot), ["boxes"]);
+  assert.equal((await game(save("rush"))).saves.length, 2);
+  assert.equal((await game({ kind: "list" }, other, true)).saves.length, 4);
+  clients.push(later);
+  assert.deepEqual((await game({ kind: "list" }, later.signing_key)).waiting, ["boxes", "rush"]);
+  assert.ok((await game(save("soccer", id, later.signing_key), later.signing_key, true)).error);
+});
+
+test("Soccer and Sprouts have separate seats, legal paths, revisions and lifetimes", async () => {
+  const { game, clients, sender, other, later, store } = fixture();
+  const paper = (action, who) => game(action, who, true);
+  clients.push(later);
+  const create = { kind: "open_paper", slot: "soccer", seeds: 0 };
+  assert.ok((await game(create)).error);
+  for (const bad of [{ seeds: 1 }, { seeds: undefined }, { slot: "boxes" }, { slot: "sprouts", seeds: 9 }]) {
+    assert.ok((await paper({ ...create, ...bad })).error);
+  }
+  const { revision } = (await paper(create)).paper[0];
+  assert.ok((await paper(create)).error);
+  assert.ok((await game({ kind: "join", revision }, other)).error);
+  assert.equal((await game({ kind: "list" })).paper, undefined);
+  const sprout = (await paper({ ...create, slot: "sprouts", seeds: 2 })).paper[1];
+  assert.equal((await game({ kind: "create", cols: 3, rows: 3, first: 1 })).error, null);
+  assert.ok((await paper({ kind: "draw", revision, path: [49] })).error);
+  const current = (await paper({ kind: "join", revision }, other)).paper[0];
+  assert.ok((await paper({ kind: "draw", revision, path: [49] })).error);
+  const draw = { kind: "draw", revision: current.revision };
+  for (const path of [null, [], [49, 50], [60], ["49"], [-1]]) assert.ok((await paper({ ...draw, path })).error);
+  assert.ok((await paper({ ...draw, path: [49] }, other)).error);
+  let table = current;
+  for (const [actor, dest] of [[sender, 49], [other, 50], [sender, 58], [sender, 48]]) {
+    const move = { kind: "draw", revision: table.revision, path: [dest] };
+    assert.ok((await paper(move, later.signing_key)).error);
+    const reply = await paper(move, actor);
+    assert.equal(reply.error, null);
+    assert.ok((await paper(move, actor)).error);
+    table = reply.paper[0];
+  }
+  const joined = (await paper({ kind: "join", revision: sprout.revision }, other)).paper[1];
+  const line = { kind: "draw", revision: joined.revision };
+  const a = 36 * 65 + 18;
+  assert.ok((await paper({ ...line, path: [1, a, a + 1, a] })).error);
+  assert.ok((await paper({ ...line, path: [1, a, a + 66, a + 1, a + 65, a] })).error);
+  const path = [14, ...Array.from({ length: 29 }, (_, i) => a + i)];
+  const result = await paper({ ...line, path });
+  assert.equal(result.error, null);
+  assert.deepEqual(result.paper[1].moves, [path]);
+  assert.ok((await paper({ ...line, revision: result.paper[1].revision, path }, other)).error);
+  assert.ok((await paper({ kind: "leave", revision: table.revision }, later.signing_key)).error);
+  store.get("games-index").paper[0].expires = Date.now() - 1;
+  assert.deepEqual((await paper({ kind: "list" })).paper.map(r => r.slot), ["sprouts"]);
+  clients.splice(1, 1);
+  const last = await paper({ kind: "list" });
+  assert.deepEqual(last.paper, []);
+  assert(last.table);
 });

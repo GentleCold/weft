@@ -4,6 +4,7 @@ import type { GameSave } from "./GameSave";
 import type { GameSlot } from "./GameSlot";
 import type { GameTable } from "./GameTable";
 import type { Machine } from "./Machine";
+import type { PaperTable } from "./PaperTable";
 import type { Preset } from "./Preset";
 import type { Project } from "./Project";
 import type { Release } from "./Release";
@@ -16,7 +17,7 @@ export type HubToClient = { "type": "game_changed" } | { "type": "game_state", r
 /**
  * Slots awaiting re-encryption for a newly paired client.
  */
-waiting?: Array<GameSlot>, table: GameTable | null, message: SharedMessage | null, error: string | null, } | { "type": "shared_changed" } | { "type": "shared_inbox", request_id: string, clients: Array<SharingClient>, messages: Array<SharedMessage>, } | { "type": "shared_part", request_id: string, data: string | null, } | { "type": "suspended" } | { "type": "connected_clients", versions: Record<string, string>, } | { "type": "device_approvals", trusted: boolean, generation: number, revision: number, transfer_until: number | null, pending: Array<DeviceApproval>, } | { "type": "space_restored", request_id: string, error: string | null, } | { "type": "config_saved", request_id: string, error: string | null, } | { "type": "welcome", version: string,
+waiting?: Array<GameSlot>, table: GameTable | null, paper?: Array<PaperTable>, message: SharedMessage | null, error: string | null, } | { "type": "shared_changed" } | { "type": "shared_inbox", request_id: string, clients: Array<SharingClient>, messages: Array<SharedMessage>, } | { "type": "shared_part", request_id: string, data: string | null, } | { "type": "suspended" } | { "type": "connected_clients", versions: Record<string, string>, } | { "type": "device_approvals", trusted: boolean, generation: number, revision: number, transfer_until: number | null, pending: Array<DeviceApproval>, } | { "type": "space_restored", request_id: string, error: string | null, } | { "type": "config_saved", request_id: string, error: string | null, } | { "type": "welcome", version: string,
 /**
  * Stable across DNS changes, distinct after provisioning another Hub.
  */

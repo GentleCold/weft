@@ -64,6 +64,7 @@ export type * from "./NetChange";
 export type * from "./NextWake";
 export type * from "./NoticeLevel";
 export type * from "./OptionStyle";
+export type * from "./PaperTable";
 export type * from "./Passage";
 export type * from "./PatchSource";
 export type * from "./PeerMachine";
