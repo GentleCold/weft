@@ -51,6 +51,7 @@ export const t = {
   boxes: {
     conflict: "另一窗口已更新棋局。重新载入会放弃本窗口未保存的落子。",
     reload: "载入已保存的棋局", retry: "重试保存",
+    unreadable: (game: string) => game + "存档暂时无法读取。",
     cols: "列", rows: "行",
     range: (max: number) => "行和列均可设置为 1–" + max + " 的整数",
     less: (axis: string) => "减少" + axis + "数", more: (axis: string) => "增加" + axis + "数",

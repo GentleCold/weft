@@ -282,9 +282,10 @@ function GameWindow(props: {
     focus();
     sync.resolve(key, keep);
   };
+  const reloadable = (key: keyof typeof boards) => !boards[key].unsaved() && !boards[key].conflict() &&
+    (key !== slot() || !setup()) && (key !== "sprouts" || !drawing());
   const ready = (key: GameSlot) => key !== "rush"
-    ? !boards[key].unsaved() && !boards[key].failed() && !boards[key].conflict() &&
-      (key !== slot() || !setup()) && (key !== "sprouts" || !drawing())
+    ? reloadable(key) && !boards[key].failed()
     : !playing() && !game.replay() && !game.restoring() && !game.unsaved() && !game.failed() && !game.conflict() &&
       !album() && !viewed() && !book();
   let conflictBar!: HTMLDivElement, keepProgress!: HTMLButtonElement;
@@ -535,7 +536,7 @@ function GameWindow(props: {
           if (key === slot()) return;
           if (key !== "rush") {
             pause();
-            if (ready(key)) boards[key].reload();
+            if (reloadable(key)) boards[key].reload();
           }
           switchTo(key);
         }} />
@@ -571,7 +572,10 @@ function GameWindow(props: {
       const board = boards[key];
       return <Show when={board.failed() || board.conflict() && slot() !== key}>
         <small role="alert">
-          {label.failed(titles[key])}
+          {board.failed() === "read" ? t.boxes.unreadable(titles[key]) : label.failed(titles[key])}
+          <Show when={board.failed() === "read" && reloadable(key)}>
+            <button class="link" type="button" onClick={() => { focus(); board.reload(); }}>{t.boxes.reload}</button>
+          </Show>
           <Show when={board.failed() === "save" && !board.conflict()}>
             <button class="link" type="button" onClick={() => { board.retry(); focus(); }}>{t.boxes.retry}</button>
           </Show>

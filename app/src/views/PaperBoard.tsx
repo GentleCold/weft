@@ -247,10 +247,12 @@ export function Garden(props: DrawProps) {
     if (board !== b() || props.blocked) return reset();
     const z = near(sample(e));
     if (z === undefined) return show();
-    if (line.length < 5 && z === start) return choose(start);
+    const tap = line.length < 5 && z === start;
     follow(line, z);
     const path = markLine(b(), line);
-    show(connect(b(), path) ? path : undefined);
+    if (connect(b(), path)) show(path);
+    else if (tap) choose(start);
+    else show();
   };
   function steer(i: number) {
     const line = ink(), from = line.at(-1)!;

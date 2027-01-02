@@ -131,7 +131,8 @@ export function PaperGame(props: Props) {
     worker = undefined;
   };
   createEffect(b, clear);
-  onCleanup(() => worker?.terminate());
+  let mounted = true;
+  onCleanup(() => { mounted = false; worker?.terminate(); });
   onSettled(() => {
     const visibility = () => hide(document.hidden);
     document.addEventListener("visibilitychange", visibility);
@@ -182,8 +183,9 @@ export function PaperGame(props: Props) {
   async function leave() {
     const now = room();
     if (!now || now.guest && !b().winner && !await confirm(online.closing, online.leave)) return;
+    if (!mounted || props.away || now !== room()) return;
     props.focus();
-    void sync.act({ kind: "leave", revision: now.revision }, () => { if (props.live) props.back(); });
+    void sync.act({ kind: "leave", revision: now.revision }, () => { if (mounted && !props.away) props.back(); });
   }
   function title() {
     const board = b();
