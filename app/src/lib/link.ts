@@ -219,7 +219,10 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     backgroundProbe = hidden;
     const started = Date.now();
     probe = window.setTimeout(() => {
-      if (canDefer && Date.now() - started > WAKE_LIMIT * 2) {
+      if (hidden && document.visibilityState === "visible") {
+        // The timeout can run before visibilitychange delivers the wake.
+        check();
+      } else if (canDefer && Date.now() - started > WAKE_LIMIT * 2) {
         // Let queued IPC drain once even if the OS keeps throttling timers.
         probe = undefined;
         check(false);

@@ -400,6 +400,22 @@ test("a delayed background retry still gives a visible app its full response win
   assert(!socket.closed);
 });
 
+for (const deferred of [false, true]) {
+  test(`a background timeout before visibilitychange restarts the foreground check (deferred=${deferred})`, async t => {
+    const { socket, visibility, advance } = await sleepingLink(t);
+    advance(15_000);
+    if (deferred) advance(9000);
+    document.visibilityState = "visible";
+    advance(6000);
+    visibility("visible");
+    advance(3900);
+    assert.equal(socket.send.mock.callCount(), deferred ? 3 : 2);
+    socket.pong();
+    advance(5000);
+    assert(!socket.closed);
+  });
+}
+
 test("a silent wake redials once and old replies cannot revive it", async t => {
   const { socket, statuses, peer, visibility, advance } = await sleepingLink(t);
   visibility("visible");
