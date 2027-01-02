@@ -230,9 +230,10 @@ function GameWindow(props: {
     sprouts: createSheet("sprouts", sync.saveBoard("sprouts")),
   };
   const boardKeys = ["boxes", "soccer", "sprouts"] as const;
-  const [drawing, setDrawing] = createSignal(false);
-  const [liveDrawing, setLiveDrawing] = createSignal(false);
-  const unfinished = () => drawing() || liveDrawing();
+  const [drawing, setDrawing] = createSignal<() => void>();
+  const [liveDrawing, setLiveDrawing] = createSignal<() => void>();
+  const unfinished = () => !!(drawing() || liveDrawing());
+  const activeLine = () => slot() === "sprouts" && !setup() && (atTable() ? liveDrawing() : drawing());
   const unsaved = () => unfinished() || boardKeys.some(k => boards[k].unsaved());
   const visitedTable = createMemo<boolean>((visited = false) => !!sync.seat() && (visited || boxes() && atTable()));
   const visitedBoard = createMemo<boolean>((visited = false) => visited || boxes());
@@ -443,8 +444,8 @@ function GameWindow(props: {
     else return props.onClose();
     focus();
   }
-  createEffect(() => [album(), viewed(), book(), setup(), props.full, atTable()] as const,
-    ([open, art, guide, settings, full, layer]) => {
+  createEffect(() => [album(), viewed(), book(), setup(), props.full, atTable(), activeLine()] as const,
+    ([open, art, guide, settings, full, layer, cancel]) => {
       const trail = [];
       if (layer) trail.push(back);
       if (open) trail.push(() => { setAlbum(false); focus(); });
@@ -455,6 +456,7 @@ function GameWindow(props: {
       depth = trail.length;
       fullDepth = Math.min(fullDepth, depth);
       if (full) trail.splice(fullDepth, 0, () => { props.toggle(); focus(); });
+      if (cancel) trail.push(cancel);
       dialogTrail(trail);
       return () => { dialogTrail([]); };
   });
@@ -501,7 +503,11 @@ function GameWindow(props: {
   const redraw = () => { focus(); game.redraw(); };
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === "Escape") { event.preventDefault(); return (topLayer() ?? back)(); }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!event.repeat) (topLayer() ?? back)();
+      return;
+    }
     if (!rushMode() || nested() || game.restoring() || game.conflict()) return;
     const key = event.code;
     if (game.replay() && key !== "KeyP" && key !== "Space") return;
@@ -627,11 +633,11 @@ function GameWindow(props: {
         const active = () => slot() === key && live === atTable();
         // A line belongs to one position. Keep each unfinished board mounted independently.
         const pending = live ? liveDrawing : drawing, setPending = live ? setLiveDrawing : setDrawing;
-        return <Show when={active() || key === "sprouts" && pending()}>
+        return <Show when={active() || key === "sprouts" && !!pending()}>
           <PaperGame slot={key} sheet={boards[key]} sync={sync} live={live} away={!active()}
             setup={active() && setup()} enter={enter} back={back} configure={() => { configure(true); focus(); }}
-            focus={focus} pending={key === "sprouts" && pending()}
-            drawing={busy => { if (key === "sprouts") setPending(busy); }} />
+            focus={focus} pending={key === "sprouts" && !!pending()}
+            drawing={cancel => { if (key === "sprouts") setPending(() => cancel); }} />
         </Show>;
       }}</For>
     }</For>

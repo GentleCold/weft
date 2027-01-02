@@ -130,7 +130,7 @@ export function dotScale(dots: number[], p: number) {
 
 type DrawProps = BoardProps<Sprouts> & {
   draft?: number[]; preview: (path?: number[]) => void; status: (message: string) => void;
-  pending: boolean; drawing: (busy: boolean) => void; redraw: () => void;
+  pending: boolean; drawing: (busy: boolean) => void;
 };
 export function Garden(props: DrawProps) {
   const b = () => props.board;
@@ -277,13 +277,7 @@ export function Garden(props: DrawProps) {
     props.status(label.steer);
   }
   const keydown = (e: KeyboardEvent) => {
-    if (!input(e)) return;
-    if (e.key === "Escape" && props.pending) {
-      e.preventDefault();
-      props.redraw();
-      return;
-    }
-    if (props.blocked || drag) return;
+    if (!input(e) || props.blocked || drag) return;
     const step = ["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : 0;
     if (manual() && (direction(e) >= 0 || e.key === "Backspace")) {
       steer(direction(e));

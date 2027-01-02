@@ -17,7 +17,7 @@ const label = t.paper, boxes = t.boxes, online = t.gameSync;
 type Props = {
   slot: PaperSlot; sheet: ReturnType<typeof createSheet>; sync: ReturnType<typeof createGameSync>;
   live: boolean; away: boolean; setup: boolean; enter: () => void; back: () => void; configure: () => void;
-  focus: () => void; pending: boolean; drawing: (busy: boolean) => void;
+  focus: () => void; pending: boolean; drawing: (cancel?: () => void) => void;
 };
 
 function artwork(board: Paper & Sprouts) {
@@ -126,7 +126,7 @@ export function PaperGame(props: Props) {
     setTip(undefined);
     setDraft(undefined);
     say("");
-    props.drawing(false);
+    props.drawing();
     think(false);
     worker?.terminate();
     worker = undefined;
@@ -143,7 +143,7 @@ export function PaperGame(props: Props) {
   function preview(path?: number[]) {
     setDraft(path);
     setTip(undefined);
-    props.drawing(!!path);
+    props.drawing(path ? redraw : undefined);
   }
   function play(path: number[]) {
     if (blocked()) return;
@@ -154,6 +154,7 @@ export function PaperGame(props: Props) {
   }
   function analyze(board: Paper, level: Level, reply: boolean) {
     worker?.terminate();
+    say("");
     think(true);
     function receive(move?: number[]) {
       think(false);
@@ -260,7 +261,8 @@ export function PaperGame(props: Props) {
             <Garden board={v()} blocked={blocked()} play={play} hint={tip()} status={text => {
               say(text);
               setTip(undefined);
-            }} draft={draft()} preview={preview} redraw={redraw} pending={props.pending} drawing={props.drawing} />}
+            }} draft={draft()} preview={preview} pending={props.pending}
+              drawing={busy => props.drawing(busy ? redraw : undefined)} />}
           </Show>
         </div>
         <div class="boxes-status" role="status" aria-atomic="true">
