@@ -230,8 +230,10 @@ function GameWindow(props: {
     sprouts: createSheet("sprouts", sync.saveBoard("sprouts")),
   };
   const boardKeys = ["boxes", "soccer", "sprouts"] as const;
-  const unsaved = () => boardKeys.some(k => boards[k].unsaved());
   const [drawing, setDrawing] = createSignal(false);
+  const [liveDrawing, setLiveDrawing] = createSignal(false);
+  const unfinished = () => drawing() || liveDrawing();
+  const unsaved = () => unfinished() || boardKeys.some(k => boards[k].unsaved());
   const visitedTable = createMemo<boolean>((visited = false) => !!sync.seat() && (visited || boxes() && atTable()));
   const visitedBoard = createMemo<boolean>((visited = false) => visited || boxes());
   const [setup, configure] = createSignal(false);
@@ -595,6 +597,9 @@ function GameWindow(props: {
     }>
       <small class="game-alert" role="status">{sync.upgrade(slot()) ? t.gameSync.upgrade : t.gameSync.offline}</small>
     </Show>
+    <Show when={!nested() && rushMode() && unfinished() && (game.conflict() || recovery() && ready("rush"))}>
+      <small role="status">{t.paper.unfinishedLine}</small>
+    </Show>
     <Show when={!nested() && recovery() && ready("rush")}>
       <small class="game-alert" role="alert">
         {t.gameSync.recovery}
@@ -621,7 +626,7 @@ function GameWindow(props: {
         const live = mode === "live";
         const active = () => slot() === key && live === atTable();
         // A line belongs to one position. Keep each unfinished board mounted independently.
-        const [pending, setPending] = live ? createSignal(false) : [drawing, setDrawing] as const;
+        const pending = live ? liveDrawing : drawing, setPending = live ? setLiveDrawing : setDrawing;
         return <Show when={active() || key === "sprouts" && pending()}>
           <PaperGame slot={key} sheet={boards[key]} sync={sync} live={live} away={!active()}
             setup={active() && setup()} enter={enter} back={back} configure={() => { configure(true); focus(); }}

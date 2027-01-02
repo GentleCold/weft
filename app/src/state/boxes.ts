@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 
 import { board, play, readSelection, resumeBoard, serializeBoard, undo, type Board, type Rules } from "../lib/boxes";
-import { isPaper, playPaper, resumePaper, serializePaper, undoPaper, type Paper, type PaperSlot } from "../lib/paper";
+import { playPaper, resumePaper, serializePaper, undoPaper, type Paper, type PaperSlot } from "../lib/paper";
 import type { GameSlot } from "../proto";
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
@@ -101,17 +101,15 @@ export function createSheet(slot: PaperSlot, saved: () => void) {
 export function chooseGame() {
   const key = profileKey("weft.game");
   let initial: GameSlot = "rush", invalid = false;
-  try {
-    const raw = localStorage.getItem(key);
-    initial = isPaper(raw) ? raw : readSelection(raw) ? "boxes" : "rush";
-  } catch { invalid = true; }
+  try { initial = readSelection(localStorage.getItem(key)); }
+  catch { invalid = true; }
   const [slot, select] = createSignal<GameSlot>(initial);
   const [selectionFailed, fail] = createSignal(invalid);
   function switchTo(next: GameSlot) {
     select(next);
     try {
       if (!currentProfile() || leavePending()) return void fail(true);
-      localStorage.setItem(key, next);
+      if (readSelection(localStorage.getItem(key)) !== next) localStorage.setItem(key, next);
       fail(false);
     } catch { fail(true); }
   }

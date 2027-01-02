@@ -70,8 +70,9 @@ export function undo(b: Board): Board {
 }
 
 export function readSelection(raw: string | null) {
-  if (raw !== null && raw !== "rush" && raw !== "boxes") throw new Error("Invalid game");
-  return raw === "boxes";
+  if (raw === null) return "rush";
+  if (raw === "rush" || raw === "boxes" || raw === "soccer" || raw === "sprouts") return raw;
+  throw new Error("Invalid game");
 }
 
 export function serializeBoard({ cols, rows, rules: { first, opponent }, moves }: Board) {
