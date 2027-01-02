@@ -39,8 +39,8 @@ function fixture(read) {
   let inbox = new Inbox(vault, hub), changes = 0;
   const run = (type, fields = {}, as = sender) =>
     inbox.handle({ type, request_id: "r1", ...fields }, as, clients, () => changes++);
-  const game = (action, as = sender, paper) =>
-    new Games(vault, hub).handle({ type: "game", request_id: "g1", action, paper }, as, clients, () => changes++);
+  const game = (action, as = sender, paper, pass_play) => new Games(vault, hub).handle(
+    { type: "game", request_id: "g1", action, paper, pass_play }, as, clients, () => changes++);
   const save = (slot, previous = null, as = sender) => ({
     kind: "save", slot, previous, message: create(0, gameScope(hub, slot, previous), as),
   });
@@ -291,6 +291,30 @@ test("paper checkpoints require opt-in and old clients retain the original pair 
   clients.push(later);
   assert.deepEqual((await game({ kind: "list" }, later.signing_key)).waiting, ["boxes", "rush"]);
   assert.ok((await game(save("soccer", id, later.signing_key), later.signing_key, true)).error);
+});
+
+test("older clients cannot mistake pass-and-play saves for damaged checkpoints", async () => {
+  for (const slot of ["soccer", "sprouts"]) {
+    const { game, save, sender, other } = fixture();
+    const current = (action, as = sender) => game(action, as, undefined, true);
+    const old = action => game(action, other, true);
+    const original = save(slot, null, other);
+    assert.equal((await old(original)).error, null);
+    const get = { kind: "get", slot, sender: other, id: original.message.id };
+    assert.deepEqual((await current(get)).message, original.message);
+    const next = save(slot, get.id);
+    assert.equal((await current(next)).error, null);
+    const latest = { ...get, sender, id: next.message.id };
+    const list = await old({ kind: "list" });
+    assert.deepEqual(list.saves, []);
+    assert.deepEqual(list.waiting, [slot]);
+    assert.equal((await old(latest)).message, null);
+    assert.ok((await old(save(slot, latest.id, other))).error);
+    assert.deepEqual((await current(latest, other)).message, next.message);
+    assert.equal((await current(save(slot, latest.id, other), other)).error, null);
+    assert.equal((await current(save("boxes"))).error, null);
+    assert.deepEqual((await old({ kind: "list" })).saves.map(s => s.slot), ["boxes"]);
+  }
 });
 
 test("Soccer and Sprouts have separate seats, legal paths, revisions and lifetimes", async () => {

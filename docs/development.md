@@ -461,8 +461,13 @@ Paper Soccer and Sprouts. Reconstruct the active player by replaying
 legal moves from the saved starting side. Neither player is bound to
 a device. Do not merge a human move as a computer reply.
 
-Protocol 11 clients opt into `paper_games` when advertised, by setting
-`paper` on game requests. Soccer records each destination separately,
+Protocol 11 clients opt into `pass_play` only when advertised by the
+Hub. A new client omits `paper`, so an older Hub cannot accept an
+incompatible save. The Hub marks every new Soccer or Sprouts checkpoint
+from such clients with the capability regardless of mode. Clients that
+only send `paper` can still access earlier checkpoints. They see newer
+ones as pending and cannot read or replace them.
+Soccer records each destination separately,
 including rebounds. Sprouts records the new dot's offset followed by
 the sampled path on a finite eight-neighbor mesh. The client only lists,
 reads and writes checkpoints. The Hub still validates the separate
@@ -642,7 +647,8 @@ ten WebSocket control pings at 30-second intervals. These frames end at
 the transport peer and never confirm Hub or daemon liveness. Waking
 reuses a pending connection and checks an open one with a single
 application ping. Give the peer four seconds of active time to respond,
-including when a delayed timer runs before the visibility event. New
+including when a delayed timer runs before the visibility event.
+A suspended response timer grants at most one further probe. New
 connections still require the usual signed or Noise handshake. Reloading
 the WebView drops all connections, including any still opening.
 

@@ -257,8 +257,9 @@ No machine needs to be online.
 For Dots and Boxes, Paper Soccer or Sprouts, choose **新一局 → 双人**
 and start the game. Pass the same screen between blue and orange,
 even offline. **悔棋** takes back one move. Each game has one current
-board. Starting a new game replaces the previous one. Update the clients
-to v0.2.0 or later to resume two-player games on another paired device.
+board. Starting a new game replaces the previous one. Update the Hub
+and paired clients to v0.2.0 or later to sync Paper Soccer and Sprouts.
+Earlier clients may show newer saves as pending until updated.
 A separate invitation match from an earlier release stays on the old
 table until it expires.
 

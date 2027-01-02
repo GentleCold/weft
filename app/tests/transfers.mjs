@@ -378,6 +378,28 @@ test("a foreground check gets a fresh window and accepts authenticated packet pr
   assert.equal(socket.send.mock.callCount(), 2);
 });
 
+test("repeated background timer throttling cannot postpone a silent socket forever", async t => {
+  const { socket, advance } = await sleepingLink(t);
+  advance(15_000);
+  advance(9000);
+  assert(!socket.closed);
+  assert.equal(socket.send.mock.callCount(), 2);
+  advance(9000);
+  assert(socket.closed);
+});
+
+test("a delayed background retry still gives a visible app its full response window", async t => {
+  const { socket, visibility, advance } = await sleepingLink(t);
+  advance(15_000);
+  advance(9000);
+  advance(3900);
+  visibility("visible");
+  advance(3900);
+  socket.pong();
+  advance(5000);
+  assert(!socket.closed);
+});
+
 test("a silent wake redials once and old replies cannot revive it", async t => {
   const { socket, statuses, peer, visibility, advance } = await sleepingLink(t);
   visibility("visible");

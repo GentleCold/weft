@@ -23,7 +23,7 @@ const digest = async (text: string) => hex(new Uint8Array(await crypto.subtle.di
 const content = (slot: GameSlot, raw: string) => digest(slot === "rush" ? shelfContent(raw) : raw);
 const audience = (keys: string[]) => digest(keys.sort().join(","));
 const slots = ["boxes", "rush", "soccer", "sprouts"] as const;
-const supported = (slot: GameSlot) => !isPaper(slot) || hub.features.includes("paper_games");
+const supported = (slot: GameSlot) => !isPaper(slot) || hub.features.includes("pass_play");
 type Conflict = { id: string; local: string | null; invalid?: boolean };
 type Choice = Conflict & { keep: boolean };
 type View = {

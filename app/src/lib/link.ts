@@ -210,7 +210,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   // The overdue interval can run before visibilitychange, or between a
   // wake ping and its reply. Give both paths one shared response window.
-  const check = () => {
+  const check = (canDefer = true) => {
     const hidden = document.visibilityState === "hidden";
     if (probe !== undefined) {
       if (!backgroundProbe || hidden) return;
@@ -219,10 +219,10 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     backgroundProbe = hidden;
     const started = Date.now();
     probe = window.setTimeout(() => {
-      if (Date.now() - started > WAKE_LIMIT * 2) {
-        // The response timer itself was suspended. Let queued IPC drain.
+      if (canDefer && Date.now() - started > WAKE_LIMIT * 2) {
+        // Let queued IPC drain once even if the OS keeps throttling timers.
         probe = undefined;
-        if (document.visibilityState === "visible") check();
+        check(false);
       } else lost();
     }, WAKE_LIMIT);
     ping();

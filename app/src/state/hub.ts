@@ -280,7 +280,7 @@ export function watchGames(active: boolean) {
 }
 export const gameRequest = (action: GameAction) =>
   request(request_id => ({
-    type: "game", request_id, action, paper: hub.features.includes("paper_games") || undefined,
+    type: "game", request_id, action, pass_play: hub.features.includes("pass_play") || undefined,
   }), "game_state");
 const [inboxRevision, updateInbox] = createSignal(0);
 export { inboxRevision, sharingHub };
