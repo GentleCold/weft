@@ -65,6 +65,16 @@ export function createGameSync() {
   const [choices, setChoices] = createSignal<Partial<Record<GameSlot, Choice>>>({});
   const resolving = (slot: GameSlot) => !!choices()[slot];
   const checked = new Map<GameSlot, string>();
+  // Every live move refreshes all slots. Only replay a changed solo history.
+  const histories = new Map<PaperSlot, { source: string; raw: string; board: Paper }>();
+  function localPaper(slot: PaperSlot, source: string) {
+    const known = histories.get(slot);
+    if (known?.source === source) return known;
+    const board = resumePaper(slot, source);
+    const parsed = { source, raw: serializePaper(board), board };
+    histories.set(slot, parsed);
+    return parsed;
+  }
   let view: View;
   const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
   const table = createMemo(() => state()?.table, {
@@ -170,8 +180,8 @@ export function createGameSync() {
     }
     const head = latest.saves.find(s => s.slot === slot);
     const board = slot === "boxes" && before !== null ? resumeBoard(before) : undefined;
-    const paper = before !== null && isPaper(slot) ? resumePaper(slot, before) : undefined;
-    const rawLocal = board ? serializeBoard(board) : paper ? serializePaper(paper) : before;
+    const paper = before !== null && isPaper(slot) ? localPaper(slot, before) : undefined;
+    const rawLocal = board ? serializeBoard(board) : paper?.raw ?? before;
     const local = rawLocal === null ? null : await content(slot, rawLocal);
     const plan = progressPlan(local, head?.id, mark, recipients, head?.previous, head?.accepted);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
@@ -230,7 +240,7 @@ export function createGameSync() {
       }
       if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
       if (decision === "conflict" && paper) {
-        decision = await compareBoards(paper, resumePaper(paper.slot, raw));
+        decision = await compareBoards(paper.board, resumePaper(paper.board.slot, raw));
         if (!canCheck()) return;
       }
       if (decision === "conflict") return conflict({ id, local });

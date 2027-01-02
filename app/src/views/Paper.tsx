@@ -122,16 +122,20 @@ export function PaperGame(props: Props) {
   const name = (side: number) => props.live ? side === seat() ? online.you : online.other : boxes.soloPlayers[side - 1];
   const both = [1, 2] as const;
   let worker: Worker | undefined;
+  function stopAnalysis() {
+    think(false);
+    worker?.terminate();
+    worker = undefined;
+  }
   const clear = () => {
     setTip(undefined);
     setDraft(undefined);
     say("");
     props.drawing();
-    think(false);
-    worker?.terminate();
-    worker = undefined;
+    stopAnalysis();
   };
   createEffect(b, clear);
+  createEffect(() => props.pending, pending => { if (pending) stopAnalysis(); });
   let mounted = true;
   onCleanup(() => { mounted = false; worker?.terminate(); });
   onSettled(() => {
@@ -157,15 +161,13 @@ export function PaperGame(props: Props) {
     say("");
     think(true);
     function receive(move?: number[]) {
-      think(false);
-      worker?.terminate();
-      worker = undefined;
+      stopAnalysis();
       if (!move || b() !== board || props.live || props.away || props.setup) return;
       if (reply) {
         if (!hidden() && !asking() && !zoomed() && !sync.waitForBoard(slot) && !sheet.conflict()) {
           sheet.move(board, move);
         }
-      } else if (!draft()) setTip(move);
+      } else if (!props.pending) setTip(move);
     }
     const fallback = () => receive(hintPaper(board, level));
     try {
