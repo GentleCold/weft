@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.43 - 2027-01-02
+
+### Features
+
+- **games**: Add Paper Soccer and Sprouts to the workbench
+
 ## 0.1.42 - 2027-01-01
 
 ### Features
