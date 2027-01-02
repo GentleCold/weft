@@ -508,7 +508,8 @@ function GameWindow(props: {
       if (!event.repeat) (topLayer() ?? back)();
       return;
     }
-    if (!rushMode() || nested() || game.restoring() || game.conflict()) return;
+    if (!rushMode() || nested() || game.restoring() || game.conflict() ||
+        event.target instanceof Element && event.target.closest(".select.open")) return;
     const key = event.code;
     if (game.replay() && key !== "KeyP" && key !== "Space") return;
     if (playing() && steering.has(key)) {
@@ -540,12 +541,8 @@ function GameWindow(props: {
     onPointerMove={move} onPointerUp={lift} onLostPointerCapture={release} onPointerCancel={release}>
     <header class="loom-head">
       <Show when={nested()} fallback={
-        <Select small label={label.games} value={slot()} options={games} onChange={key => {
-          if (key === slot()) return;
-          if (key !== "rush") {
-            pause();
-            if (reloadable(key)) boards[key].reload();
-          }
+        <Select small label={label.games} value={slot()} options={games} onOpen={pause} onChange={key => {
+          if (key !== "rush" && reloadable(key)) boards[key].reload();
           switchTo(key);
         }} />
       }>
