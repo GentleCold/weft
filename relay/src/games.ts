@@ -8,7 +8,7 @@ import { binary, sameClients } from "./inbox";
 import { random, type Vault } from "./vault";
 
 type Index = {
-  saves: (GameSave & { recipients: string[]; receipts?: Record<string, string> })[];
+  saves: (GameSave & { recipients: string[]; receipts?: Record<string, string>; pass_play?: boolean })[];
   table: GameTable | null;
   paper?: (PaperTable & { expires: number })[];
   expires: number;
@@ -23,8 +23,8 @@ export class Games {
   constructor(private vault: Vault, private hub: string) {}
 
   async handle(
-    { request_id, action, paper }: Extract<ClientToHub, { type: "game" }>, signer: string, clients: SharingClient[],
-    changed: () => void,
+    { request_id, action, paper, pass_play }: Extract<ClientToHub, { type: "game" }>,
+    signer: string, clients: SharingClient[], changed: () => void,
   ): Promise<HubToClient> {
     const me = clients.find(c => c.signing_key === signer);
     if (!me || !action || typeof action !== "object") return { type: "config_saved", request_id, error: "changed" };
@@ -53,9 +53,12 @@ export class Games {
       state.table = null;
       writes.set(index, state);
     }
-    const supported = (s: GameSave) => !isPaper(s.slot) || paper === true;
-    const visible = () => state.saves.filter(s =>
-      supported(s) && heads.get(s.slot) === s && s.recipients.includes(me.public_key));
+    const supported = (slot: GameSave["slot"]) =>
+      slot === "boxes" || slot === "rush" || (paper === true || pass_play === true) && isPaper(slot);
+    // Earlier clients interpret unknown rules as corruption and offer to replace the save.
+    const readable = (s: Index["saves"][number]) =>
+      (!s.pass_play || pass_play === true) && s.recipients.includes(me.public_key);
+    const visible = () => state.saves.filter(s => supported(s.slot) && heads.get(s.slot) === s && readable(s));
     const finish = async (ok: boolean, message: SharedMessage | null = null): Promise<HubToClient> => {
       if (writes.size) {
         writes.set(index, state);
@@ -66,7 +69,7 @@ export class Games {
         slot, sender, id, previous, at, accepted: receipts?.[signer],
       }));
       const waiting = [...heads.values()].filter(s =>
-        supported(s) && !s.recipients.includes(me.public_key)).map(s => s.slot);
+        supported(s.slot) && !readable(s)).map(s => s.slot);
       return {
         type: "game_state", request_id, clients, saves, waiting, table: state.table, message,
         paper: paper === true ? state.paper?.map(({ expires: _, ...t }) => t) : undefined,
@@ -91,13 +94,11 @@ export class Games {
     }
     if (action.kind === "save") {
       const { slot, previous } = action;
-      if (!action.message || slot !== "boxes" && slot !== "rush" && !(paper === true && isPaper(slot))) {
-        return finish(false);
-      }
+      if (!action.message || !supported(slot)) return finish(false);
       const old = heads.get(slot);
       const { id, sender, ephemeral, keys, body, parts, signature } = action.message;
       const message = { id, sender, ephemeral, keys, body, parts, signature };
-      if (old && !old.recipients.includes(me.public_key) ||
+      if (old && !readable(old) ||
           previous !== (old?.id ?? null) || typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
           id === previous || sender !== signer || typeof ephemeral !== "string" || !/^[a-f0-9]{64}$/.test(ephemeral) ||
           parts !== 0 || !sameClients(message, clients) || !binary(body, GAME_BODY + 16) ||
@@ -111,7 +112,9 @@ export class Games {
         if (last) receipts[signing_key] = last;
       }
       receipts[signer] = id;
+      // Mark both modes alike. The encrypted payload alone identifies the opponent.
       const save = { id, slot, previous, sender, at: Date.now(), receipts,
+        pass_play: isPaper(slot) && pass_play === true || undefined,
         recipients: keys.map(([recipient]) => recipient) };
       // Reading a pre-upgrade index must not delete independent client saves.
       for (const prior of state.saves) if (prior.slot === slot) writes.set(key(prior), undefined);

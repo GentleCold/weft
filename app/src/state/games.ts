@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 
 import { compareReplies, resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
@@ -6,7 +6,7 @@ import { acknowledged, compareProgress, pendingReceipt, progressPlan } from "../
 import { readShelf, shelfContent, validateReplays, type Rush } from "../lib/loom";
 import { isPaper, resumePaper, serializePaper, type Paper, type PaperSlot } from "../lib/paper";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
-import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
+import { openShared, prepareShared } from "../lib/sharing";
 import type { GameAction, GameSlot, SharedMessage } from "../proto";
 import { approvals, gameRequest, gameRevision, hub, sharingHub, watchGames } from "./hub";
 import { interruptedRush, journalKey, retireJournal, rushJournal } from "./loom";
@@ -23,7 +23,7 @@ const digest = async (text: string) => hex(new Uint8Array(await crypto.subtle.di
 const content = (slot: GameSlot, raw: string) => digest(slot === "rush" ? shelfContent(raw) : raw);
 const audience = (keys: string[]) => digest(keys.sort().join(","));
 const slots = ["boxes", "rush", "soccer", "sprouts"] as const;
-const supported = (slot: GameSlot) => !isPaper(slot) || hub.features.includes("paper_games");
+const supported = (slot: GameSlot) => !isPaper(slot) || hub.features.includes("pass_play");
 type Conflict = { id: string; local: string | null; invalid?: boolean };
 type Choice = Conflict & { keep: boolean };
 type View = {
@@ -54,9 +54,7 @@ function compareBoards(local: Paper, remote: Paper) {
 
 export function createGameSync() {
   const [state, setState] = createSignal<State>();
-  const [busy, setBusy] = createSignal(false);
   const [catchingUp, setCatchingUp] = createSignal<readonly GameSlot[]>(slots);
-  const [actionFailed, setFailed] = createSignal(false);
   const [recovery, setRecovery] = createSignal(false);
   const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
   const online = (slot: GameSlot = "boxes") => supported(slot) && scope();
@@ -65,7 +63,7 @@ export function createGameSync() {
   const [choices, setChoices] = createSignal<Partial<Record<GameSlot, Choice>>>({});
   const resolving = (slot: GameSlot) => !!choices()[slot];
   const checked = new Map<GameSlot, string>();
-  // Every live move refreshes all slots. Only replay a changed solo history.
+  // Every save refreshes all slots. Only replay changed board histories.
   const histories = new Map<PaperSlot, { source: string; raw: string; board: Paper }>();
   function localPaper(slot: PaperSlot, source: string) {
     const known = histories.get(slot);
@@ -76,14 +74,7 @@ export function createGameSync() {
     return parsed;
   }
   let view: View;
-  const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
-  const table = createMemo(() => state()?.table, {
-    equals: (a, b) => a?.revision === b?.revision,
-  });
-  const paperTable = (slot: PaperSlot) => state()?.paper?.find(t => t.slot === slot);
-  const seat = (at: Pick<NonNullable<State["table"]>, "host" | "guest"> | null | undefined = table()) =>
-    !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
-  let disposed = false, locked = false, serial = 0, applied = 0;
+  let disposed = false, serial = 0, applied = 0;
   const storage = ({ key, oldValue, newValue }: StorageEvent) => {
     if (key === journalKey()) jobs.rush.schedule();
     for (const slot of slots) {
@@ -218,8 +209,7 @@ export function createGameSync() {
       const canCheck = plan === "write" || plan === "compare" ? current : active;
       if (!canCheck()) return;
       const { id, sender, previous } = head;
-      // Live moves notify both games. Do not fetch and replay the same
-      // unresolved run for every edge played at the table.
+      // Avoid replaying unresolved saves when another game changes.
       if (!choice && known?.id === id && known.local === local) return;
       const { message } = await request({ kind: "get", slot, sender, id });
       let raw: string, resumed: Rush | undefined;
@@ -354,8 +344,6 @@ export function createGameSync() {
   }
   function refresh() {
     if (!scope()) return;
-    setFailed(false);
-    // Keep the table responsive even while checkpoint queues are busy.
     const latest = request({ kind: "list" });
     // Each queue reports its own sync errors. Busy queues fetch
     // a fresh list later, leaving this promise without a consumer.
@@ -379,20 +367,6 @@ export function createGameSync() {
     if (source) untrack(refresh);
   });
 
-  async function act(action: GameAction, accept?: (next: State) => void | Promise<void>) {
-    if (locked) return;
-    locked = true;
-    setBusy(true);
-    setFailed(false);
-    try {
-      const reply = await request(action);
-      if (!disposed) await accept?.(reply);
-    } catch (error) {
-      if (!(error instanceof DOMException && error.name === "AbortError")) setFailed(true);
-    }
-    finally { locked = false; setBusy(false); }
-  }
-
   function connect(current: View) {
     const replacing = !!view;
     view = current;
@@ -412,7 +386,7 @@ export function createGameSync() {
     const conflict = conflicts()[slot];
     return !!online(slot) && (catchingUp().includes(slot) || !!conflict && !conflict.invalid);
   };
-  return { table, paperTable, seat, online, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
-    recovery, upgrade, resolve, resolving, refresh, connect, saveRush, trackResume, act,
+  return { online, waitForBoard, waiting, saveFailed, conflicts,
+    recovery, upgrade, resolve, resolving, refresh, connect, saveRush, trackResume,
     saveBoard: (slot: GameSlot) => jobs[slot].schedule };
 }

@@ -44,7 +44,7 @@ export interface Link<Out> {
 }
 
 const PING_EVERY = 15_000;
-/** The peer answers every ping, so this much silence means it is gone. */
+/** A long silence can also mean the WebView slept through its timers. */
 const SILENCE_LIMIT = 40_000;
 /** How long a peer gets to answer after the app comes back to the front. */
 const WAKE_LIMIT = 4_000;
@@ -63,6 +63,17 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   let retryTimer: number | undefined;
   let heard = 0;
   let deadline: number | undefined;
+  let probe: number | undefined;
+  let backgroundProbe = false;
+  const cancelProbe = () => {
+    if (probe === undefined) return;
+    window.clearTimeout(probe);
+    probe = undefined;
+  };
+  const activity = () => {
+    heard = Date.now();
+    cancelProbe();
+  };
   /** When the ping that awaits its answer was sent; 0 when none does. */
   let pinged = 0;
 
@@ -77,7 +88,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
       const events: SocketEvents = {
         signal: dialing.signal,
         onText: (text, block) => mine === generation && receive(text, block),
-        onProgress: () => { if (mine === generation) heard = Date.now(); },
+        onProgress: () => { if (mine === generation) activity(); },
         onClose: () => mine === generation && lost(),
       };
       options.onStatus("connecting", {});
@@ -104,7 +115,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   };
 
   const receive = (text: string, block?: Uint8Array) => {
-    heard = Date.now();
+    activity();
     let message: Partial<Membership> & {
       sharing?: boolean; type: string; reason?: string; release?: Release | null; version?: string;
     };
@@ -170,6 +181,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   const disconnect = () => {
     generation++;
+    cancelProbe();
     window.clearTimeout(deadline);
     dialing?.abort();
     dialing = undefined;
@@ -181,13 +193,14 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   /** Drops the connection, if any, and schedules the next attempt. */
   const lost = () => {
+    const waking = probe !== undefined && document.visibilityState === "visible";
     disconnect();
     if (closed) return;
     if (suspended) return options.onStatus("suspended", {});
     options.onStatus("offline", {});
     if (closed) return;
-    retryTimer = window.setTimeout(connect, retry);
-    retry = Math.min(retry * 2, RETRY_MAX);
+    retryTimer = window.setTimeout(connect, waking ? 0 : retry);
+    if (!waking) retry = Math.min(retry * 2, RETRY_MAX);
   };
 
   const ping = () => {
@@ -195,9 +208,31 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     socket?.send('{"type":"ping"}');
   };
 
+  // The overdue interval can run before visibilitychange, or between a
+  // wake ping and its reply. Give both paths one shared response window.
+  const check = (canDefer = true) => {
+    const hidden = document.visibilityState === "hidden";
+    if (probe !== undefined) {
+      if (!backgroundProbe || hidden) return;
+      cancelProbe();
+    }
+    backgroundProbe = hidden;
+    const started = Date.now();
+    probe = window.setTimeout(() => {
+      if (hidden && document.visibilityState === "visible") {
+        // The timeout can run before visibilitychange delivers the wake.
+        check();
+      } else if (canDefer && Date.now() - started > WAKE_LIMIT * 2) {
+        // Let queued IPC drain once even if the OS keeps throttling timers.
+        probe = undefined;
+        check(false);
+      } else lost();
+    }, WAKE_LIMIT);
+    ping();
+  };
   const keepalive = window.setInterval(() => {
-    if (!online) return;
-    if (Date.now() - heard > SILENCE_LIMIT) lost();
+    if (!online || probe !== undefined) return;
+    if (Date.now() - heard > SILENCE_LIMIT) check();
     else ping();
   }, PING_EVERY);
 
@@ -215,7 +250,11 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     connect();
   };
   const wake = (event: Event) => {
-    if (closed || document.visibilityState !== "visible") return;
+    if (closed) return;
+    if (document.visibilityState !== "visible") {
+      cancelProbe();
+      return;
+    }
     if (suspended) {
       if (event.type === "visibilitychange") resume();
       return;
@@ -225,12 +264,12 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
       connect();
       return;
     }
-    const current = generation;
-    const asked = Date.now();
-    ping();
-    window.setTimeout(() => current === generation && online && heard < asked && lost(), WAKE_LIMIT);
+    if (event.type !== "focus" || Date.now() - heard >= PING_EVERY) check();
   };
+  const show = (event: PageTransitionEvent) => { if (event.persisted) wake(event); };
   document.addEventListener("visibilitychange", wake);
+  window.addEventListener("pageshow", show);
+  window.addEventListener("focus", wake);
   window.addEventListener("online", wake);
 
   const close = () => {
@@ -240,6 +279,8 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     window.clearTimeout(retryTimer);
     window.clearInterval(keepalive);
     document.removeEventListener("visibilitychange", wake);
+    window.removeEventListener("pageshow", show);
+    window.removeEventListener("focus", wake);
     window.removeEventListener("online", wake);
   };
 

@@ -949,6 +949,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               </Show>
             </div>
           </Match>
+          <Match when={hub.status === "offline" || hub.status === "connecting"}>
+            <p class="notice-line">{t.link.hubRetrying}</p>
+          </Match>
           <Match when={!machine()?.online}>
             <p class="notice-line">{t.link.machineOffline}</p>
           </Match>

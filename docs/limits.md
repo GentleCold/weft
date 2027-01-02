@@ -15,8 +15,11 @@
   resume a native conversation if the CLI still has it. Review a paused
   queue before continuing. A message sent offline may wait for you to
   reopen the thread. Check uncertain delivery before resending.
-- A suspended phone can delay or miss notifications. Opening the exact
-  thread from a system notification requires the OS to return its ID.
+- On phones, Weft tries to keep the connection open during short app
+  switches. The system can still suspend the app or drop its network
+  access. Returning checks the existing connection and automatically
+  reconnects if needed. A suspended phone can delay or miss notifications.
+  Opening the exact thread from a system notification requires the OS to return its ID.
   A cold start may open just the app.
 - One exit machine can forward HTTP requests. Uploads and replies stream
   in 32 KiB chunks. The provider's own size limits still apply. Weft retries

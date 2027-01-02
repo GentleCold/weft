@@ -189,3 +189,28 @@ test("only a matching chain of computer decisions may advance another device", (
   }
   assert.fail("Expected a computer rebound chain");
 });
+
+test("pass and play restores either player without inferring computer turns", () => {
+  for (const slot of ["soccer", "sprouts"]) {
+    const first = createPaper(slot, undefined, "local", 2);
+    const second = playPaper(first, hintPaper(first, "normal"));
+    const saved = resumePaper(slot, serializePaper(second));
+    assert.deepEqual(saved, second);
+    assert.equal(saved.turn, 1);
+    assert.equal(comparePaper(first, saved), "conflict");
+    assert.equal(comparePaper(saved, first), "conflict");
+    assert.deepEqual(undoPaper(saved), first);
+    assert.equal(undoPaper(first), first);
+    const third = playPaper(saved, hintPaper(saved, "easy"));
+    assert.deepEqual(undoPaper(third), second);
+    assert.equal(comparePaper(saved, resumePaper(slot, serializePaper(second))), "read");
+  }
+});
+
+test("pass and play preserves a rebound when resuming and undoing a single kick", () => {
+  const b = replayPaper("soccer", 0, [[centre - 9], [centre - 8], [centre]], "local");
+  assert.equal(b.chain, 1);
+  const restored = resumePaper("soccer", serializePaper(playPaper(b, [centre - 10])));
+  assert.deepEqual(restored.owners, [1, 2, 1, 1]);
+  assert.deepEqual(undoPaper(restored), b);
+});

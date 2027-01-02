@@ -21,15 +21,41 @@ const CONTROL: usize = 8 << 20;
 // batches may cross the IPC boundary without a receipt from JavaScript.
 const BATCH: usize = 256 << 10;
 const BATCHES: usize = 2;
+const IDLE_PINGS: u8 = if cfg!(mobile) { 10 } else { 0 };
+const IDLE_INTERVAL: Duration = Duration::from_secs(30);
+type Write = (Message, oneshot::Sender<()>);
 static NEXT: AtomicU32 = AtomicU32::new(1);
 static SOCKETS: LazyLock<Mutex<HashMap<u32, Peer>>> = LazyLock::new(Mutex::default);
 
 struct Peer {
     packets: bool,
-    send: mpsc::Sender<(Message, oneshot::Sender<()>)>,
+    send: mpsc::Sender<Write>,
     read: Arc<Semaphore>,
     // Removing the entry wakes a pending connection, read or write.
     _cancel: oneshot::Sender<()>,
+}
+
+// Keep an idle mobile transport warm while WebView timers are suspended.
+// Only actual client writes replenish the budget. WebSocket control frames
+// never enter the application channel or consume a Noise nonce.
+async fn next_write(
+    queue: &mut mpsc::Receiver<Write>,
+    remaining: &mut u8,
+    interval: Duration,
+) -> Option<(Message, Option<oneshot::Sender<()>>)> {
+    let write = if *remaining == 0 {
+        queue.recv().await?
+    } else {
+        match timeout(interval, queue.recv()).await {
+            Ok(frame) => frame?,
+            Err(_) => {
+                *remaining -= 1;
+                return Some((Message::Ping(Default::default()), None));
+            }
+        }
+    };
+    *remaining = IDLE_PINGS;
+    Some((write.0, Some(write.1)))
 }
 
 pub fn release() {
@@ -181,14 +207,19 @@ pub fn socket_run(url: String, key: Option<String>, events: Channel) -> Result<u
                 }
             };
             let write = async {
-                while let Some((frame, done)) = queue.recv().await {
+                let mut remaining = 0;
+                while let Some((frame, done)) =
+                    next_write(&mut queue, &mut remaining, IDLE_INTERVAL).await
+                {
                     if !matches!(
                         timeout(Duration::from_secs(30), sink.send(frame)).await,
                         Ok(Ok(()))
                     ) {
                         break;
                     }
-                    let _ = done.send(());
+                    if let Some(done) = done {
+                        let _ = done.send(());
+                    }
                 }
             };
             tokio::select! { _ = read => {}, _ = write => {} }
@@ -203,6 +234,37 @@ pub fn socket_run(url: String, key: Option<String>, events: Channel) -> Result<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_control_frames_are_bounded_and_preserve_writes() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut remaining = 1;
+        assert!(matches!(
+            next_write(&mut rx, &mut remaining, Duration::ZERO).await,
+            Some((Message::Ping(_), None))
+        ));
+        assert_eq!(remaining, 0);
+        assert!(timeout(
+            Duration::from_millis(10),
+            next_write(&mut rx, &mut remaining, Duration::ZERO)
+        )
+        .await
+        .is_err());
+        let (done, ack) = oneshot::channel();
+        tx.send((Message::text("test"), done)).await.unwrap();
+        let (frame, receipt) = next_write(&mut rx, &mut remaining, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(frame, Message::text("test"));
+        assert_eq!(remaining, IDLE_PINGS);
+        receipt.unwrap().send(()).unwrap();
+        ack.await.unwrap();
+        drop(tx);
+        remaining = 1;
+        assert!(next_write(&mut rx, &mut remaining, Duration::ZERO)
+            .await
+            .is_none());
+    }
 
     #[test]
     fn separates_signed_control_from_keyed_binary_routes() {

@@ -308,6 +308,8 @@ function meeting() {
   return { sockets, open(events) {
     const socket = {
       welcome: () => events.onText('{"type":"welcome"}'),
+      pong: () => events.onText('{"type":"pong"}'),
+      progress: events.onProgress,
       send() {},
       close() { this.closed = true; },
       closed: false,
@@ -324,6 +326,124 @@ function pool(t) {
   t.after(() => transfers.close());
   return { transfers, sockets: peer.sockets };
 }
+
+async function sleepingLink(t) {
+  const peer = meeting(), statuses = [];
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
+  const visibility = state => {
+    document.visibilityState = state;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  document.visibilityState = "visible";
+  const link = createLink({ meeting: peer, onStatus: status => statuses.push(status), onMessage: assert.fail });
+  t.after(link.close);
+  await tick();
+  const [socket] = peer.sockets;
+  socket.welcome();
+  socket.pong();
+  socket.send = t.mock.fn();
+  visibility("hidden");
+  now += 120_000;
+  return { socket, statuses, visibility, peer, link, advance: ms => { now += ms; t.mock.timers.tick(ms); } };
+}
+
+for (const timerFirst of [false, true]) {
+  test(`return from sleep keeps a healthy socket with the overdue timer ${timerFirst ? "first" : "last"}`, async t => {
+    const { socket, statuses, visibility, advance } = await sleepingLink(t);
+    document.visibilityState = "visible";
+    if (timerFirst) advance(15_000);
+    else advance(14_900);
+    visibility("visible");
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new Event("focus"));
+    advance(300);
+    assert.equal(socket.send.mock.callCount(), 1);
+    socket.pong();
+    advance(5000);
+    assert.deepEqual(statuses, ["connecting", "online"]);
+    assert(!socket.closed);
+  });
+}
+
+test("a foreground check gets a fresh window and accepts authenticated packet progress", async t => {
+  const { socket, visibility, advance } = await sleepingLink(t);
+  advance(15_000);
+  advance(3900);
+  visibility("visible");
+  advance(3900);
+  socket.progress();
+  advance(2000);
+  assert(!socket.closed);
+  assert.equal(socket.send.mock.callCount(), 2);
+});
+
+test("repeated background timer throttling cannot postpone a silent socket forever", async t => {
+  const { socket, advance } = await sleepingLink(t);
+  advance(15_000);
+  advance(9000);
+  assert(!socket.closed);
+  assert.equal(socket.send.mock.callCount(), 2);
+  advance(9000);
+  assert(socket.closed);
+});
+
+test("a delayed background retry still gives a visible app its full response window", async t => {
+  const { socket, visibility, advance } = await sleepingLink(t);
+  advance(15_000);
+  advance(9000);
+  advance(3900);
+  visibility("visible");
+  advance(3900);
+  socket.pong();
+  advance(5000);
+  assert(!socket.closed);
+});
+
+for (const deferred of [false, true]) {
+  test(`a background timeout before visibilitychange restarts the foreground check (deferred=${deferred})`, async t => {
+    const { socket, visibility, advance } = await sleepingLink(t);
+    advance(15_000);
+    if (deferred) advance(9000);
+    document.visibilityState = "visible";
+    advance(6000);
+    visibility("visible");
+    advance(3900);
+    assert.equal(socket.send.mock.callCount(), deferred ? 3 : 2);
+    socket.pong();
+    advance(5000);
+    assert(!socket.closed);
+  });
+}
+
+test("a silent wake redials once and old replies cannot revive it", async t => {
+  const { socket, statuses, peer, visibility, advance } = await sleepingLink(t);
+  visibility("visible");
+  advance(3000);
+  visibility("hidden");
+  advance(2000);
+  visibility("visible");
+  advance(3999);
+  assert(!socket.closed);
+  advance(2);
+  await tick();
+  assert(socket.closed);
+  assert.equal(peer.sockets.length, 2);
+  socket.welcome();
+  socket.pong();
+  assert.deepEqual(statuses, ["connecting", "online", "offline", "connecting"]);
+});
+
+test("closing a restored page cancels its probe and all wake handlers", async t => {
+  const { socket, link, peer, advance } = await sleepingLink(t);
+  document.visibilityState = "visible";
+  window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+  assert.equal(socket.send.mock.callCount(), 1);
+  link.close();
+  window.dispatchEvent(new Event("focus"));
+  advance(60_000);
+  assert.equal(peer.sockets.length, 1);
+});
 
 test("transfers share a dial and close only after the last user is idle for 20 seconds", async (t) => {
   const { transfers, sockets } = pool(t);

@@ -198,6 +198,9 @@ pub enum ClientToHub {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         paper: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pass_play: Option<bool>,
     },
     ListShared {
         request_id: String,
