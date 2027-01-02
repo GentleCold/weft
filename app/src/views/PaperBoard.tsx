@@ -104,27 +104,16 @@ export function Pitch(props: BoardProps<Soccer>) {
   </svg>;
 }
 
-// Average small stair steps only in clear space. Pin the inserted dot,
-// endpoints and narrow passages to keep the drawing aligned with hit tests.
-export function stroke(line: number[], split = -1, board?: Sprouts) {
+// Round each corner between its two edge midpoints. The curve stays in
+// that sample's cell, even where the line doubles back alongside itself.
+export function stroke(line: number[], split = -1) {
   if (!line.length) return "";
-  const other = board?.occupied.slice();
-  if (other) for (const p of line) other[p] = 0;
-  const tight = (p: number) => other && (other[p - 1] || other[p + 1] || other[p - width] || other[p + width]);
-  const xy = (x: number, y: number) => +x.toFixed(2) + " " + +y.toFixed(2);
   let x = xOf(line[0]), y = yOf(line[0]);
-  let path = "M" + xy(x, y);
+  let path = `M${x} ${y}`;
   for (let i = 1; i < line.length; i++) {
-    const radius = tight(line[i]) ? 0 : Math.min(i, line.length - 1 - i, split < 0 ? 4 : Math.abs(split - i), 4);
-    let a = 0, b = 0;
-    for (let j = i - radius; j <= i + radius; j++) {
-      a += xOf(line[j]);
-      b += yOf(line[j]);
-    }
-    a /= 2 * radius + 1;
-    b /= 2 * radius + 1;
-    path += "Q" + xy(x, y) + " " + xy((a + x) / 2, (b + y) / 2);
-    if (!radius) path += "L" + xy(a, b);
+    const a = xOf(line[i]), b = yOf(line[i]);
+    path += `Q${x} ${y} ${(a + x) / 2} ${(b + y) / 2}`;
+    if (i === split || i === line.length - 1) path += `L${a} ${b}`;
     x = a;
     y = b;
   }
@@ -329,11 +318,11 @@ export function Garden(props: DrawProps) {
     <For each={moves()}>{i => {
       const path = () => b().moves[i] ?? [];
       return <path class="garden-line" data-player={b().owners[i]} data-last={i === b().moves.length - 1 || undefined}
-        pathLength="1" d={stroke(path().slice(1), path()[0], b())} />;
+        pathLength="1" d={stroke(path().slice(1), path()[0])} />;
     }}</For>
     <path class="garden-line" data-player={b().turn} data-invalid={invalid() || undefined} d={stroke(ink())} />
     <Show when={preview()}>{line =>
-      <path class="garden-line pending" data-player={b().turn} d={stroke(line().slice(1), line()[0], b())} />}
+      <path class="garden-line pending" data-player={b().turn} d={stroke(line().slice(1), line()[0])} />}
     </Show>
     <For each={b().dots}>{p => {
       const n = () => b().lives[p];

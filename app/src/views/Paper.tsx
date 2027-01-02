@@ -34,7 +34,7 @@ function artwork(board: Paper & Sprouts) {
     ctx.lineWidth = .54;
     board.moves.forEach(([split, ...line], i) => {
       ctx.strokeStyle = board.owners[i] === 1 ? "#46568a" : "#b4512a";
-      ctx.stroke(new Path2D(stroke(line, split, board)));
+      ctx.stroke(new Path2D(stroke(line, split)));
     });
     for (const point of board.dots) {
       ctx.beginPath();
@@ -283,7 +283,7 @@ export function PaperGame(props: Props) {
                 }}>{boxes.swap}</button>
               }>
                 <button type="button" disabled={cpu() || thinking()} aria-pressed={tip() ? "true" : "false"}
-                  onClick={() => { if (tip()) setTip(undefined); else analyze(b(), "expert", false); }}>
+                  onClick={() => { focusBoard(); if (tip()) setTip(undefined); else analyze(b(), "expert", false); }}>
                   <Icon name="hint" />{boxes.hint}
                 </button>
               </Show>
