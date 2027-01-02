@@ -1,10 +1,8 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
-import { inTauri } from "../lib/device";
-import { saveDocument } from "../lib/documentSave";
 import { KEEP, readShelf, type Piece } from "../lib/loom";
 import { landscapes, ribbons, textiles, unbound, weaveRush, wif, type Fabric, type Landscape } from "../lib/weaving";
-import { saveOnDevice, savingFile } from "../state/download";
+import { saveArtifact, savingFile } from "../state/download";
 import { profileKey } from "../state/pairing";
 import { t } from "../strings";
 import { drawCloth } from "./loomArt";
@@ -82,8 +80,8 @@ export function Album(props: { runs: Piece[]; hidden: boolean; view: (art: Artwo
 }
 
 function download(w: Fabric, face?: Face) {
-  return saveOnDevice(async progress => {
-    const filename = "Weft-" + w.ends + "x" + w.rows.length + (face ? "-" + face + ".png" : ".wif");
+  const filename = "Weft-" + w.ends + "x" + w.rows.length + (face ? "-" + face + ".png" : ".wif");
+  return saveArtifact(filename, async () => {
     let blob: Blob;
     if (face) {
       const canvas = document.createElement("canvas");
@@ -93,13 +91,7 @@ function download(w: Fabric, face?: Face) {
       drawFabric(canvas, w, face, w.rows.length);
       blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(data => data ? resolve(data) : reject()));
     } else blob = new Blob([wif(w)], { type: "text/plain" });
-    if (inTauri) return saveDocument(blob, filename, progress);
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = filename;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-    return true;
+    return blob;
   });
 }
 

@@ -240,8 +240,8 @@ to an empty composer. Changes on disk survive both actions.
 
 ## Games across devices
 
-Open **Weft** at the top of the sidebar. On desktop, **游戏全屏** hides
-the conversation for either game. Exit with the same button or Escape.
+Open **Weft** at the top of the sidebar. Select the current game name
+to switch games. On desktop, **游戏全屏** hides the conversation. Exit with the same button or Escape.
 Narrow screens use the full window automatically.
 
 Open the same game on any paired client to continue. Each game shares
@@ -254,11 +254,40 @@ copy and confirm **用本机进度修复** to replace that save on all devices.
 After pairing a new client, open games on one that already has access.
 No machine needs to be online.
 
-For a live match, select **点格棋 → 新一局 → 双人联机**, set the dimensions
-and press **发起对局**. Open Dots and Boxes on another paired client and
-press **加入对局**. The host starts. Use **回到对局** to rejoin. Either seat
-can end the match. A day of inactivity frees the table. Your game
-against the computer stays intact.
+For a live match, open Dots and Boxes, Paper Soccer or Sprouts, choose
+**新一局 → 双人联机** and press **发起对局**. Open that game on another
+paired client and press **加入对局**. The host starts. Use **回到对局**
+to rejoin. Either seat can end the match. A day of inactivity frees the
+table. Your game against the computer stays intact. Update both clients
+and the Hub to sync and play the two new games together.
+
+### Paper Soccer
+
+Choose **折线**. Both players move one ball. Tap a highlighted neighbor
+or swipe from the ball. The first player attacks the top goal, the
+second the bottom. Use arrows, Q/E/Z/C for diagonals or the number pad.
+A segment can be used only once in either direction. Crossing diagonals
+do not meet. Reaching a wall or a visited dot keeps the turn. You
+cannot travel along a wall. Score to win. An own goal or running out
+of exits loses.
+
+### Sprouts
+
+Choose **生枝**. Start with 2–8 dots. Drag a line between dots, or tap
+both endpoints to suggest a route. Tap the same dot twice for a loop.
+Move the new dot along the preview and press **落子**. Use **重画** to
+discard it. On the board, cycle through dots with the arrow keys,
+press Enter to select each endpoint, move the marker with the arrow
+keys and press Enter to commit. To draw a specific route, press F
+after selecting the first dot. Use arrows for straight steps, Q/E/Z/C
+for diagonals and Backspace to undo a step. Reach a dot and press
+Enter to preview. Escape cancels the line.
+
+Each arc around a dot indicates one available connection, up to three.
+A loop uses two. Each new dot has one left. Lines cannot cross, pass
+through another dot or overlap. The digital board samples a 65 by 73
+mesh, so a new dot and its line need free space. The last player to
+draw wins. Use the download button on the finished board to save a PNG.
 
 ### Dots and Boxes
 

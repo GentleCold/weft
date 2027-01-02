@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show
 import {
   board, limit, opponents, play, suggest, validCount, type Board, type Edge, type Rules,
 } from "../lib/boxes";
+import type { PaperSlot } from "../lib/paper";
 import type { createBoxes } from "../state/boxes";
 import type { createGameSync } from "../state/games";
 import { asking, confirm, zoomed } from "../state/ui";
@@ -83,13 +84,17 @@ function Setup(props: {
 }
 
 export function TableInvite(props: {
-  sync: ReturnType<typeof createGameSync>; away: boolean; focus: () => void; enter: () => void;
+  slot?: PaperSlot; sync: ReturnType<typeof createGameSync>; away: boolean; focus: () => void; enter: () => void;
 }) {
   const sync = props.sync;
+  const table = () => props.slot ? sync.paperTable(props.slot) : sync.table();
+  const seat = () => sync.seat(table() ?? null);
+  // A seated player can revisit a cached line and discard it while offline.
+  const offlineBoard = () => props.slot === "sprouts" && !!seat() && !sync.online(props.slot);
   let invitation!: HTMLButtonElement;
   let enterOnReply = false;
-  createEffect(() => [props.away || !sync.table() || !!sync.table()?.guest && !sync.seat(),
-    !sync.online() || sync.busy()],
+  createEffect(() => [props.away || !table() || !!table()?.guest && !seat(),
+    !offlineBoard() && (!sync.online(props.slot) || sync.busy())],
     ([hidden, disabled]) => {
       if (hidden) enterOnReply = false;
       // A remote cancellation or another player's join can remove the focused action.
@@ -97,19 +102,22 @@ export function TableInvite(props: {
       invitation.hidden = hidden;
       invitation.disabled = disabled;
     });
+  onCleanup(() => { enterOnReply = false; });
   function join() {
-    const current = sync.table();
+    const current = table();
     if (!current) return;
     props.focus();
+    if (offlineBoard()) return props.enter();
     enterOnReply = true;
-    const action = sync.seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
+    const action = seat() ? { kind: "list" } as const : { kind: "join", revision: current.revision } as const;
     void sync.act(action, next => {
-      if (enterOnReply && !props.away && sync.seat(next.table)) props.enter();
+      const room = props.slot ? next.paper?.find(r => r.slot === props.slot) : next.table;
+      if (enterOnReply && !props.away && room && sync.seat(room)) props.enter();
     });
   }
   return <button type="button" class="boxes-invite" hidden ref={invitation} onClick={join}>
-    <Icon name="network" />{sync.seat() ? online.enter : online.join}
-    <small aria-hidden="true">{sync.table()?.cols} × {sync.table()?.rows}</small>
+    <Icon name="network" />{seat() ? online.enter : online.join}
+    <Show when={!props.slot}><small aria-hidden="true">{sync.table()?.cols} × {sync.table()?.rows}</small></Show>
   </button>;
 }
 

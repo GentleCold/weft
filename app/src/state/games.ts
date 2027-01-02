@@ -4,6 +4,7 @@ import { compareReplies, resumeBoard, serializeBoard } from "../lib/boxes";
 import { hex, utf8 } from "../lib/bytes";
 import { acknowledged, compareProgress, pendingReceipt, progressPlan } from "../lib/gameProgress";
 import { readShelf, shelfContent, validateReplays, type Rush } from "../lib/loom";
+import { isPaper, resumePaper, serializePaper, type Paper, type PaperSlot } from "../lib/paper";
 import { GAME_BODY, gameScope } from "../lib/sharedEnvelope";
 import { openShared, prepareShared, sharingIdentity } from "../lib/sharing";
 import type { GameAction, GameSlot, SharedMessage } from "../proto";
@@ -14,14 +15,15 @@ import { currentProfile, leavePending, profileKey } from "./pairing";
 class RevisionChanged extends Error {}
 
 type State = Awaited<ReturnType<typeof gameRequest>>;
-const storageKey = (slot: GameSlot) => profileKey(slot === "boxes" ? "weft.boxes" : "weft.tide");
+const storageKey = (slot: GameSlot) => profileKey(slot === "rush" ? "weft.tide" : "weft." + slot);
 const receiptKey = (slot: GameSlot) => profileKey("weft.synced." + slot);
 const usable = () => currentProfile() && !leavePending();
 const scope = () => hub.features.includes("game_progress") && hub.status === "online" && sharingHub();
 const digest = async (text: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(text))));
 const content = (slot: GameSlot, raw: string) => digest(slot === "rush" ? shelfContent(raw) : raw);
 const audience = (keys: string[]) => digest(keys.sort().join(","));
-const slots = ["boxes", "rush"] as const;
+const slots = ["boxes", "rush", "soccer", "sprouts"] as const;
+const supported = (slot: GameSlot) => !isPaper(slot) || hub.features.includes("paper_games");
 type Conflict = { id: string; local: string | null; invalid?: boolean };
 type Choice = Conflict & { keep: boolean };
 type View = {
@@ -30,24 +32,57 @@ type View = {
   apply: (slot: GameSlot, raw: string, resumed?: Rush) => void;
 };
 
+// Verification can cover an entire computer rebound chain. Fall back to
+// asking the player if the worker is unavailable or cannot finish in time.
+function compareBoards(local: Paper, remote: Paper) {
+  return new Promise<"read" | "write" | "conflict">(resolve => {
+    let worker: Worker | undefined;
+    const timer = window.setTimeout(() => finish("conflict"), 5000);
+    function finish(result: "read" | "write" | "conflict") {
+      clearTimeout(timer);
+      worker?.terminate();
+      resolve(result);
+    }
+    try {
+      worker = new Worker(new URL("../lib/paperWorker.ts", import.meta.url), { type: "module" });
+      worker.onmessage = e => finish(e.data);
+      worker.onerror = () => finish("conflict");
+      worker.postMessage({ local, remote });
+    } catch { finish("conflict"); }
+  });
+}
+
 export function createGameSync() {
   const [state, setState] = createSignal<State>();
   const [busy, setBusy] = createSignal(false);
-  const [catchingUp, setCatchingUp] = createSignal(true);
+  const [catchingUp, setCatchingUp] = createSignal<readonly GameSlot[]>(slots);
   const [actionFailed, setFailed] = createSignal(false);
   const [recovery, setRecovery] = createSignal(false);
   const [conflicts, setConflicts] = createSignal<Partial<Record<GameSlot, Conflict>>>({});
-  const upgrade = () => hub.status === "online" && !hub.features.includes("game_progress");
+  const online = (slot: GameSlot = "boxes") => supported(slot) && scope();
+  const upgrade = (slot: GameSlot) => hub.status === "online" && !online(slot);
   const waiting = (slot: GameSlot) => state()?.waiting?.includes(slot);
   const [choices, setChoices] = createSignal<Partial<Record<GameSlot, Choice>>>({});
   const resolving = (slot: GameSlot) => !!choices()[slot];
   const checked = new Map<GameSlot, string>();
+  // Every live move refreshes all slots. Only replay a changed solo history.
+  const histories = new Map<PaperSlot, { source: string; raw: string; board: Paper }>();
+  function localPaper(slot: PaperSlot, source: string) {
+    const known = histories.get(slot);
+    if (known?.source === source) return known;
+    const board = resumePaper(slot, source);
+    const parsed = { source, raw: serializePaper(board), board };
+    histories.set(slot, parsed);
+    return parsed;
+  }
   let view: View;
   const me = createMemo(() => hub.pairing && sharingIdentity(hub.pairing.privateKey).signing_key);
   const table = createMemo(() => state()?.table, {
     equals: (a, b) => a?.revision === b?.revision,
   });
-  const seat = (at = table()) => !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
+  const paperTable = (slot: PaperSlot) => state()?.paper?.find(t => t.slot === slot);
+  const seat = (at: Pick<NonNullable<State["table"]>, "host" | "guest"> | null | undefined = table()) =>
+    !at ? 0 : at.host === me() ? 1 : at.guest === me() ? 2 : 0;
   let disposed = false, locked = false, serial = 0, applied = 0;
   const storage = ({ key, oldValue, newValue }: StorageEvent) => {
     if (key === journalKey()) jobs.rush.schedule();
@@ -124,6 +159,7 @@ export function createGameSync() {
         dock !== "dock" && dock !== "float") throw new Error("Invalid save");
     if (!active()) throw new DOMException("Cancelled", "AbortError");
     if (slot === "boxes") return { raw: serializeBoard(resumeBoard(raw)) };
+    if (isPaper(slot)) return { raw: serializePaper(resumePaper(slot, raw)) };
     return { raw, resumed: await checkShelf(raw, active) };
   }
 
@@ -144,7 +180,8 @@ export function createGameSync() {
     }
     const head = latest.saves.find(s => s.slot === slot);
     const board = slot === "boxes" && before !== null ? resumeBoard(before) : undefined;
-    const rawLocal = board ? serializeBoard(board) : before;
+    const paper = before !== null && isPaper(slot) ? localPaper(slot, before) : undefined;
+    const rawLocal = board ? serializeBoard(board) : paper?.raw ?? before;
     const local = rawLocal === null ? null : await content(slot, rawLocal);
     const plan = progressPlan(local, head?.id, mark, recipients, head?.previous, head?.accepted);
     const conflict = (value?: Conflict) => setConflicts(old => ({ ...old, [slot]: value }));
@@ -197,11 +234,17 @@ export function createGameSync() {
       if (!canCheck()) return;
       let decision = plan === "write" ? "write" : plan !== "read" && local
         ? compareProgress(local, remote, mark, previous, head.accepted) : "read";
-      if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
-      if (decision === "conflict" && local && (choice?.id !== id || choice.local !== local || choice.invalid)) {
-        return conflict({ id, local });
+      // A retrying computer-turn comparison must not reverse a player's choice.
+      if (decision === "conflict" && choice?.id === id && choice.local === local && !choice.invalid) {
+        decision = choice.keep ? "write" : "read";
       }
-      if (decision === "read" || decision === "conflict" && !choice?.keep) {
+      if (decision === "conflict" && board) decision = compareReplies(board, resumeBoard(raw));
+      if (decision === "conflict" && paper) {
+        decision = await compareBoards(paper.board, resumePaper(paper.board.slot, raw));
+        if (!canCheck()) return;
+      }
+      if (decision === "conflict") return conflict({ id, local });
+      if (decision === "read") {
         if (!active()) return;
         // A replay can take many frames. Recheck the head before replacing local data.
         const fresh = await request({ kind: "list" });
@@ -270,11 +313,11 @@ export function createGameSync() {
     async function flush(initial?: Promise<State>) {
       clearTimeout(timer);
       pending = true;
-      if (running || !scope()) return;
+      if (running || !online(slot)) return;
       running = true;
       let retries = 0;
       try {
-        while (pending && scope()) {
+        while (pending && online(slot)) {
           pending = false;
           let choice: Choice | undefined;
           let retry = false;
@@ -289,7 +332,7 @@ export function createGameSync() {
             else if (!(error instanceof DOMException && error.name === "AbortError")) fail(true);
           } finally {
             initial = undefined;
-            if (slot === "boxes") setCatchingUp(false);
+            setCatchingUp(old => old.includes(slot) ? old.filter(s => s !== slot) : old);
             // Recheck the selected revision and digest on each retry.
             if (!retry && (choice || !pending)) setChoices(old => old[slot] ? { ...old, [slot]: undefined } : old);
           }
@@ -304,7 +347,7 @@ export function createGameSync() {
     }
     return { schedule, flush, failed };
   }
-  const jobs = { boxes: queue("boxes"), rush: queue("rush") };
+  const jobs = { boxes: queue("boxes"), rush: queue("rush"), soccer: queue("soccer"), sprouts: queue("sprouts") };
   function saveRush(raw?: string) {
     if (raw) played = raw;
     jobs.rush.schedule();
@@ -312,9 +355,9 @@ export function createGameSync() {
   function refresh() {
     if (!scope()) return;
     setFailed(false);
-    // Keep the table responsive even while both checkpoint queues are busy.
+    // Keep the table responsive even while checkpoint queues are busy.
     const latest = request({ kind: "list" });
-    // Each queue reports its own sync errors. If both are busy they fetch
+    // Each queue reports its own sync errors. Busy queues fetch
     // a fresh list later, leaving this promise without a consumer.
     void latest.catch(() => {});
     for (const slot of slots) void jobs[slot].flush(latest);
@@ -322,10 +365,10 @@ export function createGameSync() {
   createEffect(scope, online => {
     if (!online) return;
     checked.clear();
-    setCatchingUp(true);
+    setCatchingUp(slots);
     watchGames(true);
     // Give a resumed board a short head start. An unresponsive Hub must not suspend play.
-    const deadline = window.setTimeout(() => setCatchingUp(false), 750);
+    const deadline = window.setTimeout(() => setCatchingUp([]), 750);
     return () => { clearTimeout(deadline); watchGames(false); };
   });
   createEffect(gameRevision, (now, before) => {
@@ -365,10 +408,11 @@ export function createGameSync() {
     void jobs[slot].flush();
   }
   const saveFailed = (slot: GameSlot) => jobs[slot].failed();
-  const waitForBoard = () => {
-    const conflict = conflicts().boxes;
-    return !!scope() && (catchingUp() || !!conflict && !conflict.invalid);
+  const waitForBoard = (slot: GameSlot = "boxes") => {
+    const conflict = conflicts()[slot];
+    return !!online(slot) && (catchingUp().includes(slot) || !!conflict && !conflict.invalid);
   };
-  return { table, seat, online: scope, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
-    recovery, upgrade, resolve, resolving, refresh, connect, saveBoard: jobs.boxes.schedule, saveRush, trackResume, act };
+  return { table, paperTable, seat, online, waitForBoard, busy, waiting, actionFailed, saveFailed, conflicts,
+    recovery, upgrade, resolve, resolving, refresh, connect, saveRush, trackResume, act,
+    saveBoard: (slot: GameSlot) => jobs[slot].schedule };
 }

@@ -1,0 +1,79 @@
+.paper-setup .boxes-count { flex: none; }
+.paper-guide { display: grid; gap: 10px; justify-items: center; padding: 14px 4px; }
+.paper-guide .icon { width: 40px; height: 40px; color: var(--indigo); }
+.paper-guide strong { font-size: 17px; }
+.paper-guide p { text-wrap: pretty; max-width: 22em; }
+.paper-play > .paper-field {
+  padding: 0;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+  min-height: 185px;
+}
+.paper-field svg {
+  display: block;
+  height: auto;
+  color: var(--ink);
+  touch-action: none;
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+.paper-pitch { width: min(100cqw, 68.9cqh, 565px); }
+.paper-garden {
+  width: min(100cqw, 90cqh, 690px);
+  background: radial-gradient(circle, var(--soft) .75px, transparent 1px) 50% 50% / 5.556% 5%;
+}
+.paper-play .boxes-score > div { padding: 7px 10px; }
+.paper-play .boxes-actions .icon-btn { flex: 0 0 40px; }
+.paper-play .boxes-status small { min-height: 1.5em; }
+.pitch-grass { fill: var(--paper); }
+.pitch-mid, .pitch-wall, .pitch-net, .pitch-trail, .pitch-tip, .pitch-wave, .garden-line, .garden-ring {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.pitch-mid { stroke: var(--soft); stroke-width: .035; }
+.pitch-wall { stroke: var(--muted); stroke-width: .057; }
+.pitch-net { stroke: var(--side); stroke-width: .048; fill: var(--wash); }
+.pitch-spot { fill: var(--muted); }
+.pitch-target { fill: var(--wash); stroke: var(--side); stroke-width: .06; }
+.pitch-ball circle { fill: var(--side); stroke: var(--paper); stroke-width: .055; }
+.pitch-ball path { fill: var(--paper); }
+.pitch-wave { stroke: var(--side); stroke-width: .04; }
+.pitch-tip { stroke: var(--green-t); stroke-width: .105; }
+.pitch-trail { stroke: var(--side); stroke-width: .086; opacity: .78; }
+.pitch-trail[data-last] { stroke-width: .127; opacity: 1; }
+.garden-line { stroke: var(--side); stroke-width: .56; }
+.garden-line.pending { stroke: var(--green-t); stroke-dasharray: 1.1 .95; }
+.garden-line[data-invalid] { stroke: var(--red-t); stroke-dasharray: .4 .7; }
+.garden-dot { color: var(--ink); }
+.garden-dot[data-free="0"] { color: var(--muted); }
+.garden-dot[data-free="0"] .garden-ring { display: none; }
+.garden-dot[data-selected] { color: var(--green-t); }
+.garden-ring { stroke: currentColor; stroke-width: .42; }
+.garden-core { stroke: var(--paper); stroke-width: .26; fill: currentColor; }
+.garden-focus { fill: none; }
+.paper-garden:focus-visible [data-cursor] .garden-focus,
+.garden-dot[data-selected] .garden-focus { stroke: var(--green-t); stroke-width: .35; }
+.garden-new { stroke: var(--paper); stroke-width: .4; fill: var(--green-t); }
+@media (prefers-reduced-motion: no-preference) {
+  .pitch-ball { transition: transform .16s cubic-bezier(.15,.72,.33,1); }
+  .pitch-wave { animation: rebound .42s ease-out both; transform-origin: center; transform-box: fill-box; }
+  .pitch-trail[data-last], .garden-line[data-last] {
+    stroke-dasharray: 1;
+    animation: trace-line .23s ease-out;
+  }
+  .garden-dot:last-child .garden-core { animation: arrive .2s ease-out; }
+  @keyframes rebound { from { scale: .65; } to { scale: 1.7; opacity: 0; } }
+  @keyframes trace-line { from { stroke-dashoffset: 1; } }
+}
+@media (forced-colors: active) {
+  .paper-play [data-player="1"] { --side: LinkText; --wash: Canvas; }
+  .paper-play [data-player="2"] { --side: CanvasText; --wash: Canvas; }
+  .paper-field svg { forced-color-adjust: none; --paper: Canvas; --ink: CanvasText; --muted: GrayText; --green-t: Highlight; }
+}
+@container (height < 470px) {
+  .paper-guide { padding-block: 2px; gap: 5px; }
+  .paper-guide .icon { display: none; }
+}
+.paper-field svg:focus:not(:focus-visible) { outline: none; }

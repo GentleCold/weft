@@ -89,9 +89,8 @@ test("resume replays a drawn game and rejects malformed or impossible saves", ()
 });
 
 test("the game choice is separate and unknown selections cannot overwrite it", () => {
-  assert.equal(readSelection(null), false);
-  assert.equal(readSelection("rush"), false);
-  assert.equal(readSelection("boxes"), true);
+  assert.equal(readSelection(null), "rush");
+  for (const slot of ["rush", "boxes", "soccer", "sprouts"]) assert.equal(readSelection(slot), slot);
   for (const raw of ["", "false", "new", "{}"]) assert.throws(() => readSelection(raw));
 });
 

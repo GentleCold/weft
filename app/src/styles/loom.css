@@ -48,23 +48,16 @@
 .loom-head .icon-btn { width: 40px; height: 42px; }
 .loom-head .icon { width: 17px; height: 17px; }
 .loom-head .menu-list button { min-height: 40px; }
-.loom .loom-head .segmented { flex: none; background: none; gap: 4px; padding: 0; }
-.loom .loom-head .segmented button {
-  position: relative;
-  flex: none;
-  min-height: 48px;
-  padding: 0 12px;
-  color: var(--muted);
-  font-size: 14px;
-  border-radius: 0;
+.loom-head .select.small .select-field {
+  min-height: 40px;
+  padding-inline: 9px;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
 }
-.loom .loom-head .segmented button.on { background: none; box-shadow: none; color: var(--ink); }
-.loom-head .segmented .on::after {
-  content: "";
-  position: absolute;
-  inset: auto 12px -1px;
-  border-bottom: 2px solid var(--thread);
-}
+.loom-head .select-field .icon:first-child { color: var(--indigo); }
+.loom-head .select-field .icon:last-child { color: var(--muted); width: 14px; }
 .loom-notice {
   background: var(--green-soft);
   color: var(--green-t);
@@ -453,5 +446,4 @@
 }
 @container (width < 360px) {
   .loom-head { padding-inline: 4px; }
-  .loom .loom-head .segmented button { padding-inline: 9px; }
 }

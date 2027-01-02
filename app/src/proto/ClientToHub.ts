@@ -7,7 +7,7 @@ import type { SpaceIndex } from "./SpaceIndex";
 import type { ThreadLink } from "./ThreadLink";
 import type { WorktreeSource } from "./WorktreeSource";
 
-export type ClientToHub = { "type": "watch_games", active: boolean, } | { "type": "game", request_id: string, action: GameAction, } | { "type": "list_shared", request_id: string, } | { "type": "post_shared", request_id: string, message: SharedMessage, } | { "type": "upload_shared", request_id: string, id: string, part: number, data: string, } | { "type": "read_shared", request_id: string, id: string, part: number, } | { "type": "delete_shared", request_id: string, id: string, } | { "type": "stop_remote", request_id: string, job: string, challenge: string, } | { "type": "link_threads", request_id: string, links: Array<ThreadLink>, } | { "type": "import_project", request_id: string, source: string, space: SpaceIndex,
+export type ClientToHub = { "type": "watch_games", active: boolean, } | { "type": "game", request_id: string, action: GameAction, paper?: boolean, } | { "type": "list_shared", request_id: string, } | { "type": "post_shared", request_id: string, message: SharedMessage, } | { "type": "upload_shared", request_id: string, id: string, part: number, data: string, } | { "type": "read_shared", request_id: string, id: string, part: number, } | { "type": "delete_shared", request_id: string, id: string, } | { "type": "stop_remote", request_id: string, job: string, challenge: string, } | { "type": "link_threads", request_id: string, links: Array<ThreadLink>, } | { "type": "import_project", request_id: string, source: string, space: SpaceIndex,
 /**
  * Preflight without a receipt. The destination signs the installed index.
  */

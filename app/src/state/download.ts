@@ -2,6 +2,7 @@
 // Its result stays visible if the user switches tabs during a transfer.
 import { createSignal } from "solid-js";
 import { inTauri } from "../lib/device";
+import { saveDocument } from "../lib/documentSave";
 import { t } from "../strings";
 
 const [saveStatus, report] = createSignal("");
@@ -47,4 +48,17 @@ export async function saveOnDevice(save: (progress: (percent: number) => void) =
     timer = window.setTimeout(() => report(""), 4500);
     if (unlisten) void Promise.resolve(unlisten()).catch(() => {});
   }
+}
+
+export function saveArtifact(filename: string, render: () => Promise<Blob>) {
+  return saveOnDevice(async progress => {
+    const blob = await render();
+    if (inTauri) return saveDocument(blob, filename, progress);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    return true;
+  });
 }
